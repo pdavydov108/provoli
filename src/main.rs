@@ -16,9 +16,10 @@ fn main() -> iced::Result {
     iced::application(boot, update, view).title("Provoli").run()
 }
 
-/// A page finished rendering in the background.
+/// A page or its thumbnail finished rendering in the background.
 enum Message {
     PageRendered { index: usize, image: Handle },
+    ThumbnailRendered { index: usize, image: Handle },
 }
 
 /// App state at startup: the fixture document's pages, with their images
@@ -27,10 +28,12 @@ fn boot() -> (ui::App, Task<Message>) {
     load_document(&fixture_path("sample.pdf"))
 }
 
-/// Store a rendered page in the app state.
+/// Store a rendered page or thumbnail in the app state.
 fn update(app: &mut ui::App, message: Message) -> Task<Message> {
-    let Message::PageRendered { index, image } = message;
-    app.complete_page(index, image);
+    match message {
+        Message::PageRendered { index, image } => app.complete_page(index, image),
+        Message::ThumbnailRendered { index, image } => app.complete_thumbnail(index, image),
+    }
     Task::none()
 }
 
@@ -54,19 +57,34 @@ fn load_document(path: &Path) -> (ui::App, Task<Message>) {
         }
     };
     app.prepare_pages(&page_heights(&doc));
+    app.prepare_thumbnails(&page_sizes(&doc, THUMBNAIL_SCALE));
     (app, render_pages_task(doc))
 }
 
-/// The height in pixels of every page at `PAGE_SCALE`, for the layout
-/// placeholders. Must match core::render's dpi quantization (scale * 72,
-/// rounded).
+/// The height in pixels of every page at `PAGE_SCALE`, for the main pane's
+/// layout placeholders. Must match core::render's dpi quantization
+/// (scale * 72, rounded).
 fn page_heights(doc: &core::open::Document) -> Vec<u32> {
+    page_sizes(doc, PAGE_SCALE)
+        .into_iter()
+        .map(|(_, height)| height)
+        .collect()
+}
+
+/// The (width, height) in pixels of every page at `scale`, for the left
+/// pane's thumbnail placeholders.
+fn page_sizes(doc: &core::open::Document, scale: f32) -> Vec<(u32, u32)> {
     (0..doc.page_count().unwrap_or(0))
         .map(|index| {
             doc.pdf()
                 .get_page_media_box(index)
-                .map(|(_, y0, _, y1)| ((y1 - y0) * PAGE_SCALE).round() as u32)
-                .unwrap_or(0)
+                .map(|(x0, y0, x1, y1)| {
+                    (
+                        ((x1 - x0) * scale).round() as u32,
+                        ((y1 - y0) * scale).round() as u32,
+                    )
+                })
+                .unwrap_or((0, 0))
         })
         .collect()
 }
@@ -89,8 +107,9 @@ fn render_pages_task(doc: core::open::Document) -> Task<Message> {
     )
 }
 
-/// Render every page of `doc`, in document order, one message per page.
-/// Pages that fail to render are logged and skipped.
+/// Render every page of `doc`, in document order, one main-page message and
+/// one thumbnail message per page. Pages that fail to render are logged
+/// and skipped.
 fn rendered_pages(doc: &core::open::Document) -> Vec<Message> {
     let mut messages = Vec::new();
     for index in 0..doc.page_count().unwrap_or(0) {
@@ -100,6 +119,13 @@ fn rendered_pages(doc: &core::open::Document) -> Vec<Message> {
                 image: Handle::from_rgba(page.width, page.height, page.rgba),
             }),
             Err(e) => tracing::error!(page = index, %e, "failed to render page"),
+        }
+        match core::render::render_page(doc, index, THUMBNAIL_SCALE) {
+            Ok(page) => messages.push(Message::ThumbnailRendered {
+                index,
+                image: Handle::from_rgba(page.width, page.height, page.rgba),
+            }),
+            Err(e) => tracing::error!(page = index, %e, "failed to render thumbnail"),
         }
     }
     messages
@@ -112,6 +138,9 @@ fn fixture_path(name: &str) -> PathBuf {
 /// The render scale for all pages (1.0 = 72 dpi).
 const PAGE_SCALE: f32 = 2.0;
 
+/// The render scale for left-pane thumbnails (1.0 = 72 dpi).
+const THUMBNAIL_SCALE: f32 = 0.5;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,11 +149,22 @@ mod tests {
         Handle::from_rgba(2, 2, vec![255u8; 16])
     }
 
-    fn indices_of(messages: &[Message]) -> Vec<usize> {
+    fn page_indices_of(messages: &[Message]) -> Vec<usize> {
         messages
             .iter()
-            .map(|message| match message {
-                Message::PageRendered { index, .. } => *index,
+            .filter_map(|message| match message {
+                Message::PageRendered { index, .. } => Some(*index),
+                Message::ThumbnailRendered { .. } => None,
+            })
+            .collect()
+    }
+
+    fn thumbnail_indices_of(messages: &[Message]) -> Vec<usize> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::ThumbnailRendered { index, .. } => Some(*index),
+                Message::PageRendered { .. } => None,
             })
             .collect()
     }
@@ -152,7 +192,20 @@ mod tests {
     #[test]
     fn rendered_pages_fixture_in_order() -> Result<(), core::open::OpenError> {
         let doc = core::open::open_document(&fixture_path("sample.pdf"))?;
-        assert_eq!(indices_of(&rendered_pages(&doc)), vec![0, 1]);
+        let messages = rendered_pages(&doc);
+        assert_eq!(page_indices_of(&messages), vec![0, 1]);
+        assert_eq!(thumbnail_indices_of(&messages), vec![0, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn page_sizes_fixture() -> Result<(), core::open::OpenError> {
+        let doc = core::open::open_document(&fixture_path("sample.pdf"))?;
+        // The fixture page is 612x792 pt; at scale 0.5 (36 dpi) that is 306x396 px.
+        assert_eq!(
+            page_sizes(&doc, THUMBNAIL_SCALE),
+            vec![(306, 396), (306, 396)]
+        );
         Ok(())
     }
 
@@ -175,5 +228,19 @@ mod tests {
             },
         );
         assert!(app.has_page());
+    }
+
+    #[test]
+    fn update_stores_rendered_thumbnail() {
+        let mut app = ui::App::new();
+        app.prepare_thumbnails(&[(2, 2)]);
+        let _task = update(
+            &mut app,
+            Message::ThumbnailRendered {
+                index: 0,
+                image: dummy_page(),
+            },
+        );
+        assert!(app.has_thumbnail());
     }
 }

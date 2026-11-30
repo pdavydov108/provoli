@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-11-30 — task 007: Left view: page thumbnails
+- Left pane now shows a scrollable list of page thumbnails, one per page in document order, rendered in the background via `core::render_page` at `THUMBNAIL_SCALE` (0.5 → 306×396 px for the fixture); pending thumbnails are `space()` placeholders at exact pixel size (no layout jump).
+- `ui/mod.rs`: `ThumbnailState { width, height, image }` + `prepare_thumbnails`/`complete_thumbnail` on `App`; placeholder `left_pane()` replaced by the real `left_view`. New `src/ui/left_view.rs` mirrors `main_view`'s pattern.
+- `main.rs` (user-approved scope deviation, logged in task Notes): `ThumbnailRendered` message; render loop emits a page AND a thumbnail per page; `page_sizes(doc, scale)` is the shared source for placeholder sizes, `page_heights` wraps it.
+- Verified: `just check` green 25/25; `just visual` screenshot `Screenshot_2026-11-30_19-24-32.png` shows both thumbnails in order in the left pane. First task verified with the new `just visual` flow.
+- Review APPROVE, no blocking; dpi-quantization consistency NIT filed as 041 (placeholder `round(pt*scale)` vs core's `round(scale*72)` dpi agree at current scales only).
+
 ## 2026-11-30 — task 039: Screenshot-based visual verification for UI tasks
 - `justfile`: `shot` (cosmic-screenshot non-interactive via xdg portal, prints newest file from /tmp/opencode/shots) and `visual` (build → launch → sleep 2 → shot → kill). Replaced the user's grim draft per the 2026-11-30 decision (portal verified working on Niri; grim is the documented fallback).
 - `visual` pid fix: each just recipe line runs in its own shell, so the draft's `pid=$!`…`kill $pid` never killed the app — pid now written to /tmp/opencode/provoli.pid. App output silenced (tracing writes to stdout, not stderr).
