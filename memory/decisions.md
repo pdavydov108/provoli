@@ -12,6 +12,6 @@
 
 ## pdf_oxide
 - has search capabilities
-- pure rust, no dependencies
+- pure rust, all dependencies are pure rust
 - tested on a large number of documents
 - has good performance
