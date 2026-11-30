@@ -1,3 +1,6 @@
+// Used from the UI starting with task 005.
+#[allow(dead_code)]
+mod core;
 mod ui;
 
 fn main() -> iced::Result {

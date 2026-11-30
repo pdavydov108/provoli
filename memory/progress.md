@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-11-30 — task 003: Core open PDF
+- `src/core/open.rs`: `Document`/`open_document`/`OpenError` over `PdfDocument::open`; 2-page fixture `tests/fixtures/sample.pdf` (text lines for later search tasks).
+- `mod core;` in main.rs behind `#[allow(dead_code)]` until task 005 uses it; architecture.md gained a Module layout section (both user-approved scope exceptions).
+- pdf_oxide 0.3.78 API: `PdfDocument::open`, `page_count() -> Result<usize>`; its Error already wraps io errors.
+
 ## 2026-11-30 — task 002: Split layout (menu bar + panes)
 - `src/ui/mod.rs`: `App` state + `view()` — menu bar on top, left/main panes 1:3 (`FillPortion`), placeholder backgrounds via `container::Style`.
 - `src/main.rs` now only wires the iced app.
