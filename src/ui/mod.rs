@@ -203,9 +203,12 @@ impl App {
         }
     }
 
-    /// Store the open document, for text search.
+    /// Store the open document, for text search. A new document
+    /// invalidates any previous results, so the search state is reset to
+    /// its default: no result state can span two documents.
     pub fn set_document(&mut self, document: Arc<crate::core::open::Document>) {
         self.document = Some(document);
+        self.search = SearchState::default();
     }
 
     /// Open or close the search field.
@@ -563,6 +566,48 @@ mod tests {
         assert!(app.search().query().is_empty());
         // No matches while closed, so no highlights are drawn.
         assert!(app.search().matches().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_search_with_same_query_reruns_search() -> Result<(), crate::core::open::OpenError>
+    {
+        let mut app = search_app()?;
+        app.toggle_search();
+        app.on_query("Provoli fixture");
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+        app.toggle_search();
+        assert!(app.search().matches().is_empty());
+
+        // The field reopens empty; the same query re-runs the search.
+        app.toggle_search();
+        assert!(app.search().query().is_empty());
+        app.on_query("Provoli fixture");
+
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+        assert_eq!(app.search().matches().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn set_document_resets_search_state() -> Result<(), crate::core::open::OpenError> {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sample.pdf"
+        ));
+        let mut app = search_app()?;
+        app.toggle_search();
+        app.on_query("Provoli fixture");
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+
+        // A second document instance stands in for a document change.
+        app.set_document(Arc::new(crate::core::open::open_document(path)?));
+
+        // No result state survives the document change.
+        assert!(!app.search().is_open());
+        assert!(app.search().query().is_empty());
+        assert!(app.search().matches().is_empty());
+        assert_eq!(app.search().current_position(), None);
         Ok(())
     }
 
