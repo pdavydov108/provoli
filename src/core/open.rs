@@ -14,6 +14,11 @@ impl Document {
     pub fn page_count(&self) -> Result<usize, OpenError> {
         Ok(self.pdf.page_count()?)
     }
+
+    /// The underlying pdf_oxide document, for use by other core modules.
+    pub(crate) fn pdf(&self) -> &PdfDocument {
+        &self.pdf
+    }
 }
 
 /// Error opening a PDF document.

@@ -21,3 +21,4 @@
 - pure rust, all dependencies are pure rust
 - tested on a large number of documents
 - has good performance
+- `rendering` feature enabled 2026-11-30 (task 004, user-approved): page rasterization to RGBA via its built-in renderer; pulls tiny-skia, fast_image_resize, system-fonts, hayro-jbig2, hayro-jpeg2000 (all pure rust)

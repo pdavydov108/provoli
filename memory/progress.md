@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-11-30 — task 004: Core render page to RGBA buffer
+- `src/core/render.rs`: `PageImage`/`RenderError`/`render_page(&Document, page_index, scale)` over pdf_oxide `rendering::render_page` with `RawRgba8`.
+- Enabled pdf_oxide `rendering` feature (non-default; +5 pure-rust transitive crates) — user-approved, logged in decisions.md.
+- API gotchas: `RenderOptions` not constructible via struct literal (`pub(crate) scale_override`) → `with_dpi().as_raw()`; scale quantized to integer dpi.
+- `pub(crate) Document::pdf()` accessor added to open.rs (approved). `just check` green, 5/5 tests.
+
 ## 2026-11-30 — task 003: Core open PDF
 - `src/core/open.rs`: `Document`/`open_document`/`OpenError` over `PdfDocument::open`; 2-page fixture `tests/fixtures/sample.pdf` (text lines for later search tasks).
 - `mod core;` in main.rs behind `#[allow(dead_code)]` until task 005 uses it; architecture.md gained a Module layout section (both user-approved scope exceptions).
