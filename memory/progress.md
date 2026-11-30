@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-11-30 — task 029: Document render_page scale quantization
+- `render_page` doc now states scale quantizes to nearest integer dpi (scale × 72) and clamps to 1 dpi for scales that round to ≤ 0.
+- Doc-only; `just check` green, 10/10. fixture_path dedup NIT stays deferred to the task that adds a third core test module.
+
 ## 2026-11-30 — task 028: Harden core open error and test hygiene
 - `OpenError::source()` returns the wrapped pdf_oxide error; new test `open_error_exposes_source`.
 - `open_bad_path` temp file now `provoli-corrupt-{pid}.pdf` (no cross-process collisions).

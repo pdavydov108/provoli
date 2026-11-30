@@ -35,6 +35,9 @@ impl std::fmt::Display for RenderError {
 impl std::error::Error for RenderError {}
 
 /// Render `page_index` of `doc` at `scale` (1.0 = 72 dpi) into an RGBA buffer.
+///
+/// Scale is quantized to the nearest integer dpi (`scale * 72`, rounded).
+/// Scales that round to 0 dpi or less (e.g. values ≤ 0) clamp to 1 dpi.
 pub fn render_page(
     doc: &Document,
     page_index: usize,
