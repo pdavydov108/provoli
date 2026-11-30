@@ -3,7 +3,7 @@
 - works well on linux
 - has ui testing framework
 - clear code structure
-- cosmic DE use it 
+- Cosmic DE uses it
 
 ## tracing
 - popular rust logging library
