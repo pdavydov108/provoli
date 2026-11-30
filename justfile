@@ -14,7 +14,7 @@ fmt:
 
 task-start id:
 	@test -z "$(ls tasks/doing)" || (echo "already doing: $(ls tasks/doing)"; exit 1)
-	@test -f tasks/backlog/{{id}}.md || (echo "task {{id}}.md does not exit"; exit 1)
+	@test -f tasks/backlog/{{id}}.md || (echo "task {{id}}.md does not exist"; exit 1)
 	git mv tasks/backlog/{{id}}.md tasks/doing/
 
 task-done:
