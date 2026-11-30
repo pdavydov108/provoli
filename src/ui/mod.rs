@@ -2,15 +2,19 @@
 
 mod left_view;
 mod main_view;
+mod menu_bar;
+
+pub use menu_bar::search_field_id;
 
 use std::clone::Clone;
+use std::sync::Arc;
 
-use iced::widget::container::{self, Container};
+use iced::widget::container;
 use iced::widget::image::Handle;
 use iced::widget::{Column, Row, column, row};
 use iced::{Background, Color, Length};
 
-/// Application state. Document, search and mode state arrive with later tasks.
+/// Application state.
 pub struct App {
     /// The pages shown in the main pane, in document order.
     pages: Vec<PageState>,
@@ -19,6 +23,94 @@ pub struct App {
     /// The page at the top of the panes' viewports. Scrolling either pane
     /// updates it and scrolls the other pane to keep this page in view.
     current_page: usize,
+    /// The open document, kept for text search. `None` while none is
+    /// loaded; the background render task holds the other `Arc`.
+    document: Option<Arc<crate::core::open::Document>>,
+    /// The search field's state.
+    search: SearchState,
+}
+
+/// The search field's state: open or closed, the query, and its matches.
+///
+/// The default is the field closed, with no query and no matches.
+#[derive(Default)]
+pub struct SearchState {
+    /// Whether the search field is open.
+    open: bool,
+    /// The text in the search field.
+    query: String,
+    /// Matches for `query`, in document order.
+    matches: Vec<crate::core::search::Match>,
+    /// Index into `matches` of the result the user is on; task 012
+    /// iterates it. Always 0 until then.
+    #[allow(dead_code, reason = "task 012 iterates the matches")]
+    current: usize,
+}
+
+impl SearchState {
+    /// Open the field, or close it. Closing discards the query and the
+    /// matches: a closed search holds no results.
+    pub fn toggle(&mut self) {
+        if self.open {
+            self.close();
+        } else {
+            self.open = true;
+        }
+    }
+
+    fn close(&mut self) {
+        self.open = false;
+        self.query.clear();
+        self.matches.clear();
+        self.current = 0;
+    }
+
+    /// Replace the query and re-run the core search over `document`. An
+    /// empty query or a missing document holds no results; a search
+    /// error is logged and holds no results.
+    pub fn set_query(&mut self, query: &str, document: Option<&crate::core::open::Document>) {
+        self.query = query.to_string();
+        self.matches.clear();
+        self.current = 0;
+        let Some(document) = document else {
+            return;
+        };
+        if query.is_empty() {
+            return;
+        }
+        match crate::core::search::search(document, query) {
+            Ok(matches) => self.matches = matches,
+            Err(e) => tracing::error!(%e, "text search failed"),
+        }
+    }
+
+    /// Whether the field is open.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The field's text.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The number of matches; `None` while the field is closed.
+    pub fn result_count(&self) -> Option<usize> {
+        if self.open {
+            Some(self.matches.len())
+        } else {
+            None
+        }
+    }
+
+    /// The match the user is on, for task 012's iteration.
+    #[allow(dead_code, reason = "task 012 iterates the matches")]
+    pub fn current_match(&self) -> Option<&crate::core::search::Match> {
+        if !self.open || self.matches.is_empty() {
+            return None;
+        }
+        self.matches.get(self.current)
+    }
 }
 
 /// Which pane the user scrolled.
@@ -70,13 +162,35 @@ pub struct ThumbnailState {
 }
 
 impl App {
-    /// Create the app with no pages loaded.
+    /// Create the app with no pages loaded and no document.
     pub fn new() -> Self {
         Self {
             pages: Vec::new(),
             thumbnails: Vec::new(),
             current_page: 0,
+            document: None,
+            search: SearchState::default(),
         }
+    }
+
+    /// Store the open document, for text search.
+    pub fn set_document(&mut self, document: Arc<crate::core::open::Document>) {
+        self.document = Some(document);
+    }
+
+    /// Open or close the search field.
+    pub fn toggle_search(&mut self) {
+        self.search.toggle();
+    }
+
+    /// The text the user typed into the search field; re-runs the search.
+    pub fn on_query(&mut self, query: &str) {
+        self.search.set_query(query, self.document.as_deref());
+    }
+
+    /// The search state, for the menu bar's view and tests.
+    pub fn search(&self) -> &SearchState {
+        &self.search
     }
 
     /// Prepare one slot per page with its pixel height, no images yet.
@@ -202,15 +316,19 @@ impl App {
     /// Full window layout: menu bar on top, left and main panes below.
     /// `on_left_scroll` and `on_main_scroll` report the user's scroll
     /// offset in pixels from the top of the respective pane's content;
-    /// `on_left_click` reports the page index of a clicked thumbnail.
+    /// `on_left_click` reports the page index of a clicked thumbnail;
+    /// `on_search_toggle` reports the search open/close buttons;
+    /// `on_search_input` reports the search field's text on every change.
     pub fn view<'a, M: 'static + Clone>(
         &'a self,
         on_left_scroll: impl Fn(f32) -> M + 'a,
         on_left_click: impl Fn(usize) -> M + 'a,
         on_main_scroll: impl Fn(f32) -> M + 'a,
+        on_search_toggle: impl Fn() -> M + 'a,
+        on_search_input: impl Fn(String) -> M + 'a,
     ) -> Column<'a, M> {
         column![
-            menu_bar(),
+            menu_bar::menu_bar(self, on_search_toggle, on_search_input),
             panes_row(
                 &self.thumbnails,
                 &self.pages,
@@ -222,14 +340,6 @@ impl App {
         .width(Length::Fill)
         .height(Length::Fill)
     }
-}
-
-/// Top menu bar placeholder; task 020 adds the actual menu.
-fn menu_bar<M: 'static>() -> Container<'static, M> {
-    Container::new(row![].height(MENU_BAR_HEIGHT))
-        .width(Length::Fill)
-        .padding(10)
-        .style(|_| pane_style(BAR_COLOR))
 }
 
 /// Horizontal split: narrow left pane with page thumbnails, wider main pane.
@@ -255,8 +365,6 @@ pub(crate) fn pane_style(color: Color) -> container::Style {
     }
 }
 
-const MENU_BAR_HEIGHT: Length = Length::Fixed(40.0);
-const BAR_COLOR: Color = Color::from_rgb8(0x2e, 0x2e, 0x2e);
 /// Background color of the side and main panes.
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
 /// Vertical gap between pages in the main pane.
@@ -270,16 +378,30 @@ const OFFSET_TOLERANCE: f32 = 1.0;
 #[cfg(test)]
 mod tests {
     use super::{App, Pane};
+    use std::path::Path;
+    use std::sync::Arc;
+
     use iced::widget::image::Handle;
 
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])
     }
 
+    /// An app with the fixture document loaded, for the search tests.
+    fn search_app() -> Result<App, crate::core::open::OpenError> {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sample.pdf"
+        ));
+        let mut app = App::new();
+        app.set_document(Arc::new(crate::core::open::open_document(path)?));
+        Ok(app)
+    }
+
     #[test]
     fn view_builds_layout() {
         let app = App::new();
-        let _element = app.view(|_| (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
     }
 
     #[test]
@@ -287,14 +409,90 @@ mod tests {
         let mut app = App::new();
         app.prepare_pages(&[2, 4]);
         app.complete_page(0, dummy_page());
-        let _element = app.view(|_| (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
     }
 
     #[test]
     fn view_with_pending_pages() {
         let mut app = App::new();
         app.prepare_pages(&[2, 4]);
-        let _element = app.view(|_| (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
+    }
+
+    #[test]
+    fn view_builds_layout_with_search_open() -> Result<(), crate::core::open::OpenError> {
+        let mut app = search_app()?;
+        app.toggle_search();
+        app.on_query("Provoli fixture");
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
+        Ok(())
+    }
+
+    #[test]
+    fn search_closed_by_default() {
+        let app = App::new();
+        assert!(!app.search().is_open());
+        assert_eq!(app.search().result_count(), None);
+        assert!(app.search().current_match().is_none());
+    }
+
+    #[test]
+    fn toggle_search_opens_and_closes() {
+        let mut app = App::new();
+        app.toggle_search();
+        assert!(app.search().is_open());
+        assert_eq!(app.search().result_count(), Some(0));
+        app.toggle_search();
+        assert!(!app.search().is_open());
+        assert_eq!(app.search().result_count(), None);
+    }
+
+    #[test]
+    fn query_populates_results_from_document() -> Result<(), crate::core::open::OpenError> {
+        let mut app = search_app()?;
+        app.toggle_search();
+        app.on_query("Provoli fixture");
+
+        assert_eq!(app.search().result_count(), Some(2));
+        assert_eq!(app.search().current_match().expect("a match").page, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_query_holds_no_results() -> Result<(), crate::core::open::OpenError> {
+        let mut app = search_app()?;
+        app.toggle_search();
+        app.on_query("Provoli fixture");
+        assert_eq!(app.search().result_count(), Some(2));
+        app.on_query("");
+
+        assert_eq!(app.search().result_count(), Some(0));
+        assert!(app.search().current_match().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn closing_search_holds_no_results() -> Result<(), crate::core::open::OpenError> {
+        let mut app = search_app()?;
+        app.toggle_search();
+        app.on_query("Provoli fixture");
+        assert_eq!(app.search().result_count(), Some(2));
+        app.toggle_search();
+
+        assert!(!app.search().is_open());
+        assert_eq!(app.search().result_count(), None);
+        assert!(app.search().query().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn query_without_document_holds_no_results() {
+        let mut app = App::new();
+        app.toggle_search();
+        app.on_query("Provoli fixture");
+
+        assert_eq!(app.search().result_count(), Some(0));
+        assert!(app.search().current_match().is_none());
     }
 
     #[test]

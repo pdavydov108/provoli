@@ -24,6 +24,9 @@
 - has good performance
 - `rendering` feature enabled 2026-11-30 (task 004, user-approved): page rasterization to RGBA via its built-in renderer; pulls tiny-skia, fast_image_resize, system-fonts, hayro-jbig2, hayro-jpeg2000 (all pure rust)
 
+## Dead-code convention (clippy)
+- 2026-11-30 (task 011): items deliberately unused until a later task get item-level `#[allow(dead_code, reason = "task NNN …")]`, NOT `#[expect(dead_code)]`. Reason: `just check` lints with `--all-targets`, and in this binary crate tests count as uses — an `expect` is unfulfilled in the test target (tests use the item) while dead_code fires in the non-test target, so `expect` fails one way or the other. Task 010's module-level `#![expect(dead_code)]` worked only by accident (a trait method was dead in both targets) and was replaced; the convention going forward is item-level `allow` with a reason naming the consuming task, removed when that task lands.
+
 ## Screenshot tooling
 - cosmic-screenshot (non-interactive, via xdg-desktop-portal) chosen 2026-11-30 (task 039, user-approved) over grim for agent-driven visual verification
 - verified on this machine (Niri, Wayland): `cosmic-screenshot --interactive=false --notify=false --save-dir /tmp/opencode/shots` captures in ~1s and names the file itself

@@ -2,11 +2,12 @@ mod core;
 mod ui;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use iced::Task;
 use iced::futures::{StreamExt, stream};
 use iced::widget::image::Handle;
-use iced::widget::operation::{AbsoluteOffset, scroll_to};
+use iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -17,7 +18,8 @@ fn main() -> iced::Result {
     iced::application(boot, update, view).title("Provoli").run()
 }
 
-/// A page, a thumbnail, the user's scroll, or a clicked thumbnail.
+/// A page, a thumbnail, the user's scroll, a clicked thumbnail, or the
+/// search field.
 #[derive(Clone)]
 enum Message {
     PageRendered {
@@ -39,6 +41,12 @@ enum Message {
     ThumbnailClicked {
         page: usize,
     },
+    /// The user pressed the search open or close button.
+    SearchToggled,
+    /// The user typed `query` into the search field.
+    QueryChanged {
+        query: String,
+    },
 }
 
 /// App state at startup: the fixture document's pages, with their images
@@ -48,8 +56,8 @@ fn boot() -> (ui::App, Task<Message>) {
 }
 
 /// Store a rendered page or thumbnail, resync the panes after the user
-/// scrolled one of them, or scroll the main pane to a clicked thumbnail's
-/// page.
+/// scrolled one of them, scroll the main pane to a clicked thumbnail's
+/// page, or update the search field's state.
 fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => {
@@ -73,12 +81,25 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // No such page (nothing loaded): nothing to do.
             None => Task::none(),
         },
+        Message::SearchToggled => {
+            app.toggle_search();
+            if app.search().is_open() {
+                // The field just appeared: put the caret in it.
+                focus(ui::search_field_id())
+            } else {
+                Task::none()
+            }
+        }
+        Message::QueryChanged { query } => {
+            app.on_query(&query);
+            Task::none()
+        }
     }
 }
 
 /// Full window layout. The pane scrollables report the user's scrolling,
-/// the left pane reports clicked thumbnails; all other messages come from
-/// the background render task.
+/// the left pane reports clicked thumbnails, the menu bar reports the
+/// search field; all other messages come from the background render task.
 fn view(app: &ui::App) -> iced::Element<'_, Message> {
     app.view(
         |offset| Message::Scrolled {
@@ -90,6 +111,8 @@ fn view(app: &ui::App) -> iced::Element<'_, Message> {
             pane: ui::Pane::Main,
             offset,
         },
+        || Message::SearchToggled,
+        |query| Message::QueryChanged { query },
     )
     .into()
 }
@@ -108,7 +131,11 @@ fn load_document(path: &Path) -> (ui::App, Task<Message>) {
     };
     app.prepare_pages(&page_heights(&doc));
     app.prepare_thumbnails(&page_sizes(&doc, THUMBNAIL_SCALE));
-    (app, render_pages_task(doc))
+    // Share the document: App keeps it for text search, the render task
+    // takes the other `Arc`.
+    let document = Arc::new(doc);
+    app.set_document(Arc::clone(&document));
+    (app, render_pages_task(document))
 }
 
 /// The height in pixels of every page at `PAGE_SCALE`, for the main pane's
@@ -141,7 +168,7 @@ fn page_sizes(doc: &core::open::Document, scale: f32) -> Vec<(u32, u32)> {
 
 /// Render every page of `doc` in the background, emitting one message per
 /// rendered page, in document order.
-fn render_pages_task(doc: core::open::Document) -> Task<Message> {
+fn render_pages_task(doc: Arc<core::open::Document>) -> Task<Message> {
     Task::stream(
         stream::once(async move {
             let started = std::time::Instant::now();
@@ -206,7 +233,9 @@ mod tests {
                 Message::PageRendered { index, .. } => Some(*index),
                 Message::ThumbnailRendered { .. }
                 | Message::Scrolled { .. }
-                | Message::ThumbnailClicked { .. } => None,
+                | Message::ThumbnailClicked { .. }
+                | Message::SearchToggled
+                | Message::QueryChanged { .. } => None,
             })
             .collect()
     }
@@ -218,7 +247,9 @@ mod tests {
                 Message::ThumbnailRendered { index, .. } => Some(*index),
                 Message::PageRendered { .. }
                 | Message::Scrolled { .. }
-                | Message::ThumbnailClicked { .. } => None,
+                | Message::ThumbnailClicked { .. }
+                | Message::SearchToggled
+                | Message::QueryChanged { .. } => None,
             })
             .collect()
     }
@@ -227,7 +258,7 @@ mod tests {
     fn load_document_error_keeps_app_usable() {
         let (app, _task) = load_document(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
     }
 
     #[test]
@@ -239,7 +270,7 @@ mod tests {
         core::open::open_document(&fixture)?;
         let (app, _task) = load_document(&fixture);
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
         Ok(())
     }
 
@@ -296,5 +327,23 @@ mod tests {
             },
         );
         assert!(app.has_thumbnail());
+    }
+
+    #[test]
+    fn update_search_query_populates_results() -> Result<(), core::open::OpenError> {
+        let fixture = fixture_path("sample.pdf");
+        core::open::open_document(&fixture)?;
+        let (mut app, _task) = load_document(&fixture);
+
+        let _task = update(&mut app, Message::SearchToggled);
+        assert!(app.search().is_open());
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "Provoli fixture".to_string(),
+            },
+        );
+        assert_eq!(app.search().result_count(), Some(2));
+        Ok(())
     }
 }
