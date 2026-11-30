@@ -1,5 +1,8 @@
 # Progress
 
+## 2026-11-30 — task 026: Robust startup log level
+- `src/main.rs`: subscriber now uses explicit `with_max_level(tracing::Level::INFO)` (NIT from task 001's review). Verified live: INFO startup line still on stdout. `just check` green.
+
 ## 2026-11-30 — task 027: Rescope NIT tasks after 002
 - 026.md rewritten: only the `src/main.rs` tracing-level fix remains (stale view-test requirement dropped, supersession by 002→023 noted in Context).
 - 023.md gained an acceptance line: upgrade `view_builds_layout` to a real tree assertion once the `tester` feature lands.

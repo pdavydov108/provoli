@@ -6,7 +6,9 @@ use std::path::Path;
 use iced::widget::image::Handle;
 
 fn main() -> iced::Result {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .init();
     tracing::info!("provoli started");
 
     iced::application(boot, (), ui::App::view)
