@@ -29,6 +29,7 @@ size: S                  <!-- S = one sitting, M = a few sessions. L = split it 
 - [ ] `just check` passes
 - [ ] `<function>` returns `<expected>` for `<input>` (test: `<test_name>`)
 - [ ] Error case: `<bad input>` returns `<ErrorVariant>`, no panic
+- [ ] Screenshot shows <what> (via just visual; file recorded in Notes)
 
 ## Context
 <!-- Optional. Pointers only, not copies. -->

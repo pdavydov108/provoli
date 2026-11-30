@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-11-30 — task 039: Screenshot-based visual verification for UI tasks
+- `justfile`: `shot` (cosmic-screenshot non-interactive via xdg portal, prints newest file from /tmp/opencode/shots) and `visual` (build → launch → sleep 2 → shot → kill). Replaced the user's grim draft per the 2026-11-30 decision (portal verified working on Niri; grim is the documented fallback).
+- `visual` pid fix: each just recipe line runs in its own shell, so the draft's `pid=$!`…`kill $pid` never killed the app — pid now written to /tmp/opencode/provoli.pid. App output silenced (tracing writes to stdout, not stderr).
+- rules.md §Workflow step 5 (UI tasks: run `just visual`, read the screenshot, record file name in Notes) and TEMPLATE.md screenshot acceptance line kept from the user's draft; double blank line tidied.
+- Verified: `just visual` prints only the screenshot path; screenshot `Screenshot_2026-11-30_18-54-01.png` shows the app's main view ("Provoli fixture: page one"); app confirmed killed after every run. `just check` green, 18/18.
+- Note: `git mv` (task-start) needs the new task file staged first.
+
 ## 2026-11-30 — task 006: Main view: scrollable all pages
 - Main pane now shows every page as a continuous vertical `Scrollable` column; `App` holds `Vec<PageState>` (`height` + optional rendered `Handle`); pending pages are `space()` placeholders at the exact pixel size (no layout jump).
 - `main.rs` switched to closure-based `iced::application(boot, update, view)` (user-approved scope deviation): boot opens the fixture, prepares slots, and returns `Task::stream` that renders all pages on a background worker, one `PageRendered` message per page; `update` stores via `complete_page`. App still does not hold the `Document` (task 013).

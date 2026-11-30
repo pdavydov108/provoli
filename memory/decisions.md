@@ -23,3 +23,9 @@
 - tested on a large number of documents
 - has good performance
 - `rendering` feature enabled 2026-11-30 (task 004, user-approved): page rasterization to RGBA via its built-in renderer; pulls tiny-skia, fast_image_resize, system-fonts, hayro-jbig2, hayro-jpeg2000 (all pure rust)
+
+## Screenshot tooling
+- cosmic-screenshot (non-interactive, via xdg-desktop-portal) chosen 2026-11-30 (task 039, user-approved) over grim for agent-driven visual verification
+- verified on this machine (Niri, Wayland): `cosmic-screenshot --interactive=false --notify=false --save-dir /tmp/opencode/shots` captures in ~1s and names the file itself
+- grim kept as the documented fallback in justfile comments for machines without the portal
+- screenshots live in /tmp/opencode/shots (never committed); they supplement tests, never replace `just check`
