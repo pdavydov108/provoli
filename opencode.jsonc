@@ -1,0 +1,33 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "lsp": true,
+  "mcp": {
+	  "servers": {
+		  "rust-analyzer": {
+			  "type": "local",
+			  "command": ["rust-analyzer-mcp"],
+			  "enabled": true
+		  },
+		  "rust-docs": {
+			  "type": "local",
+			  "command": ["rust-docs-mcp"],
+			  "enabled": true
+		  },
+	  },
+  },
+  "model": "llamacpp/qwen3.8-27b",
+  "provider": {
+    "llamacpp": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llama.cpp (local)",
+      "options": { "baseURL": "http://127.0.0.1:8910/v1" },
+      "models": {
+        "qwen3.8-27b": {
+          "name": "Qwen3.8 27B",
+          "limit": { "context": 131072, "output": 32768 }
+        }
+      }
+    }
+  },
+  // "plugin": ["opencode-web-deepsearch"]
+}

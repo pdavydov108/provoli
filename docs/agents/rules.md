@@ -1,0 +1,55 @@
+# Coding Rules
+
+Read this before writing or changing code. If a rule conflicts with the task file, stop and ask.
+
+## Priorities (higher wins when they conflict)
+
+1. **Correct** — code does what the task's Acceptance section says.
+2. **Green** — `just check` passes (build, clippy, tests, fmt).
+3. **In scope** — only touch what the task allows.
+4. **Small diff** — fewest lines changed that achieve 1–3.
+5. **Readable** — clear names, simple control flow.
+6. **Fast** — optimize only when the task asks for it.
+
+## Hard rules (never break)
+
+- Never edit files outside the task's "In scope" list. Need to? Write it under "Notes" in the task file and stop.
+- Never delete, skip, or `#[ignore]` a test to make the build pass.
+- Never add a dependency without logging it in `memory/decisions.md` (crate, version, why).
+- Never use `unsafe` unless the task says so.
+- Never commit secrets, tokens, or absolute paths from your machine.
+- Never claim something works without running `just check`.
+
+## Rust style
+
+- Edition 2024
+- No `unwrap()` / `expect()` outside tests and `main`. Use `?`.
+- Errors: `thiserror` in library crates, `anyhow` only in binaries.
+- Prefer `&str` / `&[T]` in function arguments over `String` / `Vec<T>`.
+- No `clone()` just to satisfy the borrow checker; rethink ownership first. If you must, add a short comment why.
+- Public items get a `///` doc comment with one sentence.
+- Keep functions under ~50 lines. Split when longer.
+- Use `tracing` for logs, never `println!` in library code.
+- Module layout follows `docs/agents/architecture.md`. If you want to add a new module, ask first. If confirmed, add it to architecture.md file.
+
+## Tests
+
+- Every new public function gets at least one test.
+- Bug fix = first write a failing test, then fix.
+- Unit tests in the same file (`#[cfg(test)] mod tests`); integration tests in `tests/`.
+- Test names describe behavior: `parses_empty_input_as_none`, not `test1`.
+- User interface get tests as well.
+
+## Workflow
+
+1. Read the task file. Restate the goal in one sentence.
+2. Find relevant code (symbols / references tools first, grep second, whole-file reads last).
+3. Make the smallest change, then run `just check`.
+4. If it fails: read the first error only, fix it, rerun. Max 5 attempts, then stop and write what you tried in the task "Notes".
+5. When green: update task status, append to `memory/progress.md`.
+
+## When unsure
+
+- Unsure of a crate API: check docs (rust-docs tool) or source in `~/.cargo/registry/src/`. Do not guess.
+- Unsure of intent: ask. A question is cheaper than a wrong diff.
+- Output looks truncated or missing detail: rerun with `rtk proxy <cmd>`.
