@@ -9,6 +9,6 @@ provoli is a PDF viewer, that tries to be simple pure rust app.
 
 ## Libraries
 - iced for user interface
-- trace for logs
-- pdf oxide for pdf parsing, search and rendering
+- tracing for logs
+- pdf_oxide for pdf parsing, search and rendering
 
