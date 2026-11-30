@@ -40,7 +40,7 @@ size: S                  <!-- S = one sitting, M = a few sessions. L = split it 
 <!-- Everything below is written by the agent. -->
 
 ## Plan
-<!-- Agent: 3–6 bullet steps before coding. Wait for approval if run via /next. -->
+<!-- Agent: 3–6 bullet steps before coding. -->
 
 ## Notes
 <!-- Agent: questions, surprises, out-of-scope things found (also file them in backlog/). -->
