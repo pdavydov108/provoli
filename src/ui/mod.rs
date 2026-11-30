@@ -3,6 +3,8 @@
 mod left_view;
 mod main_view;
 
+use std::clone::Clone;
+
 use iced::widget::container::{self, Container};
 use iced::widget::image::Handle;
 use iced::widget::{Column, Row, column, row};
@@ -135,6 +137,18 @@ impl App {
         Some((other, *top))
     }
 
+    /// The user clicked the thumbnail of page `page`.
+    ///
+    /// Remembers the page and returns the main pane with the offset that
+    /// puts the page's top in view. The left pane is not commanded: the
+    /// clicked thumbnail is already in its viewport.
+    pub fn on_thumbnail_click(&mut self, page: usize) -> Option<(Pane, f32)> {
+        let tops = self.page_tops(Pane::Main);
+        let top = tops.get(page)?;
+        self.current_page = page;
+        Some((Pane::Main, *top))
+    }
+
     /// The offset from the top of the content where the top of each page in
     /// `pane` lines up with the top of the viewport.
     pub(crate) fn page_tops(&self, pane: Pane) -> Vec<f32> {
@@ -187,10 +201,12 @@ impl App {
 
     /// Full window layout: menu bar on top, left and main panes below.
     /// `on_left_scroll` and `on_main_scroll` report the user's scroll
-    /// offset in pixels from the top of the respective pane's content.
-    pub fn view<'a, M: 'static>(
+    /// offset in pixels from the top of the respective pane's content;
+    /// `on_left_click` reports the page index of a clicked thumbnail.
+    pub fn view<'a, M: 'static + Clone>(
         &'a self,
         on_left_scroll: impl Fn(f32) -> M + 'a,
+        on_left_click: impl Fn(usize) -> M + 'a,
         on_main_scroll: impl Fn(f32) -> M + 'a,
     ) -> Column<'a, M> {
         column![
@@ -199,6 +215,7 @@ impl App {
                 &self.thumbnails,
                 &self.pages,
                 on_left_scroll,
+                on_left_click,
                 on_main_scroll
             )
         ]
@@ -216,14 +233,15 @@ fn menu_bar<M: 'static>() -> Container<'static, M> {
 }
 
 /// Horizontal split: narrow left pane with page thumbnails, wider main pane.
-fn panes_row<'a, M: 'a>(
+fn panes_row<'a, M: 'a + Clone>(
     thumbnails: &'a [ThumbnailState],
     pages: &'a [PageState],
     on_left_scroll: impl Fn(f32) -> M + 'a,
+    on_left_click: impl Fn(usize) -> M + 'a,
     on_main_scroll: impl Fn(f32) -> M + 'a,
 ) -> Row<'a, M> {
     row![
-        left_view::left_view(thumbnails, on_left_scroll),
+        left_view::left_view(thumbnails, on_left_scroll, on_left_click),
         main_view::main_view(pages, on_main_scroll)
     ]
     .height(Length::Fill)
@@ -261,7 +279,7 @@ mod tests {
     #[test]
     fn view_builds_layout() {
         let app = App::new();
-        let _element = app.view(|_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| ());
     }
 
     #[test]
@@ -269,14 +287,14 @@ mod tests {
         let mut app = App::new();
         app.prepare_pages(&[2, 4]);
         app.complete_page(0, dummy_page());
-        let _element = app.view(|_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| ());
     }
 
     #[test]
     fn view_with_pending_pages() {
         let mut app = App::new();
         app.prepare_pages(&[2, 4]);
-        let _element = app.view(|_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| ());
     }
 
     #[test]
@@ -402,5 +420,49 @@ mod tests {
         let mut app = App::new();
         assert!(app.on_scrolled(Pane::Main, 0.0).is_none());
         assert_eq!(app.current_page, 0);
+    }
+
+    #[test]
+    fn on_thumbnail_click_returns_main_page_top() {
+        let mut app = two_page_app();
+        let (pane, offset) = app.on_thumbnail_click(1).expect("page exists");
+        assert_eq!(pane, Pane::Main);
+        assert_eq!(offset, 110.0);
+        assert_eq!(app.current_page, 1);
+    }
+
+    #[test]
+    fn on_thumbnail_click_first_page_returns_top() {
+        let mut app = two_page_app();
+        let (pane, offset) = app.on_thumbnail_click(0).expect("page exists");
+        assert_eq!(pane, Pane::Main);
+        assert_eq!(offset, 0.0);
+    }
+
+    #[test]
+    fn on_thumbnail_click_out_of_range_is_a_noop() {
+        let mut app = two_page_app();
+        assert!(app.on_thumbnail_click(5).is_none());
+        assert_eq!(app.current_page, 0);
+    }
+
+    #[test]
+    fn on_thumbnail_click_without_pages() {
+        let mut app = App::new();
+        assert!(app.on_thumbnail_click(0).is_none());
+        assert_eq!(app.current_page, 0);
+    }
+
+    #[test]
+    fn on_thumbnail_click_after_scroll_keeps_sync_loop_free() {
+        let mut app = two_page_app();
+        // The user scrolled the main pane to page 2; the left pane was commanded.
+        assert!(app.on_scrolled(Pane::Main, 150.0).is_some());
+        // Clicking the first thumbnail commands the main pane back to the top.
+        let (pane, offset) = app.on_thumbnail_click(0).expect("page exists");
+        assert_eq!((pane, offset), (Pane::Main, 0.0));
+        assert_eq!(app.current_page, 0);
+        // The main pane lands on page 1 and reports it: no further command.
+        assert!(app.on_scrolled(Pane::Main, 0.0).is_none());
     }
 }

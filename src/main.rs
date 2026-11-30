@@ -17,7 +17,8 @@ fn main() -> iced::Result {
     iced::application(boot, update, view).title("Provoli").run()
 }
 
-/// A page, a thumbnail, or the user's scroll.
+/// A page, a thumbnail, the user's scroll, or a clicked thumbnail.
+#[derive(Clone)]
 enum Message {
     PageRendered {
         index: usize,
@@ -33,6 +34,11 @@ enum Message {
         pane: ui::Pane,
         offset: f32,
     },
+    /// The user clicked the thumbnail of page `page`: scroll the main
+    /// pane to that page.
+    ThumbnailClicked {
+        page: usize,
+    },
 }
 
 /// App state at startup: the fixture document's pages, with their images
@@ -41,8 +47,9 @@ fn boot() -> (ui::App, Task<Message>) {
     load_document(&fixture_path("sample.pdf"))
 }
 
-/// Store a rendered page or thumbnail, or resync the panes after the user
-/// scrolled one of them.
+/// Store a rendered page or thumbnail, resync the panes after the user
+/// scrolled one of them, or scroll the main pane to a clicked thumbnail's
+/// page.
 fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => {
@@ -60,17 +67,25 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // each other in a loop.
             None => Task::none(),
         },
+        Message::ThumbnailClicked { page } => match app.on_thumbnail_click(page) {
+            // Command the main pane to the clicked page's top.
+            Some((target, offset)) => scroll_to(target.id(), AbsoluteOffset { x: 0.0, y: offset }),
+            // No such page (nothing loaded): nothing to do.
+            None => Task::none(),
+        },
     }
 }
 
-/// Full window layout. The pane scrollables report the user's scrolling;
-/// all other messages come from the background render task.
+/// Full window layout. The pane scrollables report the user's scrolling,
+/// the left pane reports clicked thumbnails; all other messages come from
+/// the background render task.
 fn view(app: &ui::App) -> iced::Element<'_, Message> {
     app.view(
         |offset| Message::Scrolled {
             pane: ui::Pane::Left,
             offset,
         },
+        |page| Message::ThumbnailClicked { page },
         |offset| Message::Scrolled {
             pane: ui::Pane::Main,
             offset,
@@ -189,7 +204,9 @@ mod tests {
             .iter()
             .filter_map(|message| match message {
                 Message::PageRendered { index, .. } => Some(*index),
-                Message::ThumbnailRendered { .. } | Message::Scrolled { .. } => None,
+                Message::ThumbnailRendered { .. }
+                | Message::Scrolled { .. }
+                | Message::ThumbnailClicked { .. } => None,
             })
             .collect()
     }
@@ -199,7 +216,9 @@ mod tests {
             .iter()
             .filter_map(|message| match message {
                 Message::ThumbnailRendered { index, .. } => Some(*index),
-                Message::PageRendered { .. } | Message::Scrolled { .. } => None,
+                Message::PageRendered { .. }
+                | Message::Scrolled { .. }
+                | Message::ThumbnailClicked { .. } => None,
             })
             .collect()
     }
@@ -208,7 +227,7 @@ mod tests {
     fn load_document_error_keeps_app_usable() {
         let (app, _task) = load_document(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| ());
     }
 
     #[test]
@@ -220,7 +239,7 @@ mod tests {
         core::open::open_document(&fixture)?;
         let (app, _task) = load_document(&fixture);
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| ());
         Ok(())
     }
 
