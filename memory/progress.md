@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-11-30 — task 006: Main view: scrollable all pages
+- Main pane now shows every page as a continuous vertical `Scrollable` column; `App` holds `Vec<PageState>` (`height` + optional rendered `Handle`); pending pages are `space()` placeholders at the exact pixel size (no layout jump).
+- `main.rs` switched to closure-based `iced::application(boot, update, view)` (user-approved scope deviation): boot opens the fixture, prepares slots, and returns `Task::stream` that renders all pages on a background worker, one `PageRendered` message per page; `update` stores via `complete_page`. App still does not hold the `Document` (task 013).
+- Verified: 18 tests green (order, all-fail, out-of-range, update store); launch + cosmic-screenshot on sample.pdf and a scratch 20-page PDF (temp boot patch, reverted) — 20 pages in 221ms on the worker, boot frame never blocked.
+- Review APPROVE, no blocking; NITs filed as 037 (pin `page_heights` = 1584px at scale 2.0 with a test) and 038 (visual loading indicator for pending pages).
+- Note for task 036: `load_page` no longer exists — 006's `load_document(&Path)` already opens once at boot; reconcile 036's wording when it starts.
+
 ## 2026-11-30 — task 035: Descriptive open failure in the render-error test
 - `load_page_render_error_keeps_app_usable` returns `Result<(), OpenError>` and `?`s the first open — an open failure now fails with the descriptive error instead of a bare assert. (The NIT's "parsed once" framing was wrong: `load_page`'s `&Path` signature re-opens; true single-parse fix = task 036.)
 - `just check` green, 12/12.
