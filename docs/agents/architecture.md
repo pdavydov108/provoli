@@ -1,6 +1,6 @@
 # Architecture
 
-provoli is a PDF viewer, that tries to be simple pure rust app.
+provoli is a PDF viewer, that tries to be a simple pure rust app.
 
 ## Dependency rules
 - pdf processing core is separated from UI
