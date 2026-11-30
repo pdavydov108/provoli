@@ -10,6 +10,12 @@
 - configurable
 - well known
 
+## tracing-subscriber
+- official tracing subscriber (same maintainers)
+- needed for task 001: a subscriber is required for `tracing::info!` to reach stdout
+- pure rust, minimal
+- approved by user 2026-11-30 (task 001 said "no new deps" but its acceptance requires a subscriber)
+
 ## pdf_oxide
 - has search capabilities
 - pure rust, all dependencies are pure rust
