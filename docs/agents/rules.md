@@ -46,7 +46,7 @@ Read this before writing or changing code. If a rule conflicts with the task fil
 2. Find relevant code (symbols / references tools first, grep second, whole-file reads last).
 3. Make the smallest change, then run `just check`.
 4. If it fails: read the first error only, fix it, rerun. Max 5 attempts, then stop and write what you tried in the task "Notes".
-5. When green: update task status, append to `memory/progress.md`.
+5. When green: update task status, append to `memory/progress.md`. The task's "Done summary" is written after the review (`/wrap`) approves, not before it.
 
 ## When unsure
 

@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-11-30 — task 034: Clarify when the Done summary is written
+- rules.md §Workflow step 5 now states the "Done summary" is written after the `/wrap` review approves (first flagged in task 031's review; 032/033 already followed it).
+- Docs-only; `just check` green, 12/12.
+
 ## 2026-11-30 — task 033: Prove render-error branch taken + real xref in fixture
 - `App::has_page()` (cfg(test) for now — clippy: unused in non-test builds) + test `has_page_tracks_state`; the render-error test now asserts `!app.has_page()`.
 - `render-error.pdf` regenerated with a correct xref table; behavior unchanged. `just check` green, 12/12.
