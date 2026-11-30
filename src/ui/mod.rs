@@ -101,6 +101,12 @@ impl SearchState {
         &self.query
     }
 
+    /// All matches for the query, in document order. Empty while the field
+    /// is closed or the query has no results.
+    pub fn matches(&self) -> &[crate::core::search::Match] {
+        &self.matches
+    }
+
     /// Step `current` to the next or previous match, wrapping around at
     /// the ends. A no-op while there are no matches.
     pub fn step(&mut self, next: bool) {
@@ -163,9 +169,11 @@ impl Pane {
     }
 }
 
-/// A page in the main pane: its pixel height for the layout, and its
-/// rendered image once the background render finishes.
+/// A page in the main pane: its pixel size for the layout and the search
+/// highlights, and its rendered image once the background render finishes.
 pub struct PageState {
+    /// The page's width in pixels at the render scale.
+    width: u32,
     /// The page's height in pixels at the render scale.
     height: u32,
     /// The rendered image; `None` while the background render is running.
@@ -237,11 +245,12 @@ impl App {
         &self.search
     }
 
-    /// Prepare one slot per page with its pixel height, no images yet.
-    pub fn prepare_pages(&mut self, heights: &[u32]) {
-        self.pages = heights
+    /// Prepare one slot per page with its pixel size, no images yet.
+    pub fn prepare_pages(&mut self, sizes: &[(u32, u32)]) {
+        self.pages = sizes
             .iter()
-            .map(|&height| PageState {
+            .map(|&(width, height)| PageState {
+                width,
                 height,
                 image: None,
             })
@@ -378,6 +387,7 @@ impl App {
             panes_row(
                 &self.thumbnails,
                 &self.pages,
+                self.search.matches(),
                 on_left_scroll,
                 on_left_click,
                 on_main_scroll
@@ -388,17 +398,20 @@ impl App {
     }
 }
 
-/// Horizontal split: narrow left pane with page thumbnails, wider main pane.
+/// Horizontal split: narrow left pane with page thumbnails, wider main
+/// pane. `matches` are the active search's results, highlighted in the
+/// main pane.
 fn panes_row<'a, M: 'a + Clone>(
     thumbnails: &'a [ThumbnailState],
     pages: &'a [PageState],
+    matches: &'a [crate::core::search::Match],
     on_left_scroll: impl Fn(f32) -> M + 'a,
     on_left_click: impl Fn(usize) -> M + 'a,
     on_main_scroll: impl Fn(f32) -> M + 'a,
 ) -> Row<'a, M> {
     row![
         left_view::left_view(thumbnails, on_left_scroll, on_left_click),
-        main_view::main_view(pages, on_main_scroll)
+        main_view::main_view(pages, matches, on_main_scroll)
     ]
     .height(Length::Fill)
     .spacing(10)
@@ -413,6 +426,9 @@ pub(crate) fn pane_style(color: Color) -> container::Style {
 
 /// Background color of the side and main panes.
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
+/// The render scale of the main pane's pages (1.0 = 72 dpi); shared by
+/// main.rs's render task and the search highlight math.
+pub(crate) const PAGE_SCALE: f32 = 2.0;
 /// Vertical gap between pages in the main pane.
 pub(crate) const PAGE_SPACING: u32 = 10;
 /// Vertical gap between thumbnails in the left pane.
@@ -467,7 +483,7 @@ mod tests {
     #[test]
     fn view_with_rendered_pages() {
         let mut app = App::new();
-        app.prepare_pages(&[2, 4]);
+        app.prepare_pages(&[(2, 2), (4, 4)]);
         app.complete_page(0, dummy_page());
         let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
     }
@@ -475,7 +491,7 @@ mod tests {
     #[test]
     fn view_with_pending_pages() {
         let mut app = App::new();
-        app.prepare_pages(&[2, 4]);
+        app.prepare_pages(&[(2, 2), (4, 4)]);
         let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
     }
 
@@ -515,6 +531,8 @@ mod tests {
 
         assert_eq!(app.search().current_position(), Some((1, 2)));
         assert_eq!(app.search().current_match().expect("a match").page, 0);
+        // Both fixture pages match; the highlights are driven off this list.
+        assert_eq!(app.search().matches().len(), 2);
         Ok(())
     }
 
@@ -528,6 +546,7 @@ mod tests {
 
         assert_eq!(app.search().current_position(), None);
         assert!(app.search().current_match().is_none());
+        assert!(app.search().matches().is_empty());
         Ok(())
     }
 
@@ -542,6 +561,8 @@ mod tests {
         assert!(!app.search().is_open());
         assert_eq!(app.search().current_position(), None);
         assert!(app.search().query().is_empty());
+        // No matches while closed, so no highlights are drawn.
+        assert!(app.search().matches().is_empty());
         Ok(())
     }
 
@@ -599,8 +620,8 @@ mod tests {
     fn on_search_step_lands_both_panes_on_the_result_page()
     -> Result<(), crate::core::open::OpenError> {
         let mut app = search_app()?;
-        // The fixture's pixel sizes at the app's render scales.
-        app.prepare_pages(&[1224, 1584]);
+        // Two distinct page heights, so the tops are not equal.
+        app.prepare_pages(&[(1224, 1224), (1584, 1584)]);
         app.prepare_thumbnails(&[(306, 396), (306, 396)]);
         app.toggle_search();
         app.on_query("Provoli fixture");
@@ -618,7 +639,7 @@ mod tests {
     #[test]
     fn on_search_step_closed_is_a_noop() -> Result<(), crate::core::open::OpenError> {
         let mut app = search_app()?;
-        app.prepare_pages(&[1224, 1584]);
+        app.prepare_pages(&[(1224, 1584), (1224, 1584)]);
         app.prepare_thumbnails(&[(306, 396), (306, 396)]);
 
         assert!(app.on_search_step(true).is_none());
@@ -631,7 +652,7 @@ mod tests {
         let mut app = App::new();
         assert!(!app.has_page());
         // A pending slot reserves space but is not a shown page.
-        app.prepare_pages(&[2]);
+        app.prepare_pages(&[(2, 2)]);
         assert!(!app.has_page());
         app.complete_page(0, dummy_page());
         assert!(app.has_page());
@@ -667,7 +688,7 @@ mod tests {
     /// left pane (spacing 10).
     fn two_page_app() -> App {
         let mut app = App::new();
-        app.prepare_pages(&[100, 200]);
+        app.prepare_pages(&[(100, 100), (200, 200)]);
         app.prepare_thumbnails(&[(10, 30), (10, 60)]);
         app
     }

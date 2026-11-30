@@ -9,6 +9,8 @@ use iced::futures::{StreamExt, stream};
 use iced::widget::image::Handle;
 use iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
 
+use ui::PAGE_SCALE;
+
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
@@ -157,7 +159,7 @@ fn load_document(path: &Path) -> (ui::App, Task<Message>) {
             return (app, Task::none());
         }
     };
-    app.prepare_pages(&page_heights(&doc));
+    app.prepare_pages(&page_sizes(&doc, PAGE_SCALE));
     app.prepare_thumbnails(&page_sizes(&doc, THUMBNAIL_SCALE));
     // Share the document: App keeps it for text search, the render task
     // takes the other `Arc`.
@@ -166,18 +168,9 @@ fn load_document(path: &Path) -> (ui::App, Task<Message>) {
     (app, render_pages_task(document))
 }
 
-/// The height in pixels of every page at `PAGE_SCALE`, for the main pane's
-/// layout placeholders. Must match core::render's dpi quantization
+/// The (width, height) in pixels of every page at `scale`, for the pane
+/// placeholders. Must match core::render's dpi quantization
 /// (scale * 72, rounded).
-fn page_heights(doc: &core::open::Document) -> Vec<u32> {
-    page_sizes(doc, PAGE_SCALE)
-        .into_iter()
-        .map(|(_, height)| height)
-        .collect()
-}
-
-/// The (width, height) in pixels of every page at `scale`, for the left
-/// pane's thumbnail placeholders.
 fn page_sizes(doc: &core::open::Document, scale: f32) -> Vec<(u32, u32)> {
     (0..doc.page_count().unwrap_or(0))
         .map(|index| {
@@ -239,9 +232,6 @@ fn rendered_pages(doc: &core::open::Document) -> Vec<Message> {
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/")).join(name)
 }
-
-/// The render scale for all pages (1.0 = 72 dpi).
-const PAGE_SCALE: f32 = 2.0;
 
 /// The render scale for left-pane thumbnails (1.0 = 72 dpi).
 const THUMBNAIL_SCALE: f32 = 0.5;
@@ -334,7 +324,7 @@ mod tests {
     #[test]
     fn update_stores_rendered_page() {
         let mut app = ui::App::new();
-        app.prepare_pages(&[2]);
+        app.prepare_pages(&[(2, 2)]);
         let _task = update(
             &mut app,
             Message::PageRendered {

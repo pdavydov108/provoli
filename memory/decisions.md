@@ -5,6 +5,7 @@
 - clear code structure
 - Cosmic DE uses it
 - `image` feature enabled 2026-11-30 (task 005, user-approved): the `Image` widget is non-default; enables the `image` crate (already in the tree via pdf_oxide's rendering feature)
+- `canvas` feature enabled 2026-11-30 (task 013, reviewer-approved): the `Canvas` widget is the only way in iced 0.14 to draw pixel-exact rectangles over an image (no rectangle widget, no absolute positioning, `Overlay` is menu-only). It adds 6 previously-absent transitive crates to Cargo.lock — `lyon`, `lyon_algorithms`, `lyon_geom`, `lyon_path`, `lyon_tessellation`, `float_next_after` — all pure rust, all part of iced's own optional feature set (no new top-level dependency)
 
 ## tracing
 - popular rust logging library
