@@ -5,7 +5,7 @@ PDF viewer for the linux desktop:
 - single binary
 - iced UI library
 - prefer readable code
-- prefer good architecuture
+- prefer good architecture
 - avoid code duplication
 
 ## Every session

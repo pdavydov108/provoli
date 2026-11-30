@@ -1,12 +1,12 @@
 # Big picture
 This app should be able to:
-- display any confirming PDF
+- display any conforming PDF
 - have a UI similar to evince
-- narrow view one the left shows page previews by default
+- narrow view on the left shows page previews by default
 - main view in the middle shows PDF pages
-- left and main view scrolls simulataniously
+- left and main view scrolls simultaneously
 - it is possible to search text within PDF
-- it is possible to iterate throw search results
+- it is possible to iterate through search results
 - search results are highlighted with yellow (only in the main view)
 - when user closes the search, all highlights disappear
 - if user jumps to the search result, both views are scrolled to the page containing result

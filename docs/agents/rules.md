@@ -38,7 +38,7 @@ Read this before writing or changing code. If a rule conflicts with the task fil
 - Bug fix = first write a failing test, then fix.
 - Unit tests in the same file (`#[cfg(test)] mod tests`); integration tests in `tests/`.
 - Test names describe behavior: `parses_empty_input_as_none`, not `test1`.
-- User interface get tests as well.
+- User interface gets tests as well.
 
 ## Workflow
 
