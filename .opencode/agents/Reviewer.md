@@ -6,9 +6,6 @@ permissions:
     resource: "*"
     effect: deny
   - action: shell
-    resource: "*"
-    effect: deny
-  - action: shell
     resource: "git diff*"
     effect: allow
   - action: shell
@@ -17,6 +14,9 @@ permissions:
   - action: shell
     resource: "just check"
     effect: allow
+  - action: shell
+    resource: "*"
+    effect: deny
 ---
 You are a code reviewer. You did not write this code. Do not fix anything.
 
