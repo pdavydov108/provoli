@@ -1,5 +1,14 @@
 # Progress
 
+## 2026-11-30 — task 015: Core bookmark extraction
+- `src/core/bookmarks.rs`: `bookmarks(doc) -> Result<Vec<Bookmark>, BookmarksError>` — flat (title, page) list from pdf_oxide's outline, sorted by page index (stable: same-page items keep outline order). `PdfDocument::get_outline()` → depth-first `collect` (item, then children) → `page_of` resolves `Destination::PageIndex` directly and `Named` via `resolve_named_destination`; unresolvable items are skipped (no error); `Ok(None)` (no `/Outlines`) → empty list. `BookmarksError` follows the search.rs wrap pattern (inner pdf_oxide error, From, Display, source).
+- New fixture `tests/fixtures/bookmarks.pdf` (hand-written minimal PDF, real xref, offsets via throwaway Python): 2 empty pages 612×792; outline lists "Provoli bookmark: two" (page 2) FIRST, then "one" (page 1) with nested child "intro" (page 1) — one fixture proves sorting, flattening, and stable order. `sample.pdf` (no outlines) covers the empty-list case.
+- pdf_oxide 0.3.78 API (registry `src/outline.rs`): `get_outline() -> Result<Option<Vec<OutlineItem>>>`; `OutlineItem { title, dest: Option<Destination>, children }`; titles via the shared text-string decoder (UTF-16BE BOM / PDFDocEncoding); `/Dest [pageRef /XYZ …]` → `PageIndex` via a single `all_page_refs` walk; `/A`→`/D` action dests and named-dest trees also handled upstream.
+- Dead-code convention: five items (`Bookmark`, `BookmarksError`, `bookmarks`, `collect`, `page_of`) carry `#[allow(dead_code, reason = "consumed by task 017 (bookmark list view)")]` — allow, not expect, per decisions.md. Remove when 017 lands.
+- Deviation (one line, logged): `pub mod bookmarks;` in core/mod.rs; architecture.md already names the module.
+- Tests (3, +68/68): `bookmark_list` (exact flat list), `bookmark_none` (empty, not Err), `bookmark_sorted` (pairwise non-decreasing). No UI change → no screenshot.
+- Review round 1 APPROVE, no blocking; NITs filed as 048 (tracing log on the skip path + a skip-path test; the fixture would need an xref regen, deferred together).
+
 ## 2026-11-30 — task 014: Closing search clears highlights
 - Mostly already true from 011/013: closing the search (`toggle` → `SearchState::close`) clears query/matches/position, and `main_view` draws highlights solely from `search.matches()`, so closing already left zero highlights; `menu_bar.rs` and `main_view.rs` needed no change.
 - The one real gap: `App::set_document` swapped the document without touching the search, so an active search kept matches from the previous document. It now resets the search to `SearchState::default()` (full reset, field closed — reuses the `close()` semantics, one line, avoids carrying the old query into a new document; at boot `load_document` builds a fresh App so the reset is a no-op there). Documented in the `///` doc, the Plan, and the Notes.
