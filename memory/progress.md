@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-11-30 — task 027: Rescope NIT tasks after 002
+- 026.md rewritten: only the `src/main.rs` tracing-level fix remains (stale view-test requirement dropped, supersession by 002→023 noted in Context).
+- 023.md gained an acceptance line: upgrade `view_builds_layout` to a real tree assertion once the `tester` feature lands.
+- Bookkeeping only; `just check` green.
+
 ## 2026-11-30 — task 005: Main view shows first page
 - `App { page: Option<Handle> }` + `set_page`; new `src/ui/main_view.rs` (page image or empty placeholder).
 - `main.rs`: `fn boot()` opens the fixture and renders page 0 (scale 2.0); core errors → `tracing::error!`, app still shows.
