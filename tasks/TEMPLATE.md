@@ -7,7 +7,7 @@ General rules live in docs/agents/rules.md — link, don't repeat.
 -->
 
 milestone: M1
-depends: none            <!-- e.g. 002, 004 — must be in tasks/done/ before start -->
+depends: none            <!-- e.g. 002, 004 — agent must verify deps are in tasks/done/ before starting -->
 size: S                  <!-- S = one sitting, M = a few sessions. L = split it -->
 
 ## Goal
