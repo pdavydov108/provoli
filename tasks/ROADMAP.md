@@ -19,3 +19,9 @@ This app should be able to:
 - recent files list is stored in $HOME/.config/provoli/recents.yaml, only 5 last elements are stored
 - UI should be covered by iced tests
 
+## Milestones
+
+- **M1 — Core viewer**: open a PDF, render pages in the main view, page previews in the left view, synchronized scrolling. (tasks 001–009)
+- **M2 — Search**: search text, iterate results, yellow highlights in the main view, jump-to-result scrolls both views, closing search clears highlights. (tasks 010–014)
+- **M3 — Bookmarks**: left-view mode switch, bookmark list sorted by page, click navigates, re-center current page when switching back. (tasks 015–019)
+- **M4 — App shell**: top menu (open file, recents), recents persisted to `$HOME/.config/provoli/recents.yaml`, UI covered by iced tests. (tasks 020–025)
