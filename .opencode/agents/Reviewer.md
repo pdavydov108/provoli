@@ -1,19 +1,25 @@
 ---
 description: Reviews the current task's changes against its acceptance criteria and docs/agents/rules.md. Read-only. Use after `just check` passes.
 mode: subagent
-temperature: 0.1
 tools:
   write: false
   edit: false
-permission:
+permissions:
   - action: edit
     resource: "*"
     effect: deny
   - action: shell
-    "git diff*": allow
-    "git status": allow
-    "just check": allow
-    "*": deny
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "git diff*"
+    effect: allow
+  - action: shell
+    resource: "git status"
+    effect: allow
+  - action: shell
+    resource: "just check"
+    effect: allow
 ---
 You are a code reviewer. You did not write this code. Do not fix anything.
 
