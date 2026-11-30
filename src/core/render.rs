@@ -37,7 +37,8 @@ impl std::error::Error for RenderError {}
 /// Render `page_index` of `doc` at `scale` (1.0 = 72 dpi) into an RGBA buffer.
 ///
 /// Scale is quantized to the nearest integer dpi (`scale * 72`, rounded).
-/// Scales that round to 0 dpi or less (e.g. values ≤ 0) clamp to 1 dpi.
+/// Scales that round to 0 dpi or less (e.g. values ≤ 0) clamp to 1 dpi,
+/// as does `f32::NAN` (`f32::max` returns the non-NaN operand).
 pub fn render_page(
     doc: &Document,
     page_index: usize,
