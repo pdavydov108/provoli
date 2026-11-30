@@ -5,7 +5,7 @@ Read this before writing or changing code. If a rule conflicts with the task fil
 ## Priorities (higher wins when they conflict)
 
 1. **Correct** — code does what the task's Acceptance section says.
-2. **Green** — `just check` passes (build, clippy, tests, fmt).
+2. **Green** — as stated in toolchain.md.
 3. **In scope** — only touch what the task allows.
 4. **Small diff** — fewest lines changed that achieve 1–3.
 5. **Readable** — clear names, simple control flow.
@@ -52,4 +52,4 @@ Read this before writing or changing code. If a rule conflicts with the task fil
 
 - Unsure of a crate API: check docs (rust-docs tool) or source in `~/.cargo/registry/src/`. Do not guess.
 - Unsure of intent: ask. A question is cheaper than a wrong diff.
-- Output looks truncated or missing detail: rerun with `rtk proxy <cmd>`.
+- Output looks truncated or missing detail: rerun with `rtk bypass <cmd>`.

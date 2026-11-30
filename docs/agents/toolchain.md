@@ -25,7 +25,7 @@ Task commands: `just task-start <id>`, `just task-done`, `just task-block "<reas
 - rust-analyzer (MCP): use symbols and references to find code before reading whole files.
 - LSP diagnostics: shown automatically after edits. Fix them before running tests.
 - rust-docs (MCP): look up crate APIs. Do not guess function signatures.
-- rtk: shell output is compressed automatically. If output looks cut or unclear, rerun with rtk proxy <command> to see it raw.
+- rtk: shell output is compressed automatically. If output looks cut or unclear, rerun with rtk bypass <command> to see it raw.
 
 # Reading errors
 - Read the first compiler error only. Later errors are often caused by it.
