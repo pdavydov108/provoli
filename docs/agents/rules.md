@@ -15,7 +15,7 @@ Read this before writing or changing code. If a rule conflicts with the task fil
 
 - Never edit files outside the task's "In scope" list. Need to? Write it under "Notes" in the task file and stop.
 - Never delete, skip, or `#[ignore]` a test to make the build pass.
-- Never add a dependency without logging it in `memory/decisions.md` (crate, version, why).
+- Never add a dependency without logging it in `memory/decisions.md` (crate, why).
 - Never use `unsafe` unless the task says so.
 - Never commit secrets, tokens, or absolute paths from your machine.
 - Never claim something works without running `just check`.
