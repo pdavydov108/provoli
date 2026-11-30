@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-11-30 — task 008: Synchronized scrolling
+- Page-level pane sync: `App::current_page` + `on_scrolled(pane, offset) -> Option<(Pane, f32)>` in `src/ui/mod.rs`; each pane's `Scrollable` gets a stable `Id` (`Pane::id`) and an `on_scroll` reporting `absolute_offset().y`; `Message::Scrolled` → `iced::widget::operation::scroll_to(Pane::id, AbsoluteOffset)` (user-approved `main.rs` deviation, 006/007 precedent). `PAGE_SPACING`/`THUMBNAIL_SPACING` moved to `ui/mod.rs`, shared by layout and offset math; `page_at_offset` uses a 1 px tolerance so clamped commanded scrolls still name the same page.
+- iced 0.14 constraints (verified in registry source): `Scrollable::on_scroll` requires an owned `impl Fn(Viewport) -> M + 'a` → `App::view` takes one callback per pane; a programmatic `scroll_to` does NOT fire the target's `on_scroll` (only user input does) → the feedback loop is impossible by construction, `current_page` dedupe is the second line of defense; `notify_viewport` skips non-overflowing panes entirely.
+- Verified: `just check` green 35/35; live screenshot `Screenshot_2026-11-30_20-17-55.png` (temporary boot patch simulating a left-pane scroll to its page-2 top, reverted afterwards, `just check` re-run green) — main pane on page 2, left pane's page-2 thumbnail in view. Simulated left→main instead of main→left: with the fixture, the left pane's 802 px content never overflows a tall window's viewport, so a commanded left scroll clamps to 0 (recorded in task Notes).
+- Review APPROVE, no blocking; NITs filed as 042 (loosen `M: 'static` on `App::view`/`menu_bar`, test for `Pane::id`, fix 008 Notes clamp phrasing).
+
 ## 2026-11-30 — task 007: Left view: page thumbnails
 - Left pane now shows a scrollable list of page thumbnails, one per page in document order, rendered in the background via `core::render_page` at `THUMBNAIL_SCALE` (0.5 → 306×396 px for the fixture); pending thumbnails are `space()` placeholders at exact pixel size (no layout jump).
 - `ui/mod.rs`: `ThumbnailState { width, height, image }` + `prepare_thumbnails`/`complete_thumbnail` on `App`; placeholder `left_pane()` replaced by the real `left_view`. New `src/ui/left_view.rs` mirrors `main_view`'s pattern.

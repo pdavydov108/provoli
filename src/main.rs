@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use iced::Task;
 use iced::futures::{StreamExt, stream};
 use iced::widget::image::Handle;
+use iced::widget::operation::{AbsoluteOffset, scroll_to};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -16,10 +17,22 @@ fn main() -> iced::Result {
     iced::application(boot, update, view).title("Provoli").run()
 }
 
-/// A page or its thumbnail finished rendering in the background.
+/// A page, a thumbnail, or the user's scroll.
 enum Message {
-    PageRendered { index: usize, image: Handle },
-    ThumbnailRendered { index: usize, image: Handle },
+    PageRendered {
+        index: usize,
+        image: Handle,
+    },
+    ThumbnailRendered {
+        index: usize,
+        image: Handle,
+    },
+    /// The user scrolled `pane` to `offset` pixels from the top of its
+    /// content.
+    Scrolled {
+        pane: ui::Pane,
+        offset: f32,
+    },
 }
 
 /// App state at startup: the fixture document's pages, with their images
@@ -28,20 +41,42 @@ fn boot() -> (ui::App, Task<Message>) {
     load_document(&fixture_path("sample.pdf"))
 }
 
-/// Store a rendered page or thumbnail in the app state.
+/// Store a rendered page or thumbnail, or resync the panes after the user
+/// scrolled one of them.
 fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
-        Message::PageRendered { index, image } => app.complete_page(index, image),
-        Message::ThumbnailRendered { index, image } => app.complete_thumbnail(index, image),
+        Message::PageRendered { index, image } => {
+            app.complete_page(index, image);
+            Task::none()
+        }
+        Message::ThumbnailRendered { index, image } => {
+            app.complete_thumbnail(index, image);
+            Task::none()
+        }
+        Message::Scrolled { pane, offset } => match app.on_scrolled(pane, offset) {
+            // The visible page changed: scroll the other pane to it.
+            Some((target, offset)) => scroll_to(target.id(), AbsoluteOffset { x: 0.0, y: offset }),
+            // Same page: no command, which keeps the panes from scrolling
+            // each other in a loop.
+            None => Task::none(),
+        },
     }
-    Task::none()
 }
 
-/// Full window layout. The UI widgets never emit messages; all messages
-/// come from the background render task.
+/// Full window layout. The pane scrollables report the user's scrolling;
+/// all other messages come from the background render task.
 fn view(app: &ui::App) -> iced::Element<'_, Message> {
-    let layout: iced::Element<'_, iced::Never> = app.view().into();
-    layout.map(|message| match message {})
+    app.view(
+        |offset| Message::Scrolled {
+            pane: ui::Pane::Left,
+            offset,
+        },
+        |offset| Message::Scrolled {
+            pane: ui::Pane::Main,
+            offset,
+        },
+    )
+    .into()
 }
 
 /// Open the document at `path`, prepare one page slot per page, and start
@@ -154,7 +189,7 @@ mod tests {
             .iter()
             .filter_map(|message| match message {
                 Message::PageRendered { index, .. } => Some(*index),
-                Message::ThumbnailRendered { .. } => None,
+                Message::ThumbnailRendered { .. } | Message::Scrolled { .. } => None,
             })
             .collect()
     }
@@ -164,7 +199,7 @@ mod tests {
             .iter()
             .filter_map(|message| match message {
                 Message::ThumbnailRendered { index, .. } => Some(*index),
-                Message::PageRendered { .. } => None,
+                Message::PageRendered { .. } | Message::Scrolled { .. } => None,
             })
             .collect()
     }
@@ -173,7 +208,7 @@ mod tests {
     fn load_document_error_keeps_app_usable() {
         let (app, _task) = load_document(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
-        let _element = app.view();
+        let _element = app.view(|_| (), |_| ());
     }
 
     #[test]
@@ -185,7 +220,7 @@ mod tests {
         core::open::open_document(&fixture)?;
         let (app, _task) = load_document(&fixture);
         assert!(!app.has_page());
-        let _element = app.view();
+        let _element = app.view(|_| (), |_| ());
         Ok(())
     }
 

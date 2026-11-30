@@ -4,17 +4,23 @@ use iced::Length;
 use iced::widget::Column;
 use iced::widget::container::Container;
 use iced::widget::image::Image;
-use iced::widget::scrollable::Scrollable;
+use iced::widget::scrollable::{Scrollable, Viewport};
 use iced::widget::space;
 
-use super::{PANE_COLOR, PageState, pane_style};
+use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, pane_style};
 
 /// The main pane: all pages as a continuous scrollable column, or an
-/// empty placeholder until a document loads.
-pub fn main_view(pages: &[PageState]) -> Container<'static, iced::Never> {
-    let pages: Vec<iced::Element<'static, iced::Never>> = pages.iter().map(page_element).collect();
+/// empty placeholder until a document loads. `on_scroll` reports the
+/// user's scroll offset in pixels from the top of the content.
+pub fn main_view<'a, M: 'a>(
+    pages: &'a [PageState],
+    on_scroll: impl Fn(f32) -> M + 'a,
+) -> Container<'a, M> {
+    let pages: Vec<iced::Element<'a, M>> = pages.iter().map(page_element).collect();
     let column = Column::with_children(pages).spacing(PAGE_SPACING);
     let scrollable = Scrollable::new(column)
+        .id(Pane::Main.id())
+        .on_scroll(move |viewport: Viewport| on_scroll(viewport.absolute_offset().y))
         .width(Length::Fill)
         .height(Length::Fill);
     Container::new(scrollable)
@@ -26,7 +32,7 @@ pub fn main_view(pages: &[PageState]) -> Container<'static, iced::Never> {
 
 /// One page: its image once rendered, or a placeholder that reserves the
 /// page's space while the background render is running.
-fn page_element(page: &PageState) -> iced::Element<'static, iced::Never> {
+fn page_element<'a, M: 'a>(page: &'a PageState) -> iced::Element<'a, M> {
     let height = Length::Fixed(page.height as f32);
     match &page.image {
         Some(image) => {
@@ -37,9 +43,6 @@ fn page_element(page: &PageState) -> iced::Element<'static, iced::Never> {
         None => space().width(Length::Fill).height(height).into(),
     }
 }
-
-/// Vertical gap between pages in the main pane.
-const PAGE_SPACING: u32 = 10;
 
 #[cfg(test)]
 mod tests {
@@ -66,16 +69,19 @@ mod tests {
 
     #[test]
     fn main_view_with_rendered_page() {
-        let _pane = main_view(&[rendered(2)]);
+        let pages = [rendered(2)];
+        let _pane = main_view(&pages, |_| ());
     }
 
     #[test]
     fn main_view_with_pending_page() {
-        let _pane = main_view(&[pending(2)]);
+        let pages = [pending(2)];
+        let _pane = main_view(&pages, |_| ());
     }
 
     #[test]
     fn main_view_without_pages() {
-        let _pane = main_view(&[]);
+        let pages: [PageState; 0] = [];
+        let _pane = main_view(&pages, |_| ());
     }
 }

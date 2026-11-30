@@ -14,6 +14,37 @@ pub struct App {
     pages: Vec<PageState>,
     /// The page thumbnails shown in the left pane, in document order.
     thumbnails: Vec<ThumbnailState>,
+    /// The page at the top of the panes' viewports. Scrolling either pane
+    /// updates it and scrolls the other pane to keep this page in view.
+    current_page: usize,
+}
+
+/// Which pane the user scrolled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    /// The left pane (page thumbnails).
+    Left,
+    /// The main pane (document pages).
+    Main,
+}
+
+impl Pane {
+    /// The other pane.
+    pub fn other(self) -> Pane {
+        match self {
+            Pane::Left => Pane::Main,
+            Pane::Main => Pane::Left,
+        }
+    }
+
+    /// The [`Id`](iced::widget::Id) of this pane's scrollable, used to
+    /// command a programmatic scroll.
+    pub fn id(self) -> iced::widget::Id {
+        match self {
+            Pane::Left => iced::widget::Id::new("left-pane"),
+            Pane::Main => iced::widget::Id::new("main-pane"),
+        }
+    }
 }
 
 /// A page in the main pane: its pixel height for the layout, and its
@@ -42,6 +73,7 @@ impl App {
         Self {
             pages: Vec::new(),
             thumbnails: Vec::new(),
+            current_page: 0,
         }
     }
 
@@ -54,6 +86,7 @@ impl App {
                 image: None,
             })
             .collect();
+        self.current_page = 0;
     }
 
     /// Prepare one thumbnail slot per page with its pixel size, no images yet.
@@ -82,6 +115,60 @@ impl App {
         }
     }
 
+    /// The user scrolled `pane` to `offset` pixels from the top of its
+    /// content.
+    ///
+    /// If the page at the top of the viewport changed, remember it and
+    /// return the other pane with the offset that puts the same page's top
+    /// in view, so the panes stay in sync. The other pane's own scroll
+    /// report then names the same page and produces nothing, so the panes
+    /// cannot scroll each other in a loop.
+    pub fn on_scrolled(&mut self, pane: Pane, offset: f32) -> Option<(Pane, f32)> {
+        let page = self.page_at_offset(pane, offset)?;
+        if page == self.current_page {
+            return None;
+        }
+        self.current_page = page;
+        let other = pane.other();
+        let tops = self.page_tops(other);
+        let top = tops.get(page)?;
+        Some((other, *top))
+    }
+
+    /// The offset from the top of the content where the top of each page in
+    /// `pane` lines up with the top of the viewport.
+    pub(crate) fn page_tops(&self, pane: Pane) -> Vec<f32> {
+        let spacing = match pane {
+            Pane::Main => PAGE_SPACING as f32,
+            Pane::Left => THUMBNAIL_SPACING as f32,
+        };
+        let heights: Box<dyn Iterator<Item = f32>> = match pane {
+            Pane::Main => Box::new(self.pages.iter().map(|page| page.height as f32)),
+            Pane::Left => Box::new(
+                self.thumbnails
+                    .iter()
+                    .map(|thumbnail| thumbnail.height as f32),
+            ),
+        };
+        let mut tops = Vec::new();
+        let mut offset = 0.0;
+        for height in heights {
+            tops.push(offset);
+            offset += height + spacing;
+        }
+        tops
+    }
+
+    /// The page whose top is at or just above `offset` in `pane`, or `None`
+    /// while the pane has no pages. A page top within `OFFSET_TOLERANCE`
+    /// below `offset` still counts: a commanded scroll can settle a pixel
+    /// short of its target.
+    pub(crate) fn page_at_offset(&self, pane: Pane, offset: f32) -> Option<usize> {
+        self.page_tops(pane)
+            .iter()
+            .rposition(|&top| top <= offset + OFFSET_TOLERANCE)
+    }
+
     /// Whether any rendered page image is currently shown in the main pane.
     /// Test-only for now; the menu will use this to gate items (task 020).
     #[cfg(test)]
@@ -99,15 +186,29 @@ impl App {
     }
 
     /// Full window layout: menu bar on top, left and main panes below.
-    pub fn view(&self) -> Column<'_, iced::Never> {
-        column![menu_bar(), panes_row(&self.pages, &self.thumbnails)]
-            .width(Length::Fill)
-            .height(Length::Fill)
+    /// `on_left_scroll` and `on_main_scroll` report the user's scroll
+    /// offset in pixels from the top of the respective pane's content.
+    pub fn view<'a, M: 'static>(
+        &'a self,
+        on_left_scroll: impl Fn(f32) -> M + 'a,
+        on_main_scroll: impl Fn(f32) -> M + 'a,
+    ) -> Column<'a, M> {
+        column![
+            menu_bar(),
+            panes_row(
+                &self.thumbnails,
+                &self.pages,
+                on_left_scroll,
+                on_main_scroll
+            )
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
     }
 }
 
 /// Top menu bar placeholder; task 020 adds the actual menu.
-fn menu_bar() -> Container<'static, iced::Never> {
+fn menu_bar<M: 'static>() -> Container<'static, M> {
     Container::new(row![].height(MENU_BAR_HEIGHT))
         .width(Length::Fill)
         .padding(10)
@@ -115,10 +216,15 @@ fn menu_bar() -> Container<'static, iced::Never> {
 }
 
 /// Horizontal split: narrow left pane with page thumbnails, wider main pane.
-fn panes_row(pages: &[PageState], thumbnails: &[ThumbnailState]) -> Row<'static, iced::Never> {
+fn panes_row<'a, M: 'a>(
+    thumbnails: &'a [ThumbnailState],
+    pages: &'a [PageState],
+    on_left_scroll: impl Fn(f32) -> M + 'a,
+    on_main_scroll: impl Fn(f32) -> M + 'a,
+) -> Row<'a, M> {
     row![
-        left_view::left_view(thumbnails),
-        main_view::main_view(pages)
+        left_view::left_view(thumbnails, on_left_scroll),
+        main_view::main_view(pages, on_main_scroll)
     ]
     .height(Length::Fill)
     .spacing(10)
@@ -135,10 +241,17 @@ const MENU_BAR_HEIGHT: Length = Length::Fixed(40.0);
 const BAR_COLOR: Color = Color::from_rgb8(0x2e, 0x2e, 0x2e);
 /// Background color of the side and main panes.
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
+/// Vertical gap between pages in the main pane.
+pub(crate) const PAGE_SPACING: u32 = 10;
+/// Vertical gap between thumbnails in the left pane.
+pub(crate) const THUMBNAIL_SPACING: u32 = 10;
+/// How far below its top a page may be and still count as the page at the
+/// top of a viewport, when comparing scroll offsets.
+const OFFSET_TOLERANCE: f32 = 1.0;
 
 #[cfg(test)]
 mod tests {
-    use super::App;
+    use super::{App, Pane};
     use iced::widget::image::Handle;
 
     fn dummy_page() -> Handle {
@@ -148,7 +261,7 @@ mod tests {
     #[test]
     fn view_builds_layout() {
         let app = App::new();
-        let _element = app.view();
+        let _element = app.view(|_| (), |_| ());
     }
 
     #[test]
@@ -156,14 +269,14 @@ mod tests {
         let mut app = App::new();
         app.prepare_pages(&[2, 4]);
         app.complete_page(0, dummy_page());
-        let _element = app.view();
+        let _element = app.view(|_| (), |_| ());
     }
 
     #[test]
     fn view_with_pending_pages() {
         let mut app = App::new();
         app.prepare_pages(&[2, 4]);
-        let _element = app.view();
+        let _element = app.view(|_| (), |_| ());
     }
 
     #[test]
@@ -200,5 +313,94 @@ mod tests {
         let mut app = App::new();
         app.complete_thumbnail(0, dummy_page());
         assert!(!app.has_thumbnail());
+    }
+
+    /// An app with two pages in both panes: main 100/200 px, left 30/60 px,
+    /// so the page tops are [0, 110] in the main pane and [0, 40] in the
+    /// left pane (spacing 10).
+    fn two_page_app() -> App {
+        let mut app = App::new();
+        app.prepare_pages(&[100, 200]);
+        app.prepare_thumbnails(&[(10, 30), (10, 60)]);
+        app
+    }
+
+    #[test]
+    fn page_tops_accumulate_heights_and_spacing() {
+        let app = two_page_app();
+        assert_eq!(app.page_tops(Pane::Main), vec![0.0, 110.0]);
+        assert_eq!(app.page_tops(Pane::Left), vec![0.0, 40.0]);
+    }
+
+    #[test]
+    fn page_tops_without_pages() {
+        let app = App::new();
+        assert!(app.page_tops(Pane::Main).is_empty());
+    }
+
+    #[test]
+    fn page_at_offset_names_the_top_page() {
+        let app = two_page_app();
+        assert_eq!(app.page_at_offset(Pane::Main, 0.0), Some(0));
+        assert_eq!(app.page_at_offset(Pane::Main, 108.0), Some(0));
+        assert_eq!(app.page_at_offset(Pane::Main, 110.0), Some(1));
+        assert_eq!(app.page_at_offset(Pane::Main, 999.0), Some(1));
+    }
+
+    #[test]
+    fn page_at_offset_ignores_subpixel_drift() {
+        let app = two_page_app();
+        // A commanded scroll can settle up to a pixel short of the target.
+        assert_eq!(app.page_at_offset(Pane::Main, 109.0), Some(1));
+        assert_eq!(app.page_at_offset(Pane::Main, 109.5), Some(1));
+    }
+
+    #[test]
+    fn page_at_offset_without_pages() {
+        let app = App::new();
+        assert_eq!(app.page_at_offset(Pane::Main, 0.0), None);
+    }
+
+    #[test]
+    fn on_scrolled_main_to_left() {
+        let mut app = two_page_app();
+        let (pane, offset) = app.on_scrolled(Pane::Main, 150.0).expect("page changed");
+        assert_eq!(pane, Pane::Left);
+        assert_eq!(offset, 40.0);
+        assert_eq!(app.current_page, 1);
+    }
+
+    #[test]
+    fn on_scrolled_left_to_main() {
+        let mut app = two_page_app();
+        let (pane, offset) = app.on_scrolled(Pane::Left, 50.0).expect("page changed");
+        assert_eq!(pane, Pane::Main);
+        assert_eq!(offset, 110.0);
+        assert_eq!(app.current_page, 1);
+    }
+
+    #[test]
+    fn on_scrolled_same_page_does_not_rescroll() {
+        let mut app = two_page_app();
+        // The main pane moves to page 2; the left pane is commanded to its top.
+        assert!(app.on_scrolled(Pane::Main, 150.0).is_some());
+        // The left pane lands on page 2 and reports it: no further command.
+        assert!(app.on_scrolled(Pane::Left, 40.0).is_none());
+        assert_eq!(app.current_page, 1);
+    }
+
+    #[test]
+    fn on_scrolled_same_page_at_top_does_not_rescroll() {
+        let mut app = two_page_app();
+        // Both panes start on page 1; scrolling the main pane within it is a no-op.
+        assert!(app.on_scrolled(Pane::Main, 50.0).is_none());
+        assert_eq!(app.current_page, 0);
+    }
+
+    #[test]
+    fn on_scrolled_without_pages() {
+        let mut app = App::new();
+        assert!(app.on_scrolled(Pane::Main, 0.0).is_none());
+        assert_eq!(app.current_page, 0);
     }
 }
