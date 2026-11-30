@@ -24,6 +24,13 @@ impl App {
         self.page = Some(page);
     }
 
+    /// Whether a page image is currently shown in the main pane.
+    /// Test-only for now; the menu will use this to gate items (task 020).
+    #[cfg(test)]
+    pub(crate) fn has_page(&self) -> bool {
+        self.page.is_some()
+    }
+
     /// Full window layout: menu bar on top, left and main panes below.
     pub fn view(&self) -> Column<'_, iced::Never> {
         column![menu_bar(), panes_row(self.page.as_ref())]
@@ -92,5 +99,13 @@ mod tests {
         let mut app = App::new();
         app.set_page(dummy_page());
         let _element = app.view();
+    }
+
+    #[test]
+    fn has_page_tracks_state() {
+        let mut app = App::new();
+        assert!(!app.has_page());
+        app.set_page(dummy_page());
+        assert!(app.has_page());
     }
 }

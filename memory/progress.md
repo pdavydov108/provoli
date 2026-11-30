@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-11-30 — task 033: Prove render-error branch taken + real xref in fixture
+- `App::has_page()` (cfg(test) for now — clippy: unused in non-test builds) + test `has_page_tracks_state`; the render-error test now asserts `!app.has_page()`.
+- `render-error.pdf` regenerated with a correct xref table; behavior unchanged. `just check` green, 12/12.
+
 ## 2026-11-30 — task 032: Note the NAN clamp in render_page's doc
 - `render_page`'s degenerate-input note now covers `f32::NAN` clamping to 1 dpi (`f32::max` returns the non-NaN operand).
 - Doc-only; `just check` green, 11/11.

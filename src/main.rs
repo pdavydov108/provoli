@@ -79,6 +79,8 @@ mod tests {
         assert!(core::open::open_document(&fixture).is_ok());
         let mut app = ui::App::new();
         load_page(&mut app, &fixture);
+        // Render failed, so the app must still have no page.
+        assert!(!app.has_page());
         let _element = app.view();
     }
 }
