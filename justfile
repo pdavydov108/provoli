@@ -18,11 +18,11 @@ task-start id:
 	git mv tasks/backlog/{{id}}.md tasks/doing/
 
 task-done:
-	@test -f tasks/doing/*.md || (echo "no current task"; exit 1)
+	@n=$(ls tasks/doing/*.md 2>/dev/null | wc -l); [ "$n" -eq 1 ] || { echo "expected exactly one task in tasks/doing/ (found $n)"; exit 1; }
 	just check
 	git mv tasks/doing/*.md tasks/done/
 
 task-block reason:
-	@test -f tasks/doing/*.md || (echo "no current task"; exit 1)
+	@n=$(ls tasks/doing/*.md 2>/dev/null | wc -l); [ "$n" -eq 1 ] || { echo "expected exactly one task in tasks/doing/ (found $n)"; exit 1; }
 	echo "\n## Blocked\n{{reason}}" >> tasks/doing/*.md
 	git mv tasks/doing/*.md tasks/blocked/
