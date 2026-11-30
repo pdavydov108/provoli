@@ -5,7 +5,7 @@ Use only the commands in this file. If you need something not listed here, ask.
 # Versions (pinned — do not change)
 - Rust stable toolchain
 - Task runner: `just`
-- Extra cargo tools: `cargo-nextest`, `cargo-deny`
+- Extra cargo tools: `cargo-nextest`
 
 # Commands
  
@@ -13,8 +13,7 @@ Use only the commands in this file. If you need something not listed here, ask.
 |---|---|---|
 | Fast compile check | `cargo check --workspace` | Run after every edit |
 | Build | `cargo build` | |
-| All tests | `cargo test` | Uses nextest |
-| One crate's tests | `cargo nextest run -p <crate>` | e.g. `-p logq-parse` |
+| All tests | `cargo test` | Run all tests |
 | One test | `cargo nextest run -p <crate> <test_name>` | |
 | Lint | `cargo clippy` | clippy |
 | Format | `cargo fmt` | Run before finishing |
