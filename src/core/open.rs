@@ -39,7 +39,11 @@ impl std::fmt::Display for OpenError {
     }
 }
 
-impl std::error::Error for OpenError {}
+impl std::error::Error for OpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.inner)
+    }
+}
 
 /// Open the PDF at `path`.
 pub fn open_document(path: &Path) -> Result<Document, OpenError> {
@@ -66,11 +70,22 @@ mod tests {
     }
 
     #[test]
+    fn open_error_exposes_source() {
+        use std::error::Error;
+
+        let error = open_document(Path::new("/nonexistent/provoli-source.pdf"))
+            .err()
+            .expect("missing file errors");
+        assert!(error.source().is_some());
+    }
+
+    #[test]
     fn open_bad_path() {
         let missing = open_document(Path::new("/nonexistent/provoli-missing.pdf"));
         assert!(missing.is_err());
 
-        let corrupt = std::env::temp_dir().join("provoli-corrupt.pdf");
+        let name = format!("provoli-corrupt-{}.pdf", std::process::id());
+        let corrupt = std::env::temp_dir().join(name);
         std::fs::write(&corrupt, b"not a pdf at all").unwrap();
         let result = open_document(&corrupt);
         let _ = std::fs::remove_file(&corrupt);

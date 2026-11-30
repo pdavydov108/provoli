@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-11-30 — task 028: Harden core open error and test hygiene
+- `OpenError::source()` returns the wrapped pdf_oxide error; new test `open_error_exposes_source`.
+- `open_bad_path` temp file now `provoli-corrupt-{pid}.pdf` (no cross-process collisions).
+- 003.md Notes corrected (main.rs exception = 2 lines). `just check` green, 10/10.
+
 ## 2026-11-30 — task 026: Robust startup log level
 - `src/main.rs`: subscriber now uses explicit `with_max_level(tracing::Level::INFO)` (NIT from task 001's review). Verified live: INFO startup line still on stdout. `just check` green.
 
