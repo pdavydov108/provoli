@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-11-30 — task 005: Main view shows first page
+- `App { page: Option<Handle> }` + `set_page`; new `src/ui/main_view.rs` (page image or empty placeholder).
+- `main.rs`: `fn boot()` opens the fixture and renders page 0 (scale 2.0); core errors → `tracing::error!`, app still shows.
+- iced `image` feature enabled (non-default; user-approved, decisions.md). 0.14: boot must be `Fn`; `Image::new` needs a type annotation.
+- Premultiplied RGBA passed straight to `Handle::from_rgba` (fine while backgrounds are opaque — noted in task Notes).
+
 ## 2026-11-30 — task 004: Core render page to RGBA buffer
 - `src/core/render.rs`: `PageImage`/`RenderError`/`render_page(&Document, page_index, scale)` over pdf_oxide `rendering::render_page` with `RawRgba8`.
 - Enabled pdf_oxide `rendering` feature (non-default; +5 pure-rust transitive crates) — user-approved, logged in decisions.md.

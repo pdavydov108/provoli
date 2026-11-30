@@ -4,6 +4,7 @@
 - has ui testing framework
 - clear code structure
 - Cosmic DE uses it
+- `image` feature enabled 2026-11-30 (task 005, user-approved): the `Image` widget is non-default; enables the `image` crate (already in the tree via pdf_oxide's rendering feature)
 
 ## tracing
 - popular rust logging library

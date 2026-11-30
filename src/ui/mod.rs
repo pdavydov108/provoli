@@ -1,17 +1,32 @@
 //! User interface: window layout and application state.
 
+mod main_view;
+
 use iced::widget::container::{self, Container};
+use iced::widget::image::Handle;
 use iced::widget::{Column, Row, column, row};
 use iced::{Background, Color, Length};
 
-/// Application state. Empty for now; document, search and mode state arrive
-/// with later tasks.
-pub struct App;
+/// Application state. Document, search and mode state arrive with later tasks.
+pub struct App {
+    /// The page image shown in the main pane.
+    page: Option<Handle>,
+}
 
 impl App {
+    /// Create the app with no page loaded.
+    pub fn new() -> Self {
+        Self { page: None }
+    }
+
+    /// Set the page image shown in the main pane.
+    pub fn set_page(&mut self, page: Handle) {
+        self.page = Some(page);
+    }
+
     /// Full window layout: menu bar on top, left and main panes below.
     pub fn view(&self) -> Column<'_, iced::Never> {
-        column![menu_bar(), panes_row()]
+        column![menu_bar(), panes_row(self.page.as_ref())]
             .width(Length::Fill)
             .height(Length::Fill)
     }
@@ -26,8 +41,8 @@ fn menu_bar() -> Container<'static, iced::Never> {
 }
 
 /// Horizontal split: narrow left pane, wider main pane.
-fn panes_row() -> Row<'static, iced::Never> {
-    row![left_pane(), main_pane()]
+fn panes_row(page: Option<&Handle>) -> Row<'static, iced::Never> {
+    row![left_pane(), main_view::main_view(page)]
         .height(Length::Fill)
         .spacing(10)
 }
@@ -35,11 +50,6 @@ fn panes_row() -> Row<'static, iced::Never> {
 /// Left pane placeholder; task 007 adds page thumbnails.
 fn left_pane() -> Container<'static, iced::Never> {
     pane(Length::FillPortion(1))
-}
-
-/// Main pane placeholder; task 005 adds the rendered pages.
-fn main_pane() -> Container<'static, iced::Never> {
-    pane(Length::FillPortion(3))
 }
 
 fn pane(width: Length) -> Container<'static, iced::Never> {
@@ -50,7 +60,7 @@ fn pane(width: Length) -> Container<'static, iced::Never> {
         .style(|_| pane_style(PANE_COLOR))
 }
 
-fn pane_style(color: Color) -> container::Style {
+pub(crate) fn pane_style(color: Color) -> container::Style {
     container::Style {
         background: Some(Background::Color(color)),
         ..container::Style::default()
@@ -59,15 +69,27 @@ fn pane_style(color: Color) -> container::Style {
 
 const MENU_BAR_HEIGHT: Length = Length::Fixed(40.0);
 const BAR_COLOR: Color = Color::from_rgb8(0x2e, 0x2e, 0x2e);
-const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
+pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
 
 #[cfg(test)]
 mod tests {
     use super::App;
+    use iced::widget::image::Handle;
+
+    fn dummy_page() -> Handle {
+        Handle::from_rgba(2, 2, vec![255u8; 16])
+    }
 
     #[test]
     fn view_builds_layout() {
-        let app = App;
+        let app = App::new();
+        let _element = app.view();
+    }
+
+    #[test]
+    fn view_with_page() {
+        let mut app = App::new();
+        app.set_page(dummy_page());
         let _element = app.view();
     }
 }
