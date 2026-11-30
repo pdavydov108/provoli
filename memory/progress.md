@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-11-30 — task 031: Stronger source() assertion + 028 wording fix
+- `open_error_exposes_source` downcasts the source to `pdf_oxide::error::Error` (type-level proof, the NIT's suggested alternative).
+- 028's Notes record that cleanup-on-panic for the temp file was deliberately de-scoped. `just check` green, 11/11.
+
 ## 2026-11-30 — task 030: Cover render-error path + document PANE_COLOR
 - New fixture `tests/fixtures/render-error.pdf`: zero-size MediaBox opens fine but fails pdf_oxide rendering (probed: missing box/contents and dangling fonts do NOT fail).
 - `src/main.rs`: test `load_page_render_error_keeps_app_usable`; `fixture_path` now takes a name and returns an owned PathBuf.

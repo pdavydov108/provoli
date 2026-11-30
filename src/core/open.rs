@@ -76,7 +76,12 @@ mod tests {
         let error = open_document(Path::new("/nonexistent/provoli-source.pdf"))
             .err()
             .expect("missing file errors");
-        assert!(error.source().is_some());
+        // The source must be the wrapped pdf_oxide error, not just any error.
+        let source = error.source().expect("source is set");
+        assert!(
+            source.downcast_ref::<pdf_oxide::error::Error>().is_some(),
+            "source is the wrapped pdf_oxide error"
+        );
     }
 
     #[test]
