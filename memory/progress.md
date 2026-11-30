@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-11-30 — task 030: Cover render-error path + document PANE_COLOR
+- New fixture `tests/fixtures/render-error.pdf`: zero-size MediaBox opens fine but fails pdf_oxide rendering (probed: missing box/contents and dangling fonts do NOT fail).
+- `src/main.rs`: test `load_page_render_error_keeps_app_usable`; `fixture_path` now takes a name and returns an owned PathBuf.
+- `PANE_COLOR` documented. `just check` green, 11/11.
+
 ## 2026-11-30 — task 029: Document render_page scale quantization
 - `render_page` doc now states scale quantizes to nearest integer dpi (scale × 72) and clamps to 1 dpi for scales that round to ≤ 0.
 - Doc-only; `just check` green, 10/10. fixture_path dedup NIT stays deferred to the task that adds a third core test module.

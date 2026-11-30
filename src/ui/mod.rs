@@ -69,6 +69,7 @@ pub(crate) fn pane_style(color: Color) -> container::Style {
 
 const MENU_BAR_HEIGHT: Length = Length::Fixed(40.0);
 const BAR_COLOR: Color = Color::from_rgb8(0x2e, 0x2e, 0x2e);
+/// Background color of the side and main panes.
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
 
 #[cfg(test)]

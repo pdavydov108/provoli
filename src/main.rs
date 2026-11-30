@@ -1,7 +1,7 @@
 mod core;
 mod ui;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use iced::widget::image::Handle;
 
@@ -25,7 +25,7 @@ fn boot() -> ui::App {
 
 /// Open the hardcoded fixture document and show its first page.
 fn load_fixture_page(app: &mut ui::App) {
-    load_page(app, fixture_path());
+    load_page(app, &fixture_path("sample.pdf"));
 }
 
 /// Open the document at `path` and show its first page; on core error,
@@ -55,11 +55,8 @@ fn load_page(app: &mut ui::App, path: &Path) {
     app.set_page(Handle::from_rgba(page.width, page.height, page.rgba));
 }
 
-fn fixture_path() -> &'static Path {
-    Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/sample.pdf"
-    ))
+fn fixture_path(name: &str) -> PathBuf {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/")).join(name)
 }
 
 const FIRST_PAGE_SCALE: f32 = 2.0;
@@ -72,6 +69,16 @@ mod tests {
     fn load_page_error_keeps_app_usable() {
         let mut app = ui::App::new();
         load_page(&mut app, Path::new("/nonexistent/provoli-test-missing.pdf"));
+        let _element = app.view();
+    }
+
+    #[test]
+    fn load_page_render_error_keeps_app_usable() {
+        // The fixture opens fine; its zero-size MediaBox makes rendering fail.
+        let fixture = fixture_path("render-error.pdf");
+        assert!(core::open::open_document(&fixture).is_ok());
+        let mut app = ui::App::new();
+        load_page(&mut app, &fixture);
         let _element = app.view();
     }
 }
