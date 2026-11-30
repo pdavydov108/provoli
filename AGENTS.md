@@ -9,6 +9,7 @@ PDF viewer for the linux desktop:
 - avoid code duplication
 
 ## Every session
-1. Read memory/progress.md (last ~3 entries) and the task marked `in-progress` in tasks/.
-2. Work ONLY within that task's scope. If something outside it is needed, note it in the task file and stop.
-3. Before finishing: run `just check`, update the task status, append to memory/progress.md. If any big decisions were made, append them to memory/decisions.md.
+1. Read docs/agents/rules.md
+2. Read memory/progress.md (last ~3 entries) and the task marked `in-progress` in tasks/.
+3. Work ONLY within that task's scope. If something outside it is needed, note it in the task file and stop.
+4. Before finishing: run `just check`, update the task status, append to memory/progress.md. If any big decisions were made, append them to memory/decisions.md.

@@ -3,7 +3,7 @@
 <!--
 Copy to tasks/backlog/NNN-short-name.md and fill in. Delete these comments.
 Keep the whole file under ~60 lines. If it's longer, split the task.
-General rules live in docs/agent/rules.md — link, don't repeat.
+General rules live in docs/agents/rules.md — link, don't repeat.
 -->
 
 milestone: M1
@@ -15,8 +15,8 @@ size: S                  <!-- S = one sitting, M = a few sessions. L = split it 
 
 ## In scope
 <!-- Exact files/modules the agent may touch. Be specific. -->
-- `crates/<crate>/src/<file>.rs`
-- tests in `crates/<crate>/tests/`
+- files
+- tests
 
 ## Out of scope
 <!-- What NOT to do, even if it looks related. The most important section. -->
