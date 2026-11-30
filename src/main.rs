@@ -47,6 +47,10 @@ enum Message {
     QueryChanged {
         query: String,
     },
+    /// The user pressed the search next or previous button.
+    SearchStep {
+        step: ui::SearchStep,
+    },
 }
 
 /// App state at startup: the fixture document's pages, with their images
@@ -57,7 +61,8 @@ fn boot() -> (ui::App, Task<Message>) {
 
 /// Store a rendered page or thumbnail, resync the panes after the user
 /// scrolled one of them, scroll the main pane to a clicked thumbnail's
-/// page, or update the search field's state.
+/// page, or update the search field's state (its query and stepping
+/// through the results, which scrolls both panes).
 fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => {
@@ -94,6 +99,28 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             app.on_query(&query);
             Task::none()
         }
+        Message::SearchStep { step } => match app.on_search_step(step == ui::SearchStep::Next) {
+            // Both panes land on the result's page; programmatic scrolls
+            // never fire `on_scroll`, so the panes cannot sync-loop.
+            Some((main_top, left_top)) => Task::batch(vec![
+                scroll_to(
+                    ui::Pane::Main.id(),
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: main_top,
+                    },
+                ),
+                scroll_to(
+                    ui::Pane::Left.id(),
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: left_top,
+                    },
+                ),
+            ]),
+            // Closed search or no matches: nothing to step to.
+            None => Task::none(),
+        },
     }
 }
 
@@ -113,6 +140,7 @@ fn view(app: &ui::App) -> iced::Element<'_, Message> {
         },
         || Message::SearchToggled,
         |query| Message::QueryChanged { query },
+        |step| Message::SearchStep { step },
     )
     .into()
 }
@@ -235,7 +263,8 @@ mod tests {
                 | Message::Scrolled { .. }
                 | Message::ThumbnailClicked { .. }
                 | Message::SearchToggled
-                | Message::QueryChanged { .. } => None,
+                | Message::QueryChanged { .. }
+                | Message::SearchStep { .. } => None,
             })
             .collect()
     }
@@ -249,7 +278,8 @@ mod tests {
                 | Message::Scrolled { .. }
                 | Message::ThumbnailClicked { .. }
                 | Message::SearchToggled
-                | Message::QueryChanged { .. } => None,
+                | Message::QueryChanged { .. }
+                | Message::SearchStep { .. } => None,
             })
             .collect()
     }
@@ -258,7 +288,7 @@ mod tests {
     fn load_document_error_keeps_app_usable() {
         let (app, _task) = load_document(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
     }
 
     #[test]
@@ -270,7 +300,7 @@ mod tests {
         core::open::open_document(&fixture)?;
         let (app, _task) = load_document(&fixture);
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
         Ok(())
     }
 
@@ -343,7 +373,53 @@ mod tests {
                 query: "Provoli fixture".to_string(),
             },
         );
-        assert_eq!(app.search().result_count(), Some(2));
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn update_search_step_moves_to_next_result() -> Result<(), core::open::OpenError> {
+        let fixture = fixture_path("sample.pdf");
+        core::open::open_document(&fixture)?;
+        let (mut app, _task) = load_document(&fixture);
+
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "Provoli fixture".to_string(),
+            },
+        );
+        let _task = update(
+            &mut app,
+            Message::SearchStep {
+                step: ui::SearchStep::Next,
+            },
+        );
+        assert_eq!(app.search().current_position(), Some((2, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn update_search_step_without_matches_is_a_noop() -> Result<(), core::open::OpenError> {
+        let fixture = fixture_path("sample.pdf");
+        core::open::open_document(&fixture)?;
+        let (mut app, _task) = load_document(&fixture);
+
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "no such string".to_string(),
+            },
+        );
+        let _task = update(
+            &mut app,
+            Message::SearchStep {
+                step: ui::SearchStep::Next,
+            },
+        );
+        assert_eq!(app.search().current_position(), None);
         Ok(())
     }
 }

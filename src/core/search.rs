@@ -8,7 +8,6 @@ use super::open::Document;
 /// A single search match: the page it was found on and its bounding box.
 pub struct Match {
     /// 0-based index of the page the match was found on.
-    #[allow(dead_code, reason = "task 012 scrolls the panes to this page")]
     pub page: usize,
     /// Bounding box of the match in PDF coordinates (points, page origin at bottom-left).
     #[allow(dead_code, reason = "task 013 highlights this rect in the main view")]

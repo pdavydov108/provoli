@@ -1,9 +1,10 @@
-//! The top menu bar: search toggle, search field, and result indicator.
+//! The top menu bar: search toggle, search field, result indicator, and
+//! next/previous result buttons.
 
 use iced::widget::{Container, Row, TextInput, button, text};
 use iced::{Alignment, Color, Length};
 
-use super::{App, pane_style};
+use super::{App, SearchStep, pane_style};
 
 /// The [`Id`](iced::widget::Id) of the search field, used to command a
 /// focus when the search opens.
@@ -12,14 +13,16 @@ pub fn search_field_id() -> iced::widget::Id {
 }
 
 /// The top menu bar. `on_toggle` reports the search open and close
-/// buttons; `on_input` reports the field's text on every change.
+/// buttons; `on_input` reports the field's text on every change;
+/// `on_step` reports the next/previous result buttons.
 pub fn menu_bar<'a, M: 'a + Clone>(
     app: &'a App,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
+    on_step: impl Fn(SearchStep) -> M + 'a,
 ) -> Container<'a, M> {
     let contents = if app.search().is_open() {
-        open_search(app, on_toggle, on_input)
+        open_search(app, on_toggle, on_input, on_step)
     } else {
         closed_search(on_toggle)
     };
@@ -38,12 +41,13 @@ fn closed_search<'a, M: 'a + Clone>(on_toggle: impl Fn() -> M + 'a) -> Row<'a, M
         .height(MENU_BAR_HEIGHT)
 }
 
-/// The bar while search is open: the field, the result indicator, and
-/// the button that closes it.
+/// The bar while search is open: the field, the result indicator, the
+/// next/previous buttons, and the button that closes it.
 fn open_search<'a, M: 'a + Clone>(
     app: &'a App,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
+    on_step: impl Fn(SearchStep) -> M + 'a,
 ) -> Row<'a, M> {
     Row::new()
         .push(
@@ -53,19 +57,21 @@ fn open_search<'a, M: 'a + Clone>(
                 .on_input(on_input),
         )
         .push(text(result_text(app)))
+        .push(button(text("‹")).on_press(on_step(SearchStep::Previous)))
+        .push(button(text("›")).on_press(on_step(SearchStep::Next)))
         .push(button(text("×")).on_press(on_toggle()))
         .spacing(10)
         .align_y(Alignment::Center)
         .height(MENU_BAR_HEIGHT)
 }
 
-/// The indicator shown next to the field: whether the query has results
-/// and, if so, how many.
+/// The indicator shown next to the field: the current result's position
+/// and the total, or that there are no results.
 fn result_text(app: &App) -> String {
-    match app.search().result_count() {
-        Some(0) => "no results".to_string(),
-        Some(1) => "1 result".to_string(),
-        Some(count) => format!("{count} results"),
+    match app.search().current_position() {
+        Some((position, total)) => format!("{position} of {total} results"),
+        // No matches while the field is open.
+        None if app.search().is_open() => "no results".to_string(),
         // The indicator is only shown while the search is open.
         None => String::new(),
     }

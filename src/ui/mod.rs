@@ -30,6 +30,15 @@ pub struct App {
     search: SearchState,
 }
 
+/// Which direction to step through the search results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchStep {
+    /// The previous match (wraps to the last from the first).
+    Previous,
+    /// The next match (wraps to the first from the last).
+    Next,
+}
+
 /// The search field's state: open or closed, the query, and its matches.
 ///
 /// The default is the field closed, with no query and no matches.
@@ -41,9 +50,7 @@ pub struct SearchState {
     query: String,
     /// Matches for `query`, in document order.
     matches: Vec<crate::core::search::Match>,
-    /// Index into `matches` of the result the user is on; task 012
-    /// iterates it. Always 0 until then.
-    #[allow(dead_code, reason = "task 012 iterates the matches")]
+    /// Index into `matches` of the result the user is on.
     current: usize,
 }
 
@@ -94,22 +101,37 @@ impl SearchState {
         &self.query
     }
 
-    /// The number of matches; `None` while the field is closed.
-    pub fn result_count(&self) -> Option<usize> {
-        if self.open {
-            Some(self.matches.len())
-        } else {
-            None
+    /// Step `current` to the next or previous match, wrapping around at
+    /// the ends. A no-op while there are no matches.
+    pub fn step(&mut self, next: bool) {
+        let count = self.matches.len();
+        if count == 0 {
+            return;
         }
+        self.current = if next {
+            (self.current + 1) % count
+        } else if self.current == 0 {
+            count - 1
+        } else {
+            self.current - 1
+        };
     }
 
-    /// The match the user is on, for task 012's iteration.
-    #[allow(dead_code, reason = "task 012 iterates the matches")]
+    /// The match the user is on.
     pub fn current_match(&self) -> Option<&crate::core::search::Match> {
         if !self.open || self.matches.is_empty() {
             return None;
         }
         self.matches.get(self.current)
+    }
+
+    /// The (1-based) position of the current match and the total number
+    /// of matches; `None` while the field is closed or has no matches.
+    pub fn current_position(&self) -> Option<(usize, usize)> {
+        if !self.open || self.matches.is_empty() {
+            return None;
+        }
+        Some((self.current + 1, self.matches.len()))
     }
 }
 
@@ -186,6 +208,28 @@ impl App {
     /// The text the user typed into the search field; re-runs the search.
     pub fn on_query(&mut self, query: &str) {
         self.search.set_query(query, self.document.as_deref());
+    }
+
+    /// The user stepped through the search results.
+    ///
+    /// Moves the current result with wrap-around and returns the offsets
+    /// that put the containing page's top in view in the main pane and in
+    /// the left pane, so both panes land on that page. The page is
+    /// remembered, so 008's scroll-sync dedupe continues from it. `None`
+    /// while the search is closed or holds no matches.
+    pub fn on_search_step(&mut self, next: bool) -> Option<(f32, f32)> {
+        if !self.search.is_open() {
+            return None;
+        }
+        self.search.step(next);
+        let match_ = self.search.current_match()?;
+        let page = match_.page;
+        let main_tops = self.page_tops(Pane::Main);
+        let left_tops = self.page_tops(Pane::Left);
+        let main_top = main_tops.get(page)?;
+        let left_top = left_tops.get(page)?;
+        self.current_page = page;
+        Some((*main_top, *left_top))
     }
 
     /// The search state, for the menu bar's view and tests.
@@ -318,7 +362,8 @@ impl App {
     /// offset in pixels from the top of the respective pane's content;
     /// `on_left_click` reports the page index of a clicked thumbnail;
     /// `on_search_toggle` reports the search open/close buttons;
-    /// `on_search_input` reports the search field's text on every change.
+    /// `on_search_input` reports the search field's text on every change;
+    /// `on_search_step` reports the search next/previous buttons.
     pub fn view<'a, M: 'static + Clone>(
         &'a self,
         on_left_scroll: impl Fn(f32) -> M + 'a,
@@ -326,9 +371,10 @@ impl App {
         on_main_scroll: impl Fn(f32) -> M + 'a,
         on_search_toggle: impl Fn() -> M + 'a,
         on_search_input: impl Fn(String) -> M + 'a,
+        on_search_step: impl Fn(SearchStep) -> M + 'a,
     ) -> Column<'a, M> {
         column![
-            menu_bar::menu_bar(self, on_search_toggle, on_search_input),
+            menu_bar::menu_bar(self, on_search_toggle, on_search_input, on_search_step),
             panes_row(
                 &self.thumbnails,
                 &self.pages,
@@ -377,7 +423,7 @@ const OFFSET_TOLERANCE: f32 = 1.0;
 
 #[cfg(test)]
 mod tests {
-    use super::{App, Pane};
+    use super::{App, PAGE_SPACING, Pane, SearchState, THUMBNAIL_SPACING};
     use std::path::Path;
     use std::sync::Arc;
 
@@ -385,6 +431,20 @@ mod tests {
 
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])
+    }
+
+    /// An open search state over the fixture document, with `query`
+    /// already run.
+    fn fixture_search_state(query: &str) -> Result<SearchState, crate::core::open::OpenError> {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sample.pdf"
+        ));
+        let document = crate::core::open::open_document(path)?;
+        let mut state = SearchState::default();
+        state.toggle();
+        state.set_query(query, Some(&document));
+        Ok(state)
     }
 
     /// An app with the fixture document loaded, for the search tests.
@@ -401,7 +461,7 @@ mod tests {
     #[test]
     fn view_builds_layout() {
         let app = App::new();
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
     }
 
     #[test]
@@ -409,14 +469,14 @@ mod tests {
         let mut app = App::new();
         app.prepare_pages(&[2, 4]);
         app.complete_page(0, dummy_page());
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
     }
 
     #[test]
     fn view_with_pending_pages() {
         let mut app = App::new();
         app.prepare_pages(&[2, 4]);
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
     }
 
     #[test]
@@ -424,7 +484,7 @@ mod tests {
         let mut app = search_app()?;
         app.toggle_search();
         app.on_query("Provoli fixture");
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
         Ok(())
     }
 
@@ -432,7 +492,7 @@ mod tests {
     fn search_closed_by_default() {
         let app = App::new();
         assert!(!app.search().is_open());
-        assert_eq!(app.search().result_count(), None);
+        assert_eq!(app.search().current_position(), None);
         assert!(app.search().current_match().is_none());
     }
 
@@ -441,10 +501,10 @@ mod tests {
         let mut app = App::new();
         app.toggle_search();
         assert!(app.search().is_open());
-        assert_eq!(app.search().result_count(), Some(0));
+        assert_eq!(app.search().current_position(), None);
         app.toggle_search();
         assert!(!app.search().is_open());
-        assert_eq!(app.search().result_count(), None);
+        assert_eq!(app.search().current_position(), None);
     }
 
     #[test]
@@ -453,7 +513,7 @@ mod tests {
         app.toggle_search();
         app.on_query("Provoli fixture");
 
-        assert_eq!(app.search().result_count(), Some(2));
+        assert_eq!(app.search().current_position(), Some((1, 2)));
         assert_eq!(app.search().current_match().expect("a match").page, 0);
         Ok(())
     }
@@ -463,10 +523,10 @@ mod tests {
         let mut app = search_app()?;
         app.toggle_search();
         app.on_query("Provoli fixture");
-        assert_eq!(app.search().result_count(), Some(2));
+        assert_eq!(app.search().current_position(), Some((1, 2)));
         app.on_query("");
 
-        assert_eq!(app.search().result_count(), Some(0));
+        assert_eq!(app.search().current_position(), None);
         assert!(app.search().current_match().is_none());
         Ok(())
     }
@@ -476,11 +536,11 @@ mod tests {
         let mut app = search_app()?;
         app.toggle_search();
         app.on_query("Provoli fixture");
-        assert_eq!(app.search().result_count(), Some(2));
+        assert_eq!(app.search().current_position(), Some((1, 2)));
         app.toggle_search();
 
         assert!(!app.search().is_open());
-        assert_eq!(app.search().result_count(), None);
+        assert_eq!(app.search().current_position(), None);
         assert!(app.search().query().is_empty());
         Ok(())
     }
@@ -491,8 +551,79 @@ mod tests {
         app.toggle_search();
         app.on_query("Provoli fixture");
 
-        assert_eq!(app.search().result_count(), Some(0));
+        assert_eq!(app.search().current_position(), None);
         assert!(app.search().current_match().is_none());
+    }
+
+    #[test]
+    fn search_step_wraps_around_at_both_ends() -> Result<(), crate::core::open::OpenError> {
+        let mut state = fixture_search_state("Provoli fixture")?;
+        assert_eq!(state.current_position(), Some((1, 2)));
+
+        state.step(true);
+        assert_eq!(state.current_position(), Some((2, 2)));
+        // Next from the last wraps to the first.
+        state.step(true);
+        assert_eq!(state.current_position(), Some((1, 2)));
+        // Previous from the first wraps to the last.
+        state.step(false);
+        assert_eq!(state.current_position(), Some((2, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn search_step_single_result_stays_put() -> Result<(), crate::core::open::OpenError> {
+        // "one" matches only the first fixture page.
+        let mut state = fixture_search_state("one")?;
+        assert_eq!(state.current_position(), Some((1, 1)));
+
+        state.step(true);
+        assert_eq!(state.current_position(), Some((1, 1)));
+        state.step(false);
+        assert_eq!(state.current_position(), Some((1, 1)));
+        Ok(())
+    }
+
+    #[test]
+    fn search_step_without_matches_is_a_noop() -> Result<(), crate::core::open::OpenError> {
+        let mut state = fixture_search_state("no such string")?;
+        assert_eq!(state.current_position(), None);
+
+        state.step(true);
+        state.step(false);
+        assert_eq!(state.current_position(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn on_search_step_lands_both_panes_on_the_result_page()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = search_app()?;
+        // The fixture's pixel sizes at the app's render scales.
+        app.prepare_pages(&[1224, 1584]);
+        app.prepare_thumbnails(&[(306, 396), (306, 396)]);
+        app.toggle_search();
+        app.on_query("Provoli fixture");
+
+        // Both matches are on distinct pages; step to the second.
+        let (main_top, left_top) = app.on_search_step(true).expect("steps to a match");
+        assert_eq!(main_top, 1224.0 + PAGE_SPACING as f32);
+        assert_eq!(left_top, 396.0 + THUMBNAIL_SPACING as f32);
+        // The jump is remembered, so a scroll report naming the same
+        // page produces no resync command.
+        assert!(app.on_scrolled(Pane::Main, main_top + 5.0).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn on_search_step_closed_is_a_noop() -> Result<(), crate::core::open::OpenError> {
+        let mut app = search_app()?;
+        app.prepare_pages(&[1224, 1584]);
+        app.prepare_thumbnails(&[(306, 396), (306, 396)]);
+
+        assert!(app.on_search_step(true).is_none());
+        assert!(app.on_search_step(false).is_none());
+        Ok(())
     }
 
     #[test]
