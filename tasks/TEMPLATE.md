@@ -1,7 +1,7 @@
 # NNN – <Short imperative title>
 
 <!--
-Copy to tasks/backlog/NNN-short-name.md and fill in. Delete these comments.
+Copy to tasks/backlog/NNN.md and fill in. Delete these comments.
 Keep the whole file under ~60 lines. If it's longer, split the task.
 General rules live in docs/agents/rules.md — link, don't repeat.
 -->
