@@ -73,14 +73,15 @@ mod tests {
     }
 
     #[test]
-    fn load_page_render_error_keeps_app_usable() {
+    fn load_page_render_error_keeps_app_usable() -> Result<(), core::open::OpenError> {
         // The fixture opens fine; its zero-size MediaBox makes rendering fail.
         let fixture = fixture_path("render-error.pdf");
-        assert!(core::open::open_document(&fixture).is_ok());
+        core::open::open_document(&fixture)?;
         let mut app = ui::App::new();
         load_page(&mut app, &fixture);
         // Render failed, so the app must still have no page.
         assert!(!app.has_page());
         let _element = app.view();
+        Ok(())
     }
 }

@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-11-30 — task 035: Descriptive open failure in the render-error test
+- `load_page_render_error_keeps_app_usable` returns `Result<(), OpenError>` and `?`s the first open — an open failure now fails with the descriptive error instead of a bare assert. (The NIT's "parsed once" framing was wrong: `load_page`'s `&Path` signature re-opens; true single-parse fix = task 036.)
+- `just check` green, 12/12.
+
 ## 2026-11-30 — task 034: Clarify when the Done summary is written
 - rules.md §Workflow step 5 now states the "Done summary" is written after the `/wrap` review approves (first flagged in task 031's review; 032/033 already followed it).
 - Docs-only; `just check` green, 12/12.
