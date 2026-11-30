@@ -6,17 +6,20 @@ permissions:
     resource: "*"
     effect: deny
   - action: shell
-    resource: "git diff*"
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "git diff *"
     effect: allow
   - action: shell
-    resource: "git status"
+    resource: "git status *"
+    effect: allow
+  - action: shell
+    resource: "git log *"
     effect: allow
   - action: shell
     resource: "just check"
     effect: allow
-  - action: shell
-    resource: "*"
-    effect: deny
 ---
 You are a code reviewer. You did not write this code. Do not fix anything.
 
