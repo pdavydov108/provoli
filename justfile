@@ -13,13 +13,16 @@ fmt:
 	cargo fmt
 
 task-start id:
-    @test -z "$(ls tasks/doing)" || (echo "already doing: $(ls tasks/doing)"; exit 1)
-    git mv tasks/backlog/{{id}}-*.md tasks/doing/
+	@test -z "$(ls tasks/doing)" || (echo "already doing: $(ls tasks/doing)"; exit 1)
+	@test -z tasks/backlog/{{id}}.md || (echo "task {{id}}.md does not exit"; exit 1)
+	git mv tasks/backlog/{{id}}.md tasks/doing/
 
 task-done:
-    just check
-    git mv tasks/doing/*.md tasks/done/
+	@test -z tasks/doing/*.md || (echo "no current task"; exit 1)
+	just check
+	git mv tasks/doing/*.md tasks/done/
 
 task-block reason:
-    echo "\n## Blocked\n{{reason}}" >> tasks/doing/*.md
-    git mv tasks/doing/*.md tasks/blocked/
+	@test -z tasks/doing/*.md || (echo "no current task"; exit 1)
+	echo "\n## Blocked\n{{reason}}" >> tasks/doing/*.md
+	git mv tasks/doing/*.md tasks/blocked/
