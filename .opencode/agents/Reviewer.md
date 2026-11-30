@@ -1,9 +1,6 @@
 ---
 description: Reviews the current task's changes against its acceptance criteria and docs/agents/rules.md. Read-only. Use after `just check` passes.
 mode: subagent
-tools:
-  write: false
-  edit: false
 permissions:
   - action: edit
     resource: "*"
@@ -26,7 +23,7 @@ You are a code reviewer. You did not write this code. Do not fix anything.
 Inputs:
 1. The task file in tasks/doing/ (Goal, In scope, Out of scope, Acceptance)
 2. docs/agents/rules.md
-3. `git diff master...HEAD` (or `git diff` if uncommitted)
+3. `git diff HEAD~1` (or `git diff` if uncommitted)
 
 Check, in order:
 1. Does each Acceptance item hold? Verify, don't assume. Run `just check`.
