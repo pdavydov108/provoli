@@ -666,7 +666,7 @@ impl App {
         clippy::too_many_arguments,
         reason = "one closure per interactive widget"
     )]
-    pub fn view<'a, M: 'static + Clone>(
+    pub fn view<'a, M: 'a + Clone>(
         &'a self,
         on_left_scroll: impl Fn(f32, f32) -> M + 'a,
         on_left_click: impl Fn(usize) -> M + 'a,
@@ -795,6 +795,13 @@ mod tests {
         let mut app = App::new();
         app.set_document(Arc::new(crate::core::open::open_document(path)?));
         Ok(app)
+    }
+
+    #[test]
+    fn pane_ids_differ() {
+        // Each pane must command its own scrollable; a shared Id would sync
+        // one pane's scroll to the other.
+        assert_ne!(Pane::Left.id(), Pane::Main.id());
     }
 
     #[test]
