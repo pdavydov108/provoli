@@ -428,7 +428,8 @@ impl App {
     /// Full window layout: menu bar on top, left and main panes below.
     /// `on_left_scroll` and `on_main_scroll` report the user's scroll
     /// offset in pixels from the top of the respective pane's content;
-    /// `on_left_click` reports the page index of a clicked thumbnail;
+    /// `on_left_click` reports the page index of a clicked thumbnail, or
+    /// the page a clicked bookmark points to;
     /// `on_search_toggle` reports the search open/close buttons;
     /// `on_search_input` reports the search field's text on every change;
     /// `on_search_step` reports the search next/previous buttons;

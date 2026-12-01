@@ -23,7 +23,7 @@ use super::{
 /// and toggling back restores the thumbnails where the user left them.
 /// `on_scroll` reports the user's scroll offset in pixels from the top
 /// of the content; `on_click` reports the page index of a clicked
-/// thumbnail.
+/// thumbnail, or the page a clicked bookmark points to.
 pub fn left_view<'a, M: 'a + Clone>(
     mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
@@ -46,7 +46,10 @@ pub fn left_view<'a, M: 'a + Clone>(
             let entries: Vec<iced::Element<'a, M>> = if bookmarks.is_empty() {
                 vec![text("No bookmarks").into()]
             } else {
-                bookmarks.iter().map(bookmark_entry).collect()
+                bookmarks
+                    .iter()
+                    .map(|bookmark| bookmark_entry(bookmark, on_click(bookmark.page)))
+                    .collect()
             };
             Column::with_children(entries)
                 .spacing(BOOKMARK_SPACING)
@@ -67,16 +70,18 @@ pub fn left_view<'a, M: 'a + Clone>(
 
 /// One bookmark entry: its title on the left, and the page it points to,
 /// right-aligned, as a 1-based number (the core's pages are 0-based).
-fn bookmark_entry<'a, M: 'a>(
+/// Clicking it emits `on_press` (the page to navigate to).
+fn bookmark_entry<'a, M: 'a + Clone>(
     bookmark: &'a crate::core::bookmarks::Bookmark,
+    on_press: M,
 ) -> iced::Element<'a, M> {
-    row![
+    let entry = row![
         text(bookmark.title.as_str()),
         space().width(Length::Fill),
         text(format!("p. {}", bookmark.page + 1)),
     ]
-    .spacing(10)
-    .into()
+    .spacing(10);
+    MouseArea::new(entry).on_press(on_press).into()
 }
 
 /// One thumbnail: its image at the rendered pixel size once rendered, or a
