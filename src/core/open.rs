@@ -54,18 +54,17 @@ pub fn open_document(path: &Path) -> Result<Document, OpenError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
-    fn fixture_path() -> &'static Path {
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sample.pdf"
-        ))
+    fn fixture_path() -> PathBuf {
+        crate::core::fixtures_dir().join("sample.pdf")
     }
 
     #[test]
     fn open_fixture() {
-        let doc = open_document(fixture_path()).expect("fixture opens");
+        let doc = open_document(&fixture_path()).expect("fixture opens");
         assert_eq!(doc.page_count().expect("page count"), 2);
     }
 

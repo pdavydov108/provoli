@@ -308,7 +308,7 @@ fn rendered_pages(doc: &core::open::Document) -> Vec<Message> {
 }
 
 fn fixture_path(name: &str) -> PathBuf {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/")).join(name)
+    core::fixtures_dir().join(name)
 }
 
 /// The render scale for left-pane thumbnails (1.0 = 72 dpi).

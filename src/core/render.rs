@@ -60,20 +60,18 @@ fn dpi_for_scale(scale: f32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::core::open::open_document;
-    use std::path::Path;
 
-    fn fixture_path() -> &'static Path {
-        Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sample.pdf"
-        ))
+    fn fixture_path() -> PathBuf {
+        crate::core::fixtures_dir().join("sample.pdf")
     }
 
     #[test]
     fn render_page_size() {
-        let doc = open_document(fixture_path()).expect("fixture opens");
+        let doc = open_document(&fixture_path()).expect("fixture opens");
         // The fixture page is 612x792 pt; at scale 1.0 (72 dpi) that is 612x792 px.
         let image = render_page(&doc, 0, 1.0).expect("page renders");
         assert_eq!(image.width, 612);
@@ -83,7 +81,7 @@ mod tests {
 
     #[test]
     fn render_bad_index() {
-        let doc = open_document(fixture_path()).expect("fixture opens");
+        let doc = open_document(&fixture_path()).expect("fixture opens");
         assert!(render_page(&doc, 99, 1.0).is_err());
     }
 }

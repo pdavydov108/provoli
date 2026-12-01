@@ -9,7 +9,9 @@ use super::open::Document;
 pub struct Match {
     /// 0-based index of the page the match was found on.
     pub page: usize,
-    /// Bounding box of the match in PDF coordinates (points, page origin at bottom-left).
+    /// Bounding box of the text span(s) containing the match — not of the
+    /// matched substring itself — in PDF coordinates (points, page origin
+    /// at bottom-left).
     pub rect: Rect,
 }
 
@@ -61,22 +63,18 @@ pub fn search(doc: &Document, query: &str) -> Result<Vec<Match>, SearchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     use crate::core::open::open_document;
 
     /// The fixture: 2 pages of 612x792 pt, one 12pt span per page at
     /// point (72, 720): "Provoli fixture: page one" / "... page two".
     fn fixture() -> Document {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sample.pdf"
-        ));
-        open_document(path).expect("fixture opens")
+        let path = crate::core::fixtures_dir().join("sample.pdf");
+        open_document(&path).expect("fixture opens")
     }
 
     /// Both fixture spans sit at PDF point (72, 720) in a 12pt font, so
-    /// every match of full-line fixture text has that origin and height.
+    /// every match of the fixture line's prefix has that origin and height.
     fn assert_rect_at_fixture_position(rect: &Rect) {
         assert_eq!(rect.x, 72.0, "match at the span's x");
         assert_eq!(
@@ -84,9 +82,12 @@ mod tests {
             "match at the span's y (PDF origin bottom-left)"
         );
         assert_eq!(rect.height, 12.0, "match height is the font size");
+        // The box is the whole containing span, not the matched substring:
+        // the two fixture spans differ only in "one"/"two", so the span
+        // widths are 129.396 pt (page 0) and 128.052 pt (page 1).
         assert!(
             (120.0..140.0).contains(&rect.width),
-            "match width fits the 15-char query, got {}",
+            "match width is the containing span's, got {}",
             rect.width
         );
     }
@@ -131,5 +132,20 @@ mod tests {
         let matches = search(&fixture(), "").expect("search works");
 
         assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn search_error_exposes_source() {
+        use std::error::Error;
+
+        // The error is constructed directly: pdf_oxide::error::Error is a
+        // pub enum, so no failing-extraction fixture is needed.
+        let error = SearchError::from(pdf_oxide::error::Error::UnexpectedEof);
+        // The source must be the wrapped pdf_oxide error, not just any error.
+        let source = error.source().expect("source is set");
+        assert!(
+            source.downcast_ref::<pdf_oxide::error::Error>().is_some(),
+            "source is the wrapped pdf_oxide error"
+        );
     }
 }

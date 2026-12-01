@@ -40,3 +40,9 @@
 - grim kept as the documented fallback in justfile comments for machines without the portal
 - screenshots live in /tmp/opencode/shots (never committed); they supplement tests, never replace `just check`
 - 2026-12-01 (task 040): hardened the recipes per 039's review NITs. `shot` now reports exactly the png its own invocation created (a `.marker` file + `find -newer`), never a concurrently written one, and fails loudly if none appears. `visual` waits for the window by polling the app log for iced_winit's "Window attributes" line (aborting if the app dies, proceeding after a ~15s timeout) instead of a blind sleep; its kill is guarded against a stale pid file by checking `/proc/$pid/comm == provoli`; and on success it prints only the screenshot path (cargo output goes to /tmp/opencode/visual.log, shown only on a failed build). justfile comments live above recipes because `just` echoes recipe-internal comments.
+
+## Core public API: pdf_oxide types (mixed reuse/redefinition)
+- 2026-12-01 (task 044; review round 1 of task 010 filed it): conscious decision — keep the mixed convention, with a rule. Reuse a pdf_oxide type in the core public API when it is a plain data type describing a PDF concept; define core's own type when core owns the contract it hands to the UI.
+  - `Match.rect` (search.rs) reuses `pdf_oxide::geometry::Rect` — a plain 4×f32 box that names the PDF coordinate system; redefining it would gain nothing.
+  - `PageImage` (render.rs) is core's own struct — the RGBA buffer is core's contract with the UI, while pdf_oxide's render output (`width`/`height`/`data`) belongs to its render pipeline.
+  - Both respect core's "no UI types" rule. Revisit `Match.rect` if pdf_oxide's geometry type ever gains behavior or changes shape.
