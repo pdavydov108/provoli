@@ -5,9 +5,24 @@
 
 mod harness;
 
+use std::path::PathBuf;
+
 use iced_test::{runtime, selector::Target};
 use provoli::app::{self, Message};
-use provoli::ui::{Pane, SearchStep, search_field_id};
+use provoli::ui::{LeftMode, Pane, SearchStep, search_field_id};
+
+/// The file names of `paths`, newest list order kept, for comparing
+/// recents lists without their directories.
+fn file_names(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .collect::<Option<Vec<_>>>()
+        .expect("every recent has a file name")
+}
 
 /// Open a file → the main view contains the page images: the boot task's
 /// messages reach the app through the real `update`, and the main pane
@@ -328,4 +343,300 @@ fn ui_search_empty() {
             "the menu bar reports no results"
         );
     }
+}
+
+/// Toggling to bookmarks lists the document's bookmarks sorted by page,
+/// and clicking an entry navigates the main view to that page.
+#[test]
+fn ui_bookmark_navigate() {
+    let mut harness = harness::Harness::boot("bookmarks.pdf");
+    harness::feed_boot(&mut harness.app, harness.boot_task);
+    assert_eq!(harness.app.pages_rendered(), 2);
+
+    // The fixture's outline resolves to three bookmarks, sorted by page
+    // (the "ghost" entry points at nothing and is skipped).
+    let bookmarks = harness
+        .app
+        .bookmarks()
+        .iter()
+        .map(|b| (b.title.as_str(), b.page))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        bookmarks,
+        [
+            ("Provoli bookmark: one", 0),
+            ("Provoli bookmark: intro", 0),
+            ("Provoli bookmark: two", 1),
+        ]
+    );
+
+    // Toggle to bookmarks: the shared scrollable keeps its position, so
+    // nothing is commanded; the entries replace the previews, and the
+    // mode button relabels to the mode a press will switch to.
+    let task = app::update(&mut harness.app, Message::LeftModeToggled);
+    assert!(
+        runtime::task::into_stream(task).is_none(),
+        "switching to bookmarks commands nothing"
+    );
+    assert_eq!(harness.app.left_mode(), LeftMode::Bookmarks);
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find("Provoli bookmark: one").is_ok(),
+            "the first page's entries are listed"
+        );
+        assert!(sim.find("Provoli bookmark: intro").is_ok());
+        assert!(
+            sim.find("Provoli bookmark: two").is_ok(),
+            "the second page's entry is listed after them"
+        );
+        assert!(
+            sim.find("p. 2").is_ok(),
+            "each entry shows its 1-based page"
+        );
+        assert!(
+            sim.find("Pages").is_ok(),
+            "the toggle now switches back to pages"
+        );
+    }
+
+    // Clicking an entry navigates: the press emits the entry's page, and
+    // the real `update` commands the main pane to it.
+    let mut sim = harness::view_simulator(&harness.app);
+    sim.click("Provoli bookmark: two")
+        .expect("the bookmark entry");
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::ThumbnailClicked { page }] = messages.as_slice() else {
+        panic!(
+            "the press emits the entry's page, got {} message(s)",
+            messages.len()
+        );
+    };
+    assert_eq!(*page, 1, "the entry points at page two");
+    let navigate = app::update(&mut harness.app, Message::ThumbnailClicked { page: *page });
+    assert!(
+        runtime::task::into_stream(navigate).is_some(),
+        "the main pane is commanded to the page"
+    );
+    assert_eq!(harness.app.current_page(), 1);
+}
+
+/// Switching the left pane back to previews re-centers the previews on
+/// the current page: the toggle commands the left pane, and that
+/// command's confirmation is deduped, not treated as a user scroll.
+#[test]
+fn ui_preview_recenter() {
+    let mut harness = harness::Harness::boot("bookmarks.pdf");
+
+    // Scroll the main view onto page two: the panes sync there, and the
+    // report's viewport height is what the recenter centers against.
+    let messages = harness::wheel(harness::view_simulator(&harness.app), Pane::Main, 2500.0);
+    let [
+        Message::Scrolled {
+            pane: Pane::Main,
+            offset,
+            viewport_height,
+        },
+    ] = messages.as_slice()
+    else {
+        panic!(
+            "the wheel produced exactly one main-pane scroll report, got {} message(s)",
+            messages.len()
+        );
+    };
+    assert!(*offset > 1594.0, "scrolled past page two's top: {offset}");
+    let sync = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Main,
+            offset: *offset,
+            viewport_height: *viewport_height,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(sync).is_some(),
+        "a page change commands the other pane"
+    );
+    assert_eq!(harness.app.current_page(), 1);
+
+    // To bookmarks: nothing commanded (the scrollable keeps its
+    // position), and the entries replace the previews.
+    let to_bookmarks = app::update(&mut harness.app, Message::LeftModeToggled);
+    assert!(
+        runtime::task::into_stream(to_bookmarks).is_none(),
+        "switching to bookmarks commands nothing"
+    );
+    assert_eq!(harness.app.left_mode(), LeftMode::Bookmarks);
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("Provoli bookmark: two").is_ok());
+    }
+
+    // Back to previews: a recenter is commanded, the current page is
+    // kept, and the previews replace the entries.
+    let recenter = app::update(&mut harness.app, Message::LeftModeToggled);
+    assert_eq!(harness.app.left_mode(), LeftMode::Pages);
+    assert_eq!(harness.app.current_page(), 1);
+    assert!(
+        runtime::task::into_stream(recenter).is_some(),
+        "switching back commands the recenter"
+    );
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find("Provoli bookmark: two").is_err(),
+            "the entries are gone"
+        );
+    }
+
+    // The recenter's confirmation — the left pane settling at the offset
+    // that centers the current page (index 1) in its viewport — is
+    // deduped: if the command's mark were missing, the report would read
+    // as a user scroll and command the main pane. The fixture's
+    // thumbnails are 396 px tall (792-pt pages at half scale).
+    let top = harness.app.page_tops(Pane::Left)[1];
+    let centered = top - (viewport_height - 396.0) / 2.0;
+    let confirmation_offset = harness
+        .app
+        .settled_offset(Pane::Left, centered, *viewport_height);
+    let confirmation = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Left,
+            offset: confirmation_offset,
+            viewport_height: *viewport_height,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(confirmation).is_none(),
+        "the recenter's confirmation is deduped"
+    );
+}
+
+/// Opening a file records it in the recents, the menu lists the recents,
+/// and pressing a listed file reopens it.
+#[test]
+fn ui_recents_roundtrip() {
+    let sample = harness::fixtures_dir().join("sample.pdf");
+    let bookmarks = harness::fixtures_dir().join("bookmarks.pdf");
+
+    // Booting records the file: the menu's recents row lists it.
+    let mut harness = harness::Harness::boot("sample.pdf");
+    assert_eq!(file_names(harness.app.recents()), ["sample.pdf"]);
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find("sample.pdf").is_ok(),
+            "the recents row lists the open file"
+        );
+    }
+
+    // Opening another file moves it to the front; the previous one stays
+    // listed behind it.
+    let open = app::update(
+        &mut harness.app,
+        Message::FileChosen {
+            path: bookmarks.clone(),
+        },
+    );
+    assert!(
+        runtime::task::into_stream(open).is_some(),
+        "opening commands the render and the panes' reset"
+    );
+    assert_eq!(
+        file_names(harness.app.recents()),
+        ["bookmarks.pdf", "sample.pdf"]
+    );
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("bookmarks.pdf").is_ok());
+        assert!(sim.find("sample.pdf").is_ok());
+    }
+
+    // Pressing the listed file reopens it: the press emits the file's
+    // open, and the real `update` loads the document, moving the file to
+    // the front again.
+    let mut sim = harness::view_simulator(&harness.app);
+    sim.click("sample.pdf").expect("the listed file");
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::FileChosen { path }] = messages.as_slice() else {
+        panic!(
+            "the press emits the file's open, got {} message(s)",
+            messages.len()
+        );
+    };
+    assert_eq!(path, &sample);
+    let reopen = app::update(&mut harness.app, Message::FileChosen { path: path.clone() });
+    assert_eq!(
+        file_names(harness.app.recents()),
+        ["sample.pdf", "bookmarks.pdf"]
+    );
+
+    // The document actually reloaded: the render task renders sample's
+    // two pages, and the bookmarks list is sample's — none, its outline
+    // is empty.
+    let rendered = harness::feed_boot(&mut harness.app, reopen);
+    assert_eq!(rendered.len(), 4, "two pages, image and thumbnail each");
+    assert_eq!(harness.app.pages_rendered(), 2);
+    assert!(harness.app.bookmarks().is_empty());
+}
+
+/// The recents list keeps at most five: opening more evicts the oldest.
+#[test]
+fn ui_recents_cap() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    assert_eq!(file_names(harness.app.recents()), ["sample.pdf"]);
+
+    // Six more opens, each under a distinct name: the core drops
+    // duplicates, so only distinct paths grow the list.
+    let dir = std::env::temp_dir().join(format!("provoli-ui-recents-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir for the cap fixtures");
+    let copies: Vec<PathBuf> = (1..=6)
+        .map(|index| {
+            let copy = dir.join(format!("recent-{index}.pdf"));
+            std::fs::copy(harness::fixtures_dir().join("sample.pdf"), &copy)
+                .expect("copy the fixture under a distinct name");
+            copy
+        })
+        .collect();
+    for path in &copies {
+        let _task = app::update(&mut harness.app, Message::FileChosen { path: path.clone() });
+    }
+
+    // Five remain, newest first: the boot's file and the oldest copy are
+    // evicted.
+    assert_eq!(
+        file_names(harness.app.recents()),
+        [
+            "recent-6.pdf",
+            "recent-5.pdf",
+            "recent-4.pdf",
+            "recent-3.pdf",
+            "recent-2.pdf"
+        ]
+    );
+
+    // The menu row shows exactly those: the evicted files are gone.
+    let mut sim = harness::view_simulator(&harness.app);
+    for name in [
+        "recent-6.pdf",
+        "recent-5.pdf",
+        "recent-4.pdf",
+        "recent-3.pdf",
+        "recent-2.pdf",
+    ] {
+        assert!(sim.find(name).is_ok(), "{name} is listed");
+    }
+    assert!(
+        sim.find("sample.pdf").is_err(),
+        "the boot's file is evicted"
+    );
+    assert!(
+        sim.find("recent-1.pdf").is_err(),
+        "the oldest open is evicted"
+    );
+
+    // Leave no copies behind: the next run removes this dir first anyway.
+    let _ = std::fs::remove_dir_all(&dir);
 }

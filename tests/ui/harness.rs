@@ -1,6 +1,7 @@
 //! Shared harness for the UI integration tests: boot the real app
 //! headlessly with a fixture PDF, isolated from the user's recents
-//! store, and drive its view through iced's test simulator.
+//! store (which starts empty for every test), and drive its view
+//! through iced's test simulator.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,14 @@ fn temp_home() -> &'static Path {
     TEMP_HOME.get_or_init(|| {
         std::env::temp_dir().join(format!("provoli-ui-test-home-{}", std::process::id()))
     })
+}
+
+/// The recents store the app writes: the production default file, which
+/// `HomeGuard` points at the temp HOME. Only call it with a live guard —
+/// the test binary links the production lib (not compiled under
+/// `cfg(test)`), so the app's store is this file under `$HOME`.
+pub fn recents_file() -> PathBuf {
+    provoli::core::recents::default_file()
 }
 
 /// Points `HOME` at the temp dir for the guard's life, so a test's boot
@@ -87,6 +96,10 @@ impl Harness {
     /// temp HOME.
     pub fn boot(fixture: &str) -> Self {
         let home = HomeGuard::new();
+        // Every test boots with an empty recents list. The guard's lock
+        // serializes the tests, so nothing records between this clear and
+        // the boot's own record.
+        let _ = std::fs::remove_file(recents_file());
         let (app, boot_task) = app::boot_with(&fixtures_dir().join(fixture));
         Self {
             app,
