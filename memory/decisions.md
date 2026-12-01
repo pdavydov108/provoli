@@ -25,6 +25,12 @@
 - has good performance
 - `rendering` feature enabled 2026-11-30 (task 004, user-approved): page rasterization to RGBA via its built-in renderer; pulls tiny-skia, fast_image_resize, system-fonts, hayro-jbig2, hayro-jpeg2000 (all pure rust)
 
+## noyalib
+- yaml (de)serialization for the recents file (task 021, which allows exactly one small pure-rust yaml crate); used via its `compat-serde-yaml` feature: `noyalib::compat::serde_yaml::{from_str, to_string}`
+- chosen 2026-12-01 (review round 1 — see tasks/done/021.md): pure-rust libyaml port; the locked 0.0.64 declares `unsafe_code = "forbid"` and its dep tree (hashbrown, indexmap, itoa, memchr, rustc-hash, ryu, serde, serde_ignored) is all pure rust, no C build
+- rejected: `serde_yml 0.0.13` (initial choice; this index marks it **deprecated** — a thin compat shim that forwards every call to `noyalib` and says "please migrate to noyalib"; depending on the shim was backwards); `serde_yaml_ng 0.10.0` (this index's build depends on `unsafe-libyaml`, a C libyaml binding — violates the pure-rust requirement); `serde_yaml 0.9.x` (unmaintained); `yaml-rust 0.4.x` (unmaintained, no serde)
+- the recents file is a plain yaml sequence of paths, so `Vec<PathBuf>` (de)serializes directly; non-UTF-8 paths are rejected by serde's `Path` serializer, so `recents::add` guards them up front (logged, file untouched)
+
 ## Dead-code convention (clippy)
 - 2026-11-30 (task 011): items deliberately unused until a later task get item-level `#[allow(dead_code, reason = "task NNN …")]`, NOT `#[expect(dead_code)]`. Reason: `just check` lints with `--all-targets`, and in this binary crate tests count as uses — an `expect` is unfulfilled in the test target (tests use the item) while dead_code fires in the non-test target, so `expect` fails one way or the other. Task 010's module-level `#![expect(dead_code)]` worked only by accident (a trait method was dead in both targets) and was replaced; the convention going forward is item-level `allow` with a reason naming the consuming task, removed when that task lands.
 

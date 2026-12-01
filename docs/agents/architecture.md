@@ -8,7 +8,7 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
 - UI calls core functions
 
 ## Module layout
-- `src/core` — pdf processing (open, later: render, search, bookmarks); no UI types
+- `src/core` — pdf processing (open, later: render, search, bookmarks) plus app persistence (recents); no UI types
 - `src/ui` — iced app state and views; calls core
 
 ## Libraries

@@ -8,3 +8,4 @@ iced = { version = "0.14", features = ["canvas", "image"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3"
 pdf_oxide = { version = "0.3.78", features = ["rendering"] }
+noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
