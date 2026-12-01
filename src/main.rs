@@ -8,7 +8,6 @@ use iced::Task;
 use iced::futures::{StreamExt, stream};
 use iced::widget::image::Handle;
 use iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
-use pdf_oxide::geometry::Rect;
 
 use ui::PAGE_SCALE;
 
@@ -207,58 +206,13 @@ fn load_document(document: Arc<core::open::Document>) -> (ui::App, Task<Message>
 
 /// The (width, height) in pixels of every page at `scale`, for the pane
 /// placeholders. Each entry is the size `core::render::render_page` actually
-/// produces for that page (see `rendered_extent`), so a placeholder matches
-/// its rendered image and the layout does not jump when a render lands.
+/// produces for that page (see `core::render::rendered_size`), so a
+/// placeholder matches its rendered image and the layout does not jump when
+/// a render lands.
 fn page_sizes(doc: &core::open::Document, scale: f32) -> Vec<(u32, u32)> {
     (0..doc.page_count().unwrap_or(0))
-        .map(|index| rendered_extent(doc, index, scale))
+        .map(|index| core::render::rendered_size(doc, index, scale))
         .collect()
-}
-
-/// The (width, height) in pixels that `core::render::render_page` produces
-/// for `page_index` at `scale`, without rendering the pixels. Mirrors the
-/// render's size pipeline: the /CropBox∩/MediaBox box (falling back to the
-/// media box), the /Rotate turn, the same `round(scale * 72)` dpi
-/// quantization (clamped ≥ 1) as `core::render`, and `ceil`.
-fn rendered_extent(doc: &core::open::Document, page_index: usize, scale: f32) -> (u32, u32) {
-    let Some(page) = doc.pdf().get_page_info(page_index).ok() else {
-        return (0, 0);
-    };
-    let rect = render_box(&page.media_box, page.crop_box.as_ref());
-    let (width, height) = rotated_extent(&rect, page.rotation);
-    // Same quantization as core::render::dpi_for_scale.
-    let dpi = (scale * 72.0).round().max(1.0) as u32;
-    let factor = dpi as f32 / 72.0;
-    (
-        (width * factor).ceil() as u32,
-        (height * factor).ceil() as u32,
-    )
-}
-
-/// The /CropBox∩/MediaBox box pdf_oxide renders: the crop box clamped to the
-/// media box, falling back to the media box when there is no crop box or the
-/// two do not overlap. Mirrors pdf_oxide's `page_render_box`.
-fn render_box(media: &Rect, crop: Option<&Rect>) -> Rect {
-    let Some(crop) = crop else {
-        return *media;
-    };
-    let x0 = crop.x.max(media.x);
-    let y0 = crop.y.max(media.y);
-    let x1 = (crop.x + crop.width).min(media.x + media.width);
-    let y1 = (crop.y + crop.height).min(media.y + media.height);
-    if x1 <= x0 || y1 <= y0 {
-        return *media;
-    }
-    Rect::from_points(x0, y0, x1, y1)
-}
-
-/// The (width, height) of `rect` in points after its /Rotate turn: a 90° or
-/// 270° turn swaps the axes. Mirrors pdf_oxide's `rotated_page_extent`.
-fn rotated_extent(rect: &Rect, rotation: i32) -> (f32, f32) {
-    match rotation.rem_euclid(360) {
-        90 | 270 => (rect.height, rect.width),
-        _ => (rect.width, rect.height),
-    }
 }
 
 /// Render every page of `doc` in the background, emitting one message per
@@ -441,52 +395,6 @@ mod tests {
         );
         assert_sizes_match_render(&doc, 0.0001);
         Ok(())
-    }
-
-    #[test]
-    fn render_box_without_crop_is_media() {
-        let media = Rect::from_points(0.0, 0.0, 612.0, 792.0);
-        assert_eq!(render_box(&media, None), media);
-    }
-
-    #[test]
-    fn render_box_clamps_crop_to_media() {
-        let media = Rect::from_points(0.0, 0.0, 612.0, 792.0);
-        // A crop box that extends past the media box is clamped to it.
-        let crop = Rect::from_points(-10.0, -10.0, 700.0, 900.0);
-        let rect = render_box(&media, Some(&crop));
-        assert_eq!((rect.width, rect.height), (612.0, 792.0));
-    }
-
-    #[test]
-    fn render_box_overlapping_crop() {
-        let media = Rect::from_points(0.0, 0.0, 612.0, 792.0);
-        let crop = Rect::from_points(100.0, 100.0, 400.0, 500.0);
-        let rect = render_box(&media, Some(&crop));
-        assert_eq!(
-            (rect.x, rect.y, rect.width, rect.height),
-            (100.0, 100.0, 300.0, 400.0)
-        );
-    }
-
-    #[test]
-    fn render_box_disjoint_crop_falls_back_to_media() {
-        let media = Rect::from_points(0.0, 0.0, 612.0, 792.0);
-        // A crop box that does not overlap the media box renders nothing, so
-        // fall back to the media box.
-        let crop = Rect::from_points(1000.0, 1000.0, 1100.0, 1100.0);
-        assert_eq!(render_box(&media, Some(&crop)), media);
-    }
-
-    #[test]
-    fn rotated_extent_swaps_axes_on_quarter_turns() {
-        let rect = Rect::from_points(0.0, 0.0, 612.0, 792.0);
-        assert_eq!(rotated_extent(&rect, 0), (612.0, 792.0));
-        assert_eq!(rotated_extent(&rect, 90), (792.0, 612.0));
-        assert_eq!(rotated_extent(&rect, 180), (612.0, 792.0));
-        assert_eq!(rotated_extent(&rect, 270), (792.0, 612.0));
-        // /Rotate -90 is legal and means 270.
-        assert_eq!(rotated_extent(&rect, -90), (792.0, 612.0));
     }
 
     #[test]
