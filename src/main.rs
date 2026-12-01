@@ -64,7 +64,19 @@ enum Message {
 /// App state at startup: the fixture document's pages, with their images
 /// rendering in the background.
 fn boot() -> (ui::App, Task<Message>) {
-    load_document(&fixture_path("sample.pdf"))
+    boot_with(&fixture_path("sample.pdf"))
+}
+
+/// Open the document at `path` and, on success, prepare the app for it.
+/// On open error, log it and leave the app empty but usable.
+fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
+    match core::open::open_document(path) {
+        Ok(document) => load_document(Arc::new(document)),
+        Err(e) => {
+            tracing::error!(%e, "failed to open document");
+            (ui::App::new(), Task::none())
+        }
+    }
 }
 
 /// Store a rendered page or thumbnail, resync the panes after the user
@@ -175,23 +187,15 @@ fn view(app: &ui::App) -> iced::Element<'_, Message> {
     .into()
 }
 
-/// Open the document at `path`, prepare one page slot per page, and start
-/// background rendering of every page. On open error, log it and leave
-/// the main pane empty.
-fn load_document(path: &Path) -> (ui::App, Task<Message>) {
+/// Prepare one page slot per page in `document` and start background
+/// rendering of every page. The document is already opened (by
+/// `boot_with`); here it is only shared, never opened.
+fn load_document(document: Arc<core::open::Document>) -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
-    let doc = match core::open::open_document(path) {
-        Ok(doc) => doc,
-        Err(e) => {
-            tracing::error!(%e, "failed to open document");
-            return (app, Task::none());
-        }
-    };
-    app.prepare_pages(&page_sizes(&doc, PAGE_SCALE));
-    app.prepare_thumbnails(&page_sizes(&doc, THUMBNAIL_SCALE));
+    app.prepare_pages(&page_sizes(&document, PAGE_SCALE));
+    app.prepare_thumbnails(&page_sizes(&document, THUMBNAIL_SCALE));
     // Share the document: App keeps it for text search, the render task
     // takes the other `Arc`.
-    let document = Arc::new(doc);
     app.set_document(Arc::clone(&document));
     (app, render_pages_task(document))
 }
@@ -305,20 +309,20 @@ mod tests {
     }
 
     #[test]
-    fn load_document_error_keeps_app_usable() {
-        let (app, _task) = load_document(Path::new("/nonexistent/provoli-test-missing.pdf"));
+    fn boot_with_error_keeps_app_usable() {
+        let (app, _task) = boot_with(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
         let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
     }
 
     #[test]
     fn load_document_render_error_keeps_app_usable() -> Result<(), core::open::OpenError> {
-        // The fixture opens fine; its zero-size MediaBox makes rendering fail.
-        // The render task does not run in tests, and the fixture would fail
+        // The fixture opens fine (once — `load_document` only shares the
+        // document); its zero-size MediaBox makes rendering fail. The
+        // render task does not run in tests, and the fixture would fail
         // anyway (see `rendered_pages_all_fail`).
-        let fixture = fixture_path("render-error.pdf");
-        core::open::open_document(&fixture)?;
-        let (app, _task) = load_document(&fixture);
+        let document = core::open::open_document(&fixture_path("render-error.pdf"))?;
+        let (app, _task) = load_document(Arc::new(document));
         assert!(!app.has_page());
         let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
         Ok(())
@@ -381,9 +385,8 @@ mod tests {
 
     #[test]
     fn update_search_query_populates_results() -> Result<(), core::open::OpenError> {
-        let fixture = fixture_path("sample.pdf");
-        core::open::open_document(&fixture)?;
-        let (mut app, _task) = load_document(&fixture);
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        let (mut app, _task) = load_document(Arc::new(document));
 
         let _task = update(&mut app, Message::SearchToggled);
         assert!(app.search().is_open());
@@ -399,9 +402,8 @@ mod tests {
 
     #[test]
     fn update_search_step_moves_to_next_result() -> Result<(), core::open::OpenError> {
-        let fixture = fixture_path("sample.pdf");
-        core::open::open_document(&fixture)?;
-        let (mut app, _task) = load_document(&fixture);
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        let (mut app, _task) = load_document(Arc::new(document));
 
         let _task = update(&mut app, Message::SearchToggled);
         let _task = update(
@@ -434,9 +436,8 @@ mod tests {
 
     #[test]
     fn update_search_step_without_matches_is_a_noop() -> Result<(), core::open::OpenError> {
-        let fixture = fixture_path("sample.pdf");
-        core::open::open_document(&fixture)?;
-        let (mut app, _task) = load_document(&fixture);
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        let (mut app, _task) = load_document(Arc::new(document));
 
         let _task = update(&mut app, Message::SearchToggled);
         let _task = update(
