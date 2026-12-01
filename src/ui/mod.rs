@@ -890,6 +890,30 @@ mod tests {
     }
 
     #[test]
+    fn set_document_with_failing_bookmark_extraction_holds_an_empty_list()
+    -> Result<(), crate::core::open::OpenError> {
+        // bad_outline.pdf's outline points at an object the file does not
+        // contain, so bookmark extraction errors (not "no bookmarks"). The
+        // document must still load: an empty bookmark list, and the
+        // document is still searchable.
+        let path = fixture_path("bad_outline.pdf");
+        let document = crate::core::open::open_document(&path)?;
+
+        // The fixture actually exercises the Err branch: extraction fails.
+        assert!(crate::core::bookmarks::bookmarks(&document).is_err());
+
+        let mut app = App::new();
+        app.set_document(Arc::new(document));
+
+        assert!(app.bookmarks().is_empty());
+
+        app.toggle_search();
+        app.on_query("Provoli bad outline");
+        assert_eq!(app.search().matches().len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn search_closed_by_default() {
         let app = App::new();
         assert!(!app.search().is_open());
