@@ -20,12 +20,13 @@ const HIGHLIGHT_COLOR: iced::Color = iced::Color::from_rgba(1.0, 1.0, 0.0, 0.5);
 
 /// The main pane: all pages as a continuous scrollable column, or an
 /// empty placeholder until a document loads. `on_scroll` reports the
-/// user's scroll offset in pixels from the top of the content. `matches`
-/// are the active search's results, highlighted in yellow on their pages.
+/// user's scroll offset in pixels from the top of the content, and the
+/// pane's viewport height. `matches` are the active search's results,
+/// highlighted in yellow on their pages.
 pub fn main_view<'a, M: 'a>(
     pages: &'a [PageState],
     matches: &'a [Match],
-    on_scroll: impl Fn(f32) -> M + 'a,
+    on_scroll: impl Fn(f32, f32) -> M + 'a,
 ) -> Container<'a, M> {
     let pages: Vec<iced::Element<'a, M>> = pages
         .iter()
@@ -35,7 +36,9 @@ pub fn main_view<'a, M: 'a>(
     let column = Column::with_children(pages).spacing(PAGE_SPACING);
     let scrollable = Scrollable::new(column)
         .id(Pane::Main.id())
-        .on_scroll(move |viewport: Viewport| on_scroll(viewport.absolute_offset().y))
+        .on_scroll(move |viewport: Viewport| {
+            on_scroll(viewport.absolute_offset().y, viewport.bounds().height)
+        })
         .width(Length::Fill)
         .height(Length::Fill);
     Container::new(scrollable)
@@ -181,28 +184,28 @@ mod tests {
     fn main_view_with_rendered_page() {
         let pages = [rendered(2, 2)];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, |_| ());
+        let _pane = main_view(&pages, matches, |_, _| ());
     }
 
     #[test]
     fn main_view_with_pending_page() {
         let pages = [pending(2, 2)];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, |_| ());
+        let _pane = main_view(&pages, matches, |_, _| ());
     }
 
     #[test]
     fn main_view_without_pages() {
         let pages: [PageState; 0] = [];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, |_| ());
+        let _pane = main_view(&pages, matches, |_, _| ());
     }
 
     #[test]
     fn main_view_with_rendered_page_and_match() {
         let pages = [rendered(1224, 1584), rendered(1224, 1584)];
         let matches = [match_on(0, 129.4), match_on(1, 128.1)];
-        let _pane = main_view(&pages, &matches, |_| ());
+        let _pane = main_view(&pages, &matches, |_, _| ());
     }
 
     #[test]

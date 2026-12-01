@@ -32,11 +32,15 @@ enum Message {
         index: usize,
         image: Handle,
     },
-    /// The user scrolled `pane` to `offset` pixels from the top of its
-    /// content.
+    /// `pane` reports its scroll offset `offset` (in pixels from the top
+    /// of its content) and its viewport height — a user scroll, or the
+    /// pane's own report when its content or bounds change (a mode
+    /// switch, a document change, a window resize, a programmatic
+    /// scroll's confirmation).
     Scrolled {
         pane: ui::Pane,
         offset: f32,
+        viewport_height: f32,
     },
     /// The user clicked the thumbnail of page `page`: scroll the main
     /// pane to that page.
@@ -67,7 +71,8 @@ fn boot() -> (ui::App, Task<Message>) {
 /// scrolled one of them, scroll the main pane to a clicked thumbnail's
 /// page, update the search field's state (its query and stepping
 /// through the results, which scrolls both panes), or switch the left
-/// pane's mode.
+/// pane's mode, re-centering the previews on the current page when
+/// switching back to them.
 fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => {
@@ -78,7 +83,11 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             app.complete_thumbnail(index, image);
             Task::none()
         }
-        Message::Scrolled { pane, offset } => match app.on_scrolled(pane, offset) {
+        Message::Scrolled {
+            pane,
+            offset,
+            viewport_height,
+        } => match app.on_scrolled(pane, offset, viewport_height) {
             // The visible page changed: scroll the other pane to it.
             Some((target, offset)) => scroll_to(target.id(), AbsoluteOffset { x: 0.0, y: offset }),
             // Same page: no command, which keeps the panes from scrolling
@@ -105,8 +114,10 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SearchStep { step } => match app.on_search_step(step == ui::SearchStep::Next) {
-            // Both panes land on the result's page; programmatic scrolls
-            // never fire `on_scroll`, so the panes cannot sync-loop.
+            // Both panes land on the result's page. The scroll commands
+            // fire `on_scroll` on the next redraw, but those reports name
+            // the same page and produce no further command, so the panes
+            // cannot sync-loop.
             Some((main_top, left_top)) => Task::batch(vec![
                 scroll_to(
                     ui::Pane::Main.id(),
@@ -126,10 +137,16 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // Closed search or no matches: nothing to step to.
             None => Task::none(),
         },
-        Message::LeftModeToggled => {
-            app.toggle_left_mode();
-            Task::none()
-        }
+        Message::LeftModeToggled => match app.toggle_left_mode() {
+            // Switched back to pages: recenter the previews on the current
+            // page. The command's own confirmation report (programmatic
+            // scrolls fire `on_scroll` on the next redraw) is deduped by
+            // the app, so the panes cannot sync-loop.
+            Some((target, offset)) => scroll_to(target.id(), AbsoluteOffset { x: 0.0, y: offset }),
+            // Switched to bookmarks (or nothing loaded): the shared
+            // scrollable keeps its position, so nothing to command.
+            None => Task::none(),
+        },
     }
 }
 
@@ -139,14 +156,16 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// from the background render task.
 fn view(app: &ui::App) -> iced::Element<'_, Message> {
     app.view(
-        |offset| Message::Scrolled {
+        |offset, viewport_height| Message::Scrolled {
             pane: ui::Pane::Left,
             offset,
+            viewport_height,
         },
         |page| Message::ThumbnailClicked { page },
-        |offset| Message::Scrolled {
+        |offset, viewport_height| Message::Scrolled {
             pane: ui::Pane::Main,
             offset,
+            viewport_height,
         },
         || Message::SearchToggled,
         |query| Message::QueryChanged { query },
@@ -289,7 +308,7 @@ mod tests {
     fn load_document_error_keeps_app_usable() {
         let (app, _task) = load_document(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
     }
 
     #[test]
@@ -301,7 +320,7 @@ mod tests {
         core::open::open_document(&fixture)?;
         let (app, _task) = load_document(&fixture);
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
         Ok(())
     }
 

@@ -22,13 +22,14 @@ use super::{
 /// including the scroll position, which is clamped only at render time —
 /// and toggling back restores the thumbnails where the user left them.
 /// `on_scroll` reports the user's scroll offset in pixels from the top
-/// of the content; `on_click` reports the page index of a clicked
-/// thumbnail, or the page a clicked bookmark points to.
+/// of the content, and the pane's viewport height; `on_click` reports the
+/// page index of a clicked thumbnail, or the page a clicked bookmark
+/// points to.
 pub fn left_view<'a, M: 'a + Clone>(
     mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
-    on_scroll: impl Fn(f32) -> M + 'a,
+    on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
 ) -> Container<'a, M> {
     let content: iced::Element<'a, M> = match mode {
@@ -58,7 +59,9 @@ pub fn left_view<'a, M: 'a + Clone>(
     };
     let scrollable = Scrollable::new(content)
         .id(Pane::Left.id())
-        .on_scroll(move |viewport: Viewport| on_scroll(viewport.absolute_offset().y))
+        .on_scroll(move |viewport: Viewport| {
+            on_scroll(viewport.absolute_offset().y, viewport.bounds().height)
+        })
         .width(Length::Fill)
         .height(Length::Fill);
     Container::new(scrollable)
@@ -141,19 +144,19 @@ mod tests {
     #[test]
     fn left_view_with_rendered_thumbnail() {
         let thumbnails = [rendered(2, 2)];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_, _| (), |_| ());
     }
 
     #[test]
     fn left_view_with_pending_thumbnail() {
         let thumbnails = [pending(2, 2)];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_, _| (), |_| ());
     }
 
     #[test]
     fn left_view_without_thumbnails() {
         let thumbnails: [ThumbnailState; 0] = [];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_, _| (), |_| ());
     }
 
     #[test]
@@ -163,13 +166,25 @@ mod tests {
             bookmark("Provoli bookmark: one", 0),
             bookmark("Provoli bookmark: two", 1),
         ];
-        let _pane = left_view(LeftMode::Bookmarks, &thumbnails, &bookmarks, |_| (), |_| ());
+        let _pane = left_view(
+            LeftMode::Bookmarks,
+            &thumbnails,
+            &bookmarks,
+            |_, _| (),
+            |_| (),
+        );
     }
 
     #[test]
     fn left_view_in_bookmark_mode_without_entries() {
         let thumbnails = [rendered(2, 2)];
         let bookmarks: [Bookmark; 0] = [];
-        let _pane = left_view(LeftMode::Bookmarks, &thumbnails, &bookmarks, |_| (), |_| ());
+        let _pane = left_view(
+            LeftMode::Bookmarks,
+            &thumbnails,
+            &bookmarks,
+            |_, _| (),
+            |_| (),
+        );
     }
 }
