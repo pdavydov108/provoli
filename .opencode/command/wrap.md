@@ -9,3 +9,4 @@
    highest NNN in tasks/ (check backlog, doing, done, and blocked —
    ids are never reused).
 7. Run `just task-done`.
+8. Commit the task: `git add` only its files, then `git commit -m "NNN: <title>"` — one commit per task, lowercase title (see rules.md §Workflow step 7). Leave unrelated working-tree changes out.

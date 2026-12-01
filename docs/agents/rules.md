@@ -48,6 +48,7 @@ Read this before writing or changing code. If a rule conflicts with the task fil
 4. If it fails: read the first error only, fix it, rerun. Max 5 attempts, then stop and write what you tried in the task "Notes".
 5. For tasks that change the UI: after just check is green, run just visual, read the printed screenshot, verify the Acceptance UI items against it, and record the file name in the task's Notes. Screenshots supplement tests — they never replace just check.
 6. When green: update task status, append to `memory/progress.md`. The task's "Done summary" is written after the review (`/wrap`) approves, not before it.
+7. After the review approves and `just task-done` moves the task to `tasks/done/`, commit it: `git add` only the task's files, then `git commit -m "NNN: <title>"` — one commit per task, `NNN` the task number, title lowercase to match history. Leave unrelated working-tree changes out: they belong to their own task or a separate `chore:` commit.
 
 ## When unsure
 
