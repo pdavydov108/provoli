@@ -3,6 +3,7 @@
 use std::clone::Clone;
 
 use iced::Length;
+use iced::mouse::Interaction;
 use iced::widget::Column;
 use iced::widget::MouseArea;
 use iced::widget::container::Container;
@@ -84,7 +85,11 @@ fn bookmark_entry<'a, M: 'a + Clone>(
         text(format!("p. {}", bookmark.page + 1)),
     ]
     .spacing(10);
-    MouseArea::new(entry).on_press(on_press).into()
+    MouseArea::new(entry)
+        .on_press(on_press)
+        // A clickable row: show the pointer cursor on hover.
+        .interaction(Interaction::Pointer)
+        .into()
 }
 
 /// One thumbnail: its image at the rendered pixel size once rendered, or a
@@ -104,7 +109,11 @@ fn thumbnail_element<'a, M: 'a + Clone>(
         }
         None => space().width(width).height(height).into(),
     };
-    MouseArea::new(content).on_press(on_press).into()
+    MouseArea::new(content)
+        .on_press(on_press)
+        // A clickable row: show the pointer cursor on hover.
+        .interaction(Interaction::Pointer)
+        .into()
 }
 
 #[cfg(test)]

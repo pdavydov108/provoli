@@ -80,6 +80,14 @@ fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
     }
 }
 
+/// Command `pane` to scroll to an absolute top `offset`. Shared by the
+/// arms that scroll a single pane to a known page: a scroll that changed
+/// the visible page, a thumbnail click, and re-centering after a mode
+/// switch.
+fn command_scroll(pane: ui::Pane, offset: f32) -> Task<Message> {
+    scroll_to(pane.id(), AbsoluteOffset { x: 0.0, y: offset })
+}
+
 /// Store a rendered page or thumbnail, resync the panes after the user
 /// scrolled one of them, scroll the main pane to a clicked thumbnail's
 /// page, update the search field's state (its query and stepping
@@ -102,14 +110,14 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             viewport_height,
         } => match app.on_scrolled(pane, offset, viewport_height) {
             // The visible page changed: scroll the other pane to it.
-            Some((target, offset)) => scroll_to(target.id(), AbsoluteOffset { x: 0.0, y: offset }),
+            Some((target, offset)) => command_scroll(target, offset),
             // Same page: no command, which keeps the panes from scrolling
             // each other in a loop.
             None => Task::none(),
         },
         Message::ThumbnailClicked { page } => match app.on_thumbnail_click(page) {
             // Command the main pane to the clicked page's top.
-            Some((target, offset)) => scroll_to(target.id(), AbsoluteOffset { x: 0.0, y: offset }),
+            Some((target, offset)) => command_scroll(target, offset),
             // No such page (nothing loaded): nothing to do.
             None => Task::none(),
         },
@@ -155,7 +163,7 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // page. The command's own confirmation report (programmatic
             // scrolls fire `on_scroll` on the next redraw) is deduped by
             // the app, so the panes cannot sync-loop.
-            Some((target, offset)) => scroll_to(target.id(), AbsoluteOffset { x: 0.0, y: offset }),
+            Some((target, offset)) => command_scroll(target, offset),
             // Switched to bookmarks (or nothing loaded): the shared
             // scrollable keeps its position, so nothing to command.
             None => Task::none(),
