@@ -284,6 +284,19 @@ impl App {
         self.search = SearchState::default();
     }
 
+    /// Load `document`, replacing whatever is loaded now: the state is
+    /// reset to fresh (no pages, thumbnails, scroll, search, bookmarks,
+    /// or in-flight scroll command — nothing may span two documents), the
+    /// panes are prepared for the document's pages, and it is stored for
+    /// text search and bookmarks. Shared by startup (main.rs opens the
+    /// CLI argument) and the menu's "Open" button.
+    pub fn load(&mut self, document: Arc<crate::core::open::Document>) {
+        *self = Self::new();
+        self.prepare_pages(&page_sizes(&document, PAGE_SCALE));
+        self.prepare_thumbnails(&page_sizes(&document, THUMBNAIL_SCALE));
+        self.set_document(document);
+    }
+
     /// Open or close the search field.
     pub fn toggle_search(&mut self) {
         self.search.toggle();
@@ -642,8 +655,8 @@ impl App {
             .rposition(|&top| top <= offset + OFFSET_TOLERANCE)
     }
 
-    /// Whether any rendered page image is currently shown in the main pane.
-    /// Test-only for now; the menu will use this to gate items (task 020).
+    /// Whether any rendered page image is currently shown in the main
+    /// pane. Test-only for now.
     #[cfg(test)]
     pub(crate) fn has_page(&self) -> bool {
         self.pages.iter().any(|page| page.image.is_some())
@@ -656,6 +669,12 @@ impl App {
         self.thumbnails
             .iter()
             .any(|thumbnail| thumbnail.image.is_some())
+    }
+
+    /// The page the panes are synced on. Test-only.
+    #[cfg(test)]
+    pub(crate) fn current_page(&self) -> usize {
+        self.current_page
     }
 
     /// Full window layout: menu bar on top, left and main panes below.
@@ -677,6 +696,7 @@ impl App {
     )]
     pub fn view<'a, M: 'a + Clone>(
         &'a self,
+        on_open: impl Fn() -> M + 'a,
         on_left_scroll: impl Fn(f32, f32) -> M + 'a,
         on_left_click: impl Fn(usize) -> M + 'a,
         on_main_scroll: impl Fn(f32, f32) -> M + 'a,
@@ -688,6 +708,7 @@ impl App {
         column![
             menu_bar::menu_bar(
                 self,
+                on_open,
                 on_left_mode_toggle,
                 on_search_toggle,
                 on_search_input,
@@ -743,11 +764,26 @@ pub(crate) fn pane_style(color: Color) -> container::Style {
     }
 }
 
+/// The (width, height) in pixels of every page at `scale`, for the pane
+/// placeholders. Each entry is the size `core::render::render_page` actually
+/// produces for that page (see `core::render::rendered_size`), so a
+/// placeholder matches its rendered image and the layout does not jump when
+/// a render lands.
+pub(crate) fn page_sizes(document: &crate::core::open::Document, scale: f32) -> Vec<(u32, u32)> {
+    (0..document.page_count().unwrap_or(0))
+        .map(|index| crate::core::render::rendered_size(document, index, scale))
+        .collect()
+}
+
 /// Background color of the side and main panes.
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
 /// The render scale of the main pane's pages (1.0 = 72 dpi); shared by
-/// main.rs's render task and the search highlight math.
+/// main.rs's render task, the search highlight math, and `App::load`'s
+/// placeholders.
 pub(crate) const PAGE_SCALE: f32 = 2.0;
+/// The render scale of the left pane's thumbnails (1.0 = 72 dpi); shared
+/// by main.rs's render task and `App::load`'s placeholders.
+pub(crate) const THUMBNAIL_SCALE: f32 = 0.5;
 /// Vertical gap between pages in the main pane.
 pub(crate) const PAGE_SPACING: u32 = 10;
 /// Vertical gap between thumbnails in the left pane.
@@ -812,7 +848,16 @@ mod tests {
     #[test]
     fn view_builds_layout() {
         let app = App::new();
-        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
     }
 
     #[test]
@@ -820,14 +865,32 @@ mod tests {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
         app.complete_page(0, dummy_page());
-        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
     }
 
     #[test]
     fn view_with_pending_pages() {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
-        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
     }
 
     #[test]
@@ -835,7 +898,16 @@ mod tests {
         let mut app = search_app()?;
         app.toggle_search();
         app.on_query("Provoli fixture");
-        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
         Ok(())
     }
 
@@ -845,7 +917,16 @@ mod tests {
         app.prepare_pages(&[(2, 2), (4, 4)]);
         app.prepare_thumbnails(&[(2, 2), (4, 4)]);
         let _ = app.toggle_left_mode();
-        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
     }
 
     #[test]
@@ -853,7 +934,16 @@ mod tests {
     -> Result<(), crate::core::open::OpenError> {
         let mut app = bookmarks_app()?;
         let _ = app.toggle_left_mode();
-        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
         Ok(())
     }
 

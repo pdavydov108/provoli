@@ -9,7 +9,7 @@ use iced::futures::{StreamExt, stream};
 use iced::widget::image::Handle;
 use iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
 
-use ui::PAGE_SCALE;
+use ui::{PAGE_SCALE, THUMBNAIL_SCALE};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
@@ -21,7 +21,8 @@ fn main() -> iced::Result {
 }
 
 /// A page, a thumbnail, the user's scroll, a clicked thumbnail, the
-/// search field, or the left pane's mode toggle.
+/// search field, the left pane's mode toggle, or the open-file button
+/// and the file picker's result.
 #[derive(Clone)]
 enum Message {
     PageRendered {
@@ -59,12 +60,26 @@ enum Message {
     },
     /// The user pressed the left pane's mode toggle button.
     LeftModeToggled,
+    /// The user pressed the menu bar's "Open" button: pick a file.
+    OpenFile,
+    /// The file picker returned `path`: open it, replacing the loaded
+    /// document.
+    FileChosen {
+        path: PathBuf,
+    },
+    /// The user cancelled the file picker.
+    FilePickerCancelled,
 }
 
-/// App state at startup: the fixture document's pages, with their images
-/// rendering in the background.
+/// App state at startup: the document named by the first command-line
+/// argument, with its images rendering in the background. With no
+/// argument the app starts empty: the menu bar's "Open" button is the
+/// way in.
 fn boot() -> (ui::App, Task<Message>) {
-    boot_with(&fixture_path("sample.pdf"))
+    match std::env::args().nth(1) {
+        Some(argument) => boot_with(&PathBuf::from(argument)),
+        None => (ui::App::new(), Task::none()),
+    }
 }
 
 /// Open the document at `path` and, on success, prepare the app for it.
@@ -79,6 +94,52 @@ fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
     }
 }
 
+/// Ask the user to pick a file, on a background thread: rfd's picker
+/// blocks that thread until the user acts, so iced's event loop never
+/// blocks, and the result reaches `update` as `FileChosen` or
+/// `FilePickerCancelled`.
+fn open_file_picker() -> Task<Message> {
+    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let path = rfd::FileDialog::new().pick_file();
+        let _ = sender.send(path);
+    });
+    Task::perform(receiver, |picked| match picked {
+        Ok(Some(path)) => Message::FileChosen { path },
+        // The user cancelled the picker, or the channel broke: nothing
+        // to open.
+        Ok(None) | Err(_) => Message::FilePickerCancelled,
+    })
+}
+
+/// Open the file `path` the picker returned, replacing the loaded
+/// document on success; on open error, log it and leave the current
+/// document untouched.
+fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
+    match core::open::open_document(&path) {
+        Ok(document) => {
+            let document = Arc::new(document);
+            // Shared: `App` keeps one `Arc` for text search and
+            // bookmarks; the render task takes the other.
+            app.load(Arc::clone(&document));
+            // The panes' iced state — their offsets and last-reported
+            // viewports — survives the document swap, but `App::load`
+            // has forgotten it: without a command, the scrollables
+            // would first report the offsets they kept from the
+            // previous document, and those reports would be misread as
+            // user scrolls, jumping the panes to stale pages of the
+            // new document. Commanding the top opens the document on
+            // page one and settles the panes at the offset the fresh
+            // state knows (0), so their confirmation reports dedupe.
+            Task::batch(vec![render_pages_task(document), scroll_panes_to(0.0, 0.0)])
+        }
+        Err(e) => {
+            tracing::error!(%e, "failed to open document");
+            Task::none()
+        }
+    }
+}
+
 /// Command `pane` to scroll to an absolute top `offset`. Shared by the
 /// arms that scroll a single pane to a known page: a scroll that changed
 /// the visible page, a thumbnail click, and re-centering after a mode
@@ -87,11 +148,12 @@ fn command_scroll(pane: ui::Pane, offset: f32) -> Task<Message> {
     scroll_to(pane.id(), AbsoluteOffset { x: 0.0, y: offset })
 }
 
-/// Command both panes to absolute top offsets so that both land on the
-/// result's page; used by the search-step arm. The commands' own
-/// confirmation reports (programmatic scrolls fire `on_scroll` on the
-/// next redraw) name the same page when they arrive, so the app
-/// dedupes them and the panes cannot sync-loop.
+/// Command both panes to absolute top offsets; used by the search-step
+/// arm (both land on the result's page) and by opening a new document
+/// (both land on page one). The commands' own confirmation reports
+/// (programmatic scrolls fire `on_scroll` on the next redraw) name the
+/// same page when they arrive, so the app dedupes them and the panes
+/// cannot sync-loop.
 fn scroll_panes_to(main_top: f32, left_top: f32) -> Task<Message> {
     Task::batch(vec![
         command_scroll(ui::Pane::Main, main_top),
@@ -112,9 +174,10 @@ fn focus_search_if_open(open: bool) -> Task<Message> {
 /// Store a rendered page or thumbnail, resync the panes after the user
 /// scrolled one of them, scroll the main pane to a clicked thumbnail's
 /// page, update the search field's state (its query and stepping
-/// through the results, which scrolls both panes), or switch the left
-/// pane's mode, re-centering the previews on the current page when
-/// switching back to them.
+/// through the results, which scrolls both panes), switch the left
+/// pane's mode (re-centering the previews on the current page when
+/// switching back to them), or open a picked file (replacing the loaded
+/// document).
 fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => {
@@ -163,15 +226,22 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // scrollable keeps its position, so nothing to command.
             None => Task::none(),
         },
+        Message::OpenFile => {
+            // The picker blocks its own thread, not iced's event loop.
+            open_file_picker()
+        }
+        Message::FileChosen { path } => open_chosen(app, path),
+        Message::FilePickerCancelled => Task::none(),
     }
 }
 
 /// Full window layout. The pane scrollables report the user's scrolling,
 /// the left pane reports clicked thumbnails, the menu bar reports the
-/// search field and the left pane's mode toggle; all other messages come
-/// from the background render task.
+/// open-file button, the search field, and the left pane's mode toggle;
+/// all other messages come from the background render task.
 fn view(app: &ui::App) -> iced::Element<'_, Message> {
     app.view(
+        || Message::OpenFile,
         |offset, viewport_height| Message::Scrolled {
             pane: ui::Pane::Left,
             offset,
@@ -191,28 +261,14 @@ fn view(app: &ui::App) -> iced::Element<'_, Message> {
     .into()
 }
 
-/// Prepare one page slot per page in `document` and start background
-/// rendering of every page. The document is already opened (by
-/// `boot_with`); here it is only shared, never opened.
+/// Prepare the app for `document` (already opened) and start background
+/// rendering of every page. The document is only shared, never opened:
+/// `App::load` stores one `Arc` for text search and bookmarks, the
+/// render task takes the other.
 fn load_document(document: Arc<core::open::Document>) -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
-    app.prepare_pages(&page_sizes(&document, PAGE_SCALE));
-    app.prepare_thumbnails(&page_sizes(&document, THUMBNAIL_SCALE));
-    // Share the document: App keeps it for text search, the render task
-    // takes the other `Arc`.
-    app.set_document(Arc::clone(&document));
+    app.load(Arc::clone(&document));
     (app, render_pages_task(document))
-}
-
-/// The (width, height) in pixels of every page at `scale`, for the pane
-/// placeholders. Each entry is the size `core::render::render_page` actually
-/// produces for that page (see `core::render::rendered_size`), so a
-/// placeholder matches its rendered image and the layout does not jump when
-/// a render lands.
-fn page_sizes(doc: &core::open::Document, scale: f32) -> Vec<(u32, u32)> {
-    (0..doc.page_count().unwrap_or(0))
-        .map(|index| core::render::rendered_size(doc, index, scale))
-        .collect()
 }
 
 /// Render every page of `doc` in the background, emitting one message per
@@ -257,19 +313,16 @@ fn rendered_pages(doc: &core::open::Document) -> Vec<Message> {
     messages
 }
 
-fn fixture_path(name: &str) -> PathBuf {
-    core::fixtures_dir().join(name)
-}
-
-/// The render scale for left-pane thumbnails (1.0 = 72 dpi).
-const THUMBNAIL_SCALE: f32 = 0.5;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])
+    }
+
+    fn fixture_path(name: &str) -> PathBuf {
+        core::fixtures_dir().join(name)
     }
 
     fn page_indices_of(messages: &[Message]) -> Vec<usize> {
@@ -283,7 +336,10 @@ mod tests {
                 | Message::SearchToggled
                 | Message::QueryChanged { .. }
                 | Message::SearchStep { .. }
-                | Message::LeftModeToggled => None,
+                | Message::LeftModeToggled
+                | Message::OpenFile
+                | Message::FileChosen { .. }
+                | Message::FilePickerCancelled => None,
             })
             .collect()
     }
@@ -299,7 +355,10 @@ mod tests {
                 | Message::SearchToggled
                 | Message::QueryChanged { .. }
                 | Message::SearchStep { .. }
-                | Message::LeftModeToggled => None,
+                | Message::LeftModeToggled
+                | Message::OpenFile
+                | Message::FileChosen { .. }
+                | Message::FilePickerCancelled => None,
             })
             .collect()
     }
@@ -308,7 +367,16 @@ mod tests {
     fn boot_with_error_keeps_app_usable() {
         let (app, _task) = boot_with(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
-        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
     }
 
     #[test]
@@ -320,7 +388,16 @@ mod tests {
         let document = core::open::open_document(&fixture_path("render-error.pdf"))?;
         let (app, _task) = load_document(Arc::new(document));
         assert!(!app.has_page());
-        let _element = app.view(|_, _| (), |_| (), |_, _| (), || (), |_| (), |_| (), || ());
+        let _element = app.view(
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
         Ok(())
     }
 
@@ -341,20 +418,20 @@ mod tests {
         // value the main-view placeholders rely on, so the layout does
         // not jump when a render lands.
         assert_eq!(
-            page_sizes(&doc, THUMBNAIL_SCALE),
+            ui::page_sizes(&doc, THUMBNAIL_SCALE),
             vec![(306, 396), (306, 396)]
         );
         assert_eq!(
-            page_sizes(&doc, PAGE_SCALE),
+            ui::page_sizes(&doc, PAGE_SCALE),
             vec![(1224, 1584), (1224, 1584)]
         );
         Ok(())
     }
 
-    /// Assert `page_sizes(doc, scale)` equals the size `render_page` actually
+    /// Assert `ui::page_sizes(doc, scale)` equals the size `render_page` actually
     /// produces, for every page.
     fn assert_sizes_match_render(doc: &core::open::Document, scale: f32) {
-        for (index, &(width, height)) in page_sizes(doc, scale).iter().enumerate() {
+        for (index, &(width, height)) in ui::page_sizes(doc, scale).iter().enumerate() {
             let image = core::render::render_page(doc, index, scale)
                 .unwrap_or_else(|e| panic!("page {index} renders at scale {scale}: {e}"));
             assert_eq!(
@@ -388,7 +465,7 @@ mod tests {
         let doc = core::open::open_document(&fixture_path("sample.pdf"))?;
         // A scale below ~1/144 quantizes to 0 dpi and clamps to 1; the old
         // `round(pt * scale)` produced (0, 0) here.
-        let sizes = page_sizes(&doc, 0.0001);
+        let sizes = ui::page_sizes(&doc, 0.0001);
         assert!(
             sizes.iter().all(|(w, h)| *w > 0 && *h > 0),
             "sizes: {sizes:?}"
@@ -430,6 +507,122 @@ mod tests {
             },
         );
         assert!(app.has_thumbnail());
+    }
+
+    #[test]
+    fn update_file_chosen_opens_document() {
+        // The picker's result (not the picker itself, which tests never
+        // trigger): the fixture opens, its pages and thumbnails are
+        // prepared, and the document is usable for search.
+        let mut app = ui::App::new();
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("sample.pdf"),
+            },
+        );
+        // The fixture's two pages are prepared in both panes (the images
+        // arrive with the background render task, which tests do not run)
+        // and the document is usable for search.
+        assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
+        assert_eq!(app.page_tops(ui::Pane::Left).len(), 2);
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "Provoli fixture".to_string(),
+            },
+        );
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+    }
+
+    #[test]
+    fn update_file_chosen_rejects_non_pdf() -> Result<(), core::open::OpenError> {
+        // A non-PDF file is rejected gracefully: the error is logged,
+        // the loaded document untouched.
+        let (mut app, _task) = load_document(Arc::new(core::open::open_document(&fixture_path(
+            "sample.pdf",
+        ))?));
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "Provoli fixture".to_string(),
+            },
+        );
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("not-a-pdf.txt"),
+            },
+        );
+
+        // Same document: the same prepared pages, thumbnails, and
+        // results.
+        assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
+        assert_eq!(app.page_tops(ui::Pane::Left).len(), 2);
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn document_change_settles_on_page_one() {
+        // The user scrolls the first document's left pane down: the
+        // report syncs the panes and remembers the left offset.
+        let mut app = ui::App::new();
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("sample.pdf"),
+            },
+        );
+        let page_two = app.page_tops(ui::Pane::Left)[1];
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Left,
+                offset: page_two,
+                viewport_height: 500.0,
+            },
+        );
+        assert_eq!(app.current_page(), 1);
+
+        // A second document opens: `open_chosen` commands both panes to
+        // the top, so the left pane's first report for the new content
+        // arrives at the top — the document-change report, not a user
+        // scroll: the panes settle on page one. (Without the command,
+        // iced would report the offset kept from the first document,
+        // and it would be misread as a user scroll, jumping the panes
+        // to a stale page of the second document.)
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("bookmarks.pdf"),
+            },
+        );
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Left,
+                offset: 0.0,
+                viewport_height: 500.0,
+            },
+        );
+        assert_eq!(app.current_page(), 0);
+
+        // A real user scroll in the new document still syncs the panes.
+        let page_two = app.page_tops(ui::Pane::Left)[1];
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Left,
+                offset: page_two,
+                viewport_height: 500.0,
+            },
+        );
+        assert_eq!(app.current_page(), 1);
     }
 
     #[test]

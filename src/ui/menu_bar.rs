@@ -1,5 +1,6 @@
-//! The top menu bar: left pane mode toggle, search toggle, search field,
-//! result indicator, and next/previous result buttons.
+//! The top menu bar: open-file button, left pane mode toggle, search
+//! toggle, search field, result indicator, and next/previous result
+//! buttons.
 
 use iced::widget::{Container, Row, TextInput, button, text};
 use iced::{Alignment, Color, Length};
@@ -12,21 +13,23 @@ pub fn search_field_id() -> iced::widget::Id {
     iced::widget::Id::new("search-field")
 }
 
-/// The top menu bar. `on_mode_toggle` reports the left pane's mode
-/// toggle button; `on_toggle` reports the search open and close
-/// buttons; `on_input` reports the field's text on every change;
-/// `on_step` reports the next/previous result buttons.
+/// The top menu bar. `on_open` reports the open-file button;
+/// `on_mode_toggle` reports the left pane's mode toggle button;
+/// `on_toggle` reports the search open and close buttons; `on_input`
+/// reports the field's text on every change; `on_step` reports the
+/// next/previous result buttons.
 pub fn menu_bar<'a, M: 'a + Clone>(
     app: &'a App,
+    on_open: impl Fn() -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
     on_step: impl Fn(SearchStep) -> M + 'a,
 ) -> Container<'a, M> {
     let contents = if app.search().is_open() {
-        open_search(app, on_mode_toggle, on_toggle, on_input, on_step)
+        open_search(app, on_open, on_mode_toggle, on_toggle, on_input, on_step)
     } else {
-        closed_search(app, on_mode_toggle, on_toggle)
+        closed_search(app, on_open, on_mode_toggle, on_toggle)
     };
     Container::new(contents)
         .width(Length::Fill)
@@ -34,14 +37,16 @@ pub fn menu_bar<'a, M: 'a + Clone>(
         .style(|_| pane_style(BAR_COLOR))
 }
 
-/// The bar while search is closed: the left pane's mode toggle and the
-/// button that opens the search.
+/// The bar while search is closed: the open-file button, the left
+/// pane's mode toggle, and the button that opens the search.
 fn closed_search<'a, M: 'a + Clone>(
     app: &'a App,
+    on_open: impl Fn() -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
 ) -> Row<'a, M> {
     Row::new()
+        .push(button(text("Open")).on_press(on_open()))
         .push(button(text(mode_button_text(app))).on_press(on_mode_toggle()))
         .push(button(text("Search")).on_press(on_toggle()))
         .spacing(10)
@@ -49,17 +54,19 @@ fn closed_search<'a, M: 'a + Clone>(
         .height(MENU_BAR_HEIGHT)
 }
 
-/// The bar while search is open: the left pane's mode toggle, the field,
-/// the result indicator, the next/previous buttons, and the button that
-/// closes it.
+/// The bar while search is open: the open-file button, the left pane's
+/// mode toggle, the field, the result indicator, the next/previous
+/// buttons, and the button that closes it.
 fn open_search<'a, M: 'a + Clone>(
     app: &'a App,
+    on_open: impl Fn() -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
     on_step: impl Fn(SearchStep) -> M + 'a,
 ) -> Row<'a, M> {
     Row::new()
+        .push(button(text("Open")).on_press(on_open()))
         .push(button(text(mode_button_text(app))).on_press(on_mode_toggle()))
         .push(
             TextInput::new(SEARCH_PLACEHOLDER, app.search().query())

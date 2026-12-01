@@ -46,3 +46,10 @@
   - `Match.rect` (search.rs) reuses `pdf_oxide::geometry::Rect` — a plain 4×f32 box that names the PDF coordinate system; redefining it would gain nothing.
   - `PageImage` (render.rs) is core's own struct — the RGBA buffer is core's contract with the UI, while pdf_oxide's render output (`width`/`height`/`data`) belongs to its render pipeline.
   - Both respect core's "no UI types" rule. Revisit `Match.rect` if pdf_oxide's geometry type ever gains behavior or changes shape.
+
+## rfd (file picker)
+- native file dialog for the "Open file" menu entry (task 020); iced 0.14 has no dialog module (dropped in 0.14 — see tasks/doing/020.md Notes)
+- chosen 2026-12-01 by the user, who approved the dependency: `rfd` (Rusty File Dialog, ~50M downloads, MIT) over `file-dialog` (pure-rust xdg-portal wrapper). The task's original `file` suggestion was a red herring — that crate is "File abstractions for async runtimes", not a dialog.
+- pinned `rfd = "0.18"` → 0.18.0 (latest, 2026-11-07, rust-version 1.92, edition 2021, MIT; verified against the live crates.io index)
+- **user-approved exception to the pure-rust / single-binary goal**: on Linux its default features are `xdg-portal` + `wayland` (no GTK linkage), pulling `libc`, `pollster` (via xdg-portal) and the wayland stack (`wayland-backend`, `wayland-client`, `wayland-protocols`) — libc + D-Bus/wayland, not pure rust. It keeps the binary single: no shared library we link against is required to be present beyond the system D-Bus/wayland the compositor already provides.
+- the picker is blocking: main.rs runs it on a background thread and delivers the result to iced via a `futures::channel::oneshot` (iced's re-export — no new dependency) and `Task::perform`, so the event loop never blocks and tests never trigger the picker.
