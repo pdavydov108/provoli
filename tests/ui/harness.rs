@@ -149,6 +149,19 @@ pub fn wheel(sim: Simulator<'_, Message>, pane: Pane, pixels: f32) -> Vec<Messag
     sim.into_messages().collect()
 }
 
+/// Drain the boot task's render messages and feed each to the real
+/// `update`, in order, as iced's event loop would; return them (two per
+/// page: the main image, then the thumbnail). Consumes the boot task.
+pub fn feed_boot(app: &mut App, boot_task: iced::Task<Message>) -> Vec<Message> {
+    let rendered = task_messages(boot_task);
+    for message in &rendered {
+        // `update` takes the message by value; the clone lets the vector
+        // be returned as well.
+        let _task = app::update(app, message.clone());
+    }
+    rendered
+}
+
 /// The messages a task produces, in order. Widget-operation actions
 /// (the panes' scroll commands) carry no message: they act on the UI
 /// directly.

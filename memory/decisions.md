@@ -12,6 +12,8 @@
 - dev-only, so it does not touch the production binary or the single-binary goal — it is compiled only for the `--test`/`--all-targets` targets
 - the iced `tester` feature was considered and rejected: in iced 0.14 it only wires iced's *GUI* record harness into `Application::run` (and pulls a second `rfd 0.16.1` plus `nom`/`png`/`sha2` into the prod binary), while `iced_test` does not re-export the headless `Simulator` — so the feature buys nothing the tests use and costs build weight. The dev-dependency is the direct import path.
 - all pure rust (its own deps: `iced_futures`, `iced_program`, `iced_renderer`, `iced_runtime`, `iced_selector`, `nom`, `png`, `sha2`, `thiserror`), matching the existing iced/iced-* tree
+- 2026-12-01 (task 024): the `Simulator` tree only finds widgets by `Id` or exact text (`find(&str)` is equality, iced_selector 0.14.0) — an id-less `Canvas` (the highlight overlay, the loading indicators) is an unfindable `Custom` target, and pixel comparison is out of scope. Precedent: such custom-drawn content is asserted at the *state that drives it* (e.g. the `Match` rects `main_view` renders), never by refactoring UI code to add test ids (024's out-of-scope line forbids that)
+- 2026-12-01 (task 024): `Simulator` owns a `Drop`, so a `sim` built from `&app` keeps its borrow live to end-of-scope, not last-use — every `sim` used before a later mutable `update` must be scoped in its own `{ }` block
 
 ## lib/bin split
 - introduced 2026-12-01 (task 023): the crate is now a library (`src/lib.rs` → `pub mod app; pub mod core; pub mod ui;`) plus a thin binary (`src/main.rs` = just `main()`).
