@@ -340,10 +340,17 @@ mod tests {
     #[test]
     fn page_sizes_fixture() -> Result<(), core::open::OpenError> {
         let doc = core::open::open_document(&fixture_path("sample.pdf"))?;
-        // The fixture page is 612x792 pt; at scale 0.5 (36 dpi) that is 306x396 px.
+        // The fixture page is 612x792 pt; at scale 0.5 (36 dpi) that is
+        // 306x396 px, and at PAGE_SCALE 2.0 (144 dpi) 1224x1584 — the
+        // value the main-view placeholders rely on, so the layout does
+        // not jump when a render lands.
         assert_eq!(
             page_sizes(&doc, THUMBNAIL_SCALE),
             vec![(306, 396), (306, 396)]
+        );
+        assert_eq!(
+            page_sizes(&doc, PAGE_SCALE),
+            vec![(1224, 1584), (1224, 1584)]
         );
         Ok(())
     }
