@@ -80,6 +80,19 @@ mod tests {
     }
 
     #[test]
+    fn render_page_size_at_page_scale() {
+        let doc = open_document(&fixture_path()).expect("fixture opens");
+        // The main pane renders at PAGE_SCALE (2.0, src/ui/mod.rs), which
+        // quantizes to 144 dpi: 612x792 pt becomes 1224x1584 px. main.rs's
+        // `page_sizes_fixture` pins the same size for the placeholders, so
+        // the layout does not jump when a render lands.
+        let image = render_page(&doc, 0, 2.0).expect("page renders");
+        assert_eq!(image.width, 1224);
+        assert_eq!(image.height, 1584);
+        assert_eq!(image.rgba.len(), 1224 * 1584 * 4);
+    }
+
+    #[test]
     fn render_bad_index() {
         let doc = open_document(&fixture_path()).expect("fixture opens");
         assert!(render_page(&doc, 99, 1.0).is_err());
