@@ -83,12 +83,11 @@ fn page_of(doc: &Document, dest: Option<&Destination>) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     use crate::core::open::open_document;
 
     fn fixture(name: &str) -> Document {
-        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/")).join(name);
+        let path = crate::core::fixtures_dir().join(name);
         open_document(&path).expect("fixture opens")
     }
 
