@@ -88,6 +88,28 @@ fn command_scroll(pane: ui::Pane, offset: f32) -> Task<Message> {
     scroll_to(pane.id(), AbsoluteOffset { x: 0.0, y: offset })
 }
 
+/// Command both panes to absolute top offsets so that both land on the
+/// result's page; used by the search-step arm. The commands' own
+/// confirmation reports (programmatic scrolls fire `on_scroll` on the
+/// next redraw) name the same page when they arrive, so the app
+/// dedupes them and the panes cannot sync-loop.
+fn scroll_panes_to(main_top: f32, left_top: f32) -> Task<Message> {
+    Task::batch(vec![
+        command_scroll(ui::Pane::Main, main_top),
+        command_scroll(ui::Pane::Left, left_top),
+    ])
+}
+
+/// Focus the search field when it just opened; no command when it just
+/// closed.
+fn focus_search_if_open(open: bool) -> Task<Message> {
+    if open {
+        focus(ui::search_field_id())
+    } else {
+        Task::none()
+    }
+}
+
 /// Store a rendered page or thumbnail, resync the panes after the user
 /// scrolled one of them, scroll the main pane to a clicked thumbnail's
 /// page, update the search field's state (its query and stepping
@@ -123,46 +145,20 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         },
         Message::SearchToggled => {
             app.toggle_search();
-            if app.search().is_open() {
-                // The field just appeared: put the caret in it.
-                focus(ui::search_field_id())
-            } else {
-                Task::none()
-            }
+            focus_search_if_open(app.search().is_open())
         }
         Message::QueryChanged { query } => {
             app.on_query(&query);
             Task::none()
         }
         Message::SearchStep { step } => match app.on_search_step(step == ui::SearchStep::Next) {
-            // Both panes land on the result's page. The scroll commands
-            // fire `on_scroll` on the next redraw, but those reports name
-            // the same page and produce no further command, so the panes
-            // cannot sync-loop.
-            Some((main_top, left_top)) => Task::batch(vec![
-                scroll_to(
-                    ui::Pane::Main.id(),
-                    AbsoluteOffset {
-                        x: 0.0,
-                        y: main_top,
-                    },
-                ),
-                scroll_to(
-                    ui::Pane::Left.id(),
-                    AbsoluteOffset {
-                        x: 0.0,
-                        y: left_top,
-                    },
-                ),
-            ]),
-            // Closed search or no matches: nothing to step to.
+            Some((main_top, left_top)) => scroll_panes_to(main_top, left_top),
+            // Nothing to step to: closed, no matches, or unprepared page.
             None => Task::none(),
         },
         Message::LeftModeToggled => match app.toggle_left_mode() {
             // Switched back to pages: recenter the previews on the current
-            // page. The command's own confirmation report (programmatic
-            // scrolls fire `on_scroll` on the next redraw) is deduped by
-            // the app, so the panes cannot sync-loop.
+            // page; the confirmation report is deduped, so no sync loop.
             Some((target, offset)) => command_scroll(target, offset),
             // Switched to bookmarks (or nothing loaded): the shared
             // scrollable keeps its position, so nothing to command.

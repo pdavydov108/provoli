@@ -300,7 +300,9 @@ impl App {
     /// that put the containing page's top in view in the main pane and in
     /// the left pane, so both panes land on that page. The page is
     /// remembered, so 008's scroll-sync dedupe continues from it. `None`
-    /// while the search is closed or holds no matches.
+    /// while the search is closed or holds no matches, and while the
+    /// result's page has no prepared top in the main pane or the left
+    /// pane (no `page_tops` entry for it).
     pub fn on_search_step(&mut self, next: bool) -> Option<(f32, f32)> {
         if !self.search.is_open() {
             return None;
