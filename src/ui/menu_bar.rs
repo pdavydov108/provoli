@@ -101,3 +101,15 @@ const MENU_BAR_HEIGHT: Length = Length::Fixed(40.0);
 const BAR_COLOR: Color = Color::from_rgb8(0x2e, 0x2e, 0x2e);
 const SEARCH_FIELD_WIDTH: Length = Length::Fixed(200.0);
 const SEARCH_PLACEHOLDER: &str = "Search…";
+
+#[cfg(test)]
+mod tests {
+    use super::search_field_id;
+
+    #[test]
+    fn search_field_id_is_stable() {
+        // The focus command targets this exact id: repeated calls must
+        // return the same id, or focus-on-open would miss the field.
+        assert_eq!(search_field_id(), search_field_id());
+    }
+}

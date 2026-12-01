@@ -114,10 +114,17 @@ impl SearchState {
         self.current = 0;
     }
 
-    /// Replace the query and re-run the core search over `document`. An
+    /// Replace the query and re-run the core search over `document`. A
+    /// closed field is a no-op: it holds no query and no matches. An
     /// empty query or a missing document holds no results; a search
     /// error is logged and holds no results.
     pub fn set_query(&mut self, query: &str, document: Option<&crate::core::open::Document>) {
+        // A closed field holds no query. The field is only rendered while
+        // open, so this guard keeps the invariant airtight for any future
+        // caller.
+        if !self.open {
+            return;
+        }
         self.query = query.to_string();
         self.matches.clear();
         self.current = 0;
@@ -1015,6 +1022,25 @@ mod tests {
 
         assert_eq!(app.search().current_position(), None);
         assert!(app.search().current_match().is_none());
+    }
+
+    #[test]
+    fn set_query_while_closed_is_a_noop() -> Result<(), crate::core::open::OpenError> {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sample.pdf"
+        ));
+        let document = crate::core::open::open_document(path)?;
+        let mut state = SearchState::default();
+        assert!(!state.is_open());
+
+        // The field is closed: no query is persisted and no search runs,
+        // even with a document that would match.
+        state.set_query("Provoli fixture", Some(&document));
+
+        assert_eq!(state.query(), "");
+        assert!(state.matches().is_empty());
+        Ok(())
     }
 
     #[test]
