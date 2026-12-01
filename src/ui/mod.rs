@@ -761,10 +761,15 @@ const OFFSET_TOLERANCE: f32 = 1.0;
 #[cfg(test)]
 mod tests {
     use super::{App, LeftMode, PAGE_SPACING, Pane, SearchState, THUMBNAIL_SPACING};
-    use std::path::Path;
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     use iced::widget::image::Handle;
+
+    /// The fixture file `name` in `tests/fixtures`.
+    fn fixture_path(name: &str) -> PathBuf {
+        crate::core::fixtures_dir().join(name)
+    }
 
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])
@@ -773,11 +778,8 @@ mod tests {
     /// An open search state over the fixture document, with `query`
     /// already run.
     fn fixture_search_state(query: &str) -> Result<SearchState, crate::core::open::OpenError> {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sample.pdf"
-        ));
-        let document = crate::core::open::open_document(path)?;
+        let path = fixture_path("sample.pdf");
+        let document = crate::core::open::open_document(&path)?;
         let mut state = SearchState::default();
         state.toggle();
         state.set_query(query, Some(&document));
@@ -786,23 +788,17 @@ mod tests {
 
     /// An app with the bookmarks fixture loaded, for the bookmark tests.
     fn bookmarks_app() -> Result<App, crate::core::open::OpenError> {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/bookmarks.pdf"
-        ));
+        let path = fixture_path("bookmarks.pdf");
         let mut app = App::new();
-        app.set_document(Arc::new(crate::core::open::open_document(path)?));
+        app.set_document(Arc::new(crate::core::open::open_document(&path)?));
         Ok(app)
     }
 
     /// An app with the fixture document loaded, for the search tests.
     fn search_app() -> Result<App, crate::core::open::OpenError> {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sample.pdf"
-        ));
+        let path = fixture_path("sample.pdf");
         let mut app = App::new();
-        app.set_document(Arc::new(crate::core::open::open_document(path)?));
+        app.set_document(Arc::new(crate::core::open::open_document(&path)?));
         Ok(app)
     }
 
@@ -885,12 +881,9 @@ mod tests {
     fn set_document_without_bookmarks_holds_an_empty_list()
     -> Result<(), crate::core::open::OpenError> {
         // sample.pdf has no outlines: an empty list, not a panic.
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sample.pdf"
-        ));
+        let path = fixture_path("sample.pdf");
         let mut app = App::new();
-        app.set_document(Arc::new(crate::core::open::open_document(path)?));
+        app.set_document(Arc::new(crate::core::open::open_document(&path)?));
 
         assert!(app.bookmarks().is_empty());
         Ok(())
@@ -996,17 +989,14 @@ mod tests {
 
     #[test]
     fn set_document_resets_search_state() -> Result<(), crate::core::open::OpenError> {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sample.pdf"
-        ));
+        let path = fixture_path("sample.pdf");
         let mut app = search_app()?;
         app.toggle_search();
         app.on_query("Provoli fixture");
         assert_eq!(app.search().current_position(), Some((1, 2)));
 
         // A second document instance stands in for a document change.
-        app.set_document(Arc::new(crate::core::open::open_document(path)?));
+        app.set_document(Arc::new(crate::core::open::open_document(&path)?));
 
         // No result state survives the document change.
         assert!(!app.search().is_open());
@@ -1028,11 +1018,8 @@ mod tests {
 
     #[test]
     fn set_query_while_closed_is_a_noop() -> Result<(), crate::core::open::OpenError> {
-        let path = Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sample.pdf"
-        ));
-        let document = crate::core::open::open_document(path)?;
+        let path = fixture_path("sample.pdf");
+        let document = crate::core::open::open_document(&path)?;
         let mut state = SearchState::default();
         assert!(!state.is_open());
 
