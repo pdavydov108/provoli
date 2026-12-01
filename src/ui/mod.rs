@@ -25,10 +25,13 @@ pub struct App {
     current_page: usize,
     /// What the left pane shows: page previews or bookmarks.
     left_mode: LeftMode,
-    /// The open document, kept for text search. `None`
+    /// The open document, kept for text search and bookmarks. `None`
     /// while none is loaded; the background render task holds the other
     /// `Arc`.
     document: Option<Arc<crate::core::open::Document>>,
+    /// The document's bookmarks, sorted by page; empty while no document
+    /// is loaded or extraction failed.
+    bookmarks: Vec<crate::core::bookmarks::Bookmark>,
     /// The search field's state.
     search: SearchState,
 }
@@ -150,7 +153,7 @@ pub enum LeftMode {
     /// Page previews (the default on startup).
     #[default]
     Pages,
-    /// The bookmark list (placeholder until task 017).
+    /// The bookmark list.
     Bookmarks,
 }
 
@@ -213,14 +216,24 @@ impl App {
             current_page: 0,
             left_mode: LeftMode::default(),
             document: None,
+            bookmarks: Vec::new(),
             search: SearchState::default(),
         }
     }
 
-    /// Store the open document, for text search. A new document
-    /// invalidates any previous results, so the search state is reset to
-    /// its default: no result state can span two documents.
+    /// Store the open document, for text search and bookmarks. A new
+    /// document invalidates any previous results, so the search state is
+    /// reset to its default and the bookmarks are re-extracted: no result
+    /// state can span two documents. An extraction error is logged and
+    /// holds no bookmarks.
     pub fn set_document(&mut self, document: Arc<crate::core::open::Document>) {
+        self.bookmarks = match crate::core::bookmarks::bookmarks(&document) {
+            Ok(bookmarks) => bookmarks,
+            Err(e) => {
+                tracing::error!(%e, "bookmark extraction failed");
+                Vec::new()
+            }
+        };
         self.document = Some(document);
         self.search = SearchState::default();
     }
@@ -260,6 +273,11 @@ impl App {
     /// The search state, for the menu bar's view and tests.
     pub fn search(&self) -> &SearchState {
         &self.search
+    }
+
+    /// The document's bookmarks, sorted by page.
+    pub fn bookmarks(&self) -> &[crate::core::bookmarks::Bookmark] {
+        &self.bookmarks
     }
 
     /// What the left pane shows.
@@ -322,12 +340,23 @@ impl App {
     /// in view, so the panes stay in sync. The other pane's own scroll
     /// report then names the same page and produces nothing, so the panes
     /// cannot scroll each other in a loop.
+    ///
+    /// In `Bookmarks` mode the left scrollable holds the bookmark list,
+    /// whose offset has no page meaning: left-pane reports are ignored,
+    /// and main-pane reports remember their top page (task 019 recenters
+    /// the previews on it) without commanding the left pane.
     pub fn on_scrolled(&mut self, pane: Pane, offset: f32) -> Option<(Pane, f32)> {
+        if pane == Pane::Left && self.left_mode == LeftMode::Bookmarks {
+            return None;
+        }
         let page = self.page_at_offset(pane, offset)?;
         if page == self.current_page {
             return None;
         }
         self.current_page = page;
+        if pane == Pane::Main && self.left_mode == LeftMode::Bookmarks {
+            return None;
+        }
         let other = pane.other();
         let tops = self.page_tops(other);
         let top = tops.get(page)?;
@@ -431,6 +460,7 @@ impl App {
             panes_row(
                 self.left_mode,
                 &self.thumbnails,
+                self.bookmarks(),
                 &self.pages,
                 self.search.matches(),
                 on_left_scroll,
@@ -444,11 +474,18 @@ impl App {
 }
 
 /// Horizontal split: narrow left pane (page previews or the bookmark
-/// placeholder, per `mode`), wider main pane. `matches` are the active
-/// search's results, highlighted in the main pane.
+/// list, per `mode`), wider main pane. `matches` are the active search's
+/// results, highlighted in the main pane.
+// The panes' state slices plus one closure per interactive widget; a
+// parameter struct would hide the wiring this function exists to show.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pane state slices plus one closure per interactive widget"
+)]
 fn panes_row<'a, M: 'a + Clone>(
     mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
+    bookmarks: &'a [crate::core::bookmarks::Bookmark],
     pages: &'a [PageState],
     matches: &'a [crate::core::search::Match],
     on_left_scroll: impl Fn(f32) -> M + 'a,
@@ -456,7 +493,7 @@ fn panes_row<'a, M: 'a + Clone>(
     on_main_scroll: impl Fn(f32) -> M + 'a,
 ) -> Row<'a, M> {
     row![
-        left_view::left_view(mode, thumbnails, on_left_scroll, on_left_click),
+        left_view::left_view(mode, thumbnails, bookmarks, on_left_scroll, on_left_click),
         main_view::main_view(pages, matches, on_main_scroll)
     ]
     .height(Length::Fill)
@@ -479,6 +516,8 @@ pub(crate) const PAGE_SCALE: f32 = 2.0;
 pub(crate) const PAGE_SPACING: u32 = 10;
 /// Vertical gap between thumbnails in the left pane.
 pub(crate) const THUMBNAIL_SPACING: u32 = 10;
+/// Vertical gap between entries in the left pane's bookmark list.
+pub(crate) const BOOKMARK_SPACING: u32 = 4;
 /// How far below its top a page may be and still count as the page at the
 /// top of a viewport, when comparing scroll offsets.
 const OFFSET_TOLERANCE: f32 = 1.0;
@@ -507,6 +546,17 @@ mod tests {
         state.toggle();
         state.set_query(query, Some(&document));
         Ok(state)
+    }
+
+    /// An app with the bookmarks fixture loaded, for the bookmark tests.
+    fn bookmarks_app() -> Result<App, crate::core::open::OpenError> {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/bookmarks.pdf"
+        ));
+        let mut app = App::new();
+        app.set_document(Arc::new(crate::core::open::open_document(path)?));
+        Ok(app)
     }
 
     /// An app with the fixture document loaded, for the search tests.
@@ -557,6 +607,50 @@ mod tests {
         app.prepare_thumbnails(&[(2, 2), (4, 4)]);
         app.toggle_left_mode();
         let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
+    }
+
+    #[test]
+    fn view_builds_layout_in_bookmark_mode_with_bookmarks()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = bookmarks_app()?;
+        app.toggle_left_mode();
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
+        Ok(())
+    }
+
+    #[test]
+    fn set_document_populates_bookmarks() -> Result<(), crate::core::open::OpenError> {
+        let app = bookmarks_app()?;
+
+        let pairs: Vec<(&str, usize)> = app
+            .bookmarks()
+            .iter()
+            .map(|bookmark| (bookmark.title.as_str(), bookmark.page))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("Provoli bookmark: one", 0),
+                ("Provoli bookmark: intro", 0),
+                ("Provoli bookmark: two", 1),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn set_document_without_bookmarks_holds_an_empty_list()
+    -> Result<(), crate::core::open::OpenError> {
+        // sample.pdf has no outlines: an empty list, not a panic.
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sample.pdf"
+        ));
+        let mut app = App::new();
+        app.set_document(Arc::new(crate::core::open::open_document(path)?));
+
+        assert!(app.bookmarks().is_empty());
+        Ok(())
     }
 
     #[test]
@@ -882,6 +976,21 @@ mod tests {
         let mut app = App::new();
         assert!(app.on_scrolled(Pane::Main, 0.0).is_none());
         assert_eq!(app.current_page, 0);
+    }
+
+    #[test]
+    fn on_scrolled_in_bookmark_mode_does_not_sync() {
+        let mut app = two_page_app();
+        app.toggle_left_mode(); // Pages -> Bookmarks
+        // The bookmark list's offset is in bookmark-row units, so a
+        // left-pane report must not move the main pane or update the
+        // current page.
+        assert!(app.on_scrolled(Pane::Left, 50.0).is_none());
+        assert_eq!(app.current_page, 0);
+        // The main pane still tracks its top page (task 019 recenters the
+        // previews on it), without commanding the bookmark list.
+        assert!(app.on_scrolled(Pane::Main, 150.0).is_none());
+        assert_eq!(app.current_page, 1);
     }
 
     #[test]

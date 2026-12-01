@@ -1,4 +1,4 @@
-//! The left pane: page thumbnails or the bookmark list placeholder.
+//! The left pane: page thumbnails or the bookmark list.
 
 use std::clone::Clone;
 
@@ -8,13 +8,16 @@ use iced::widget::MouseArea;
 use iced::widget::container::Container;
 use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
-use iced::widget::space;
+use iced::widget::{row, space, text};
 
-use super::{LeftMode, PANE_COLOR, Pane, THUMBNAIL_SPACING, ThumbnailState, pane_style};
+use super::{
+    BOOKMARK_SPACING, LeftMode, PANE_COLOR, Pane, THUMBNAIL_SPACING, ThumbnailState, pane_style,
+};
 
 /// The left pane. In `Pages` mode: one thumbnail per page as a
-/// continuous scrollable column. In `Bookmarks` mode: an empty
-/// placeholder until task 017 lists the bookmarks. Both modes share the
+/// continuous scrollable column. In `Bookmarks` mode: one entry per
+/// bookmark — its title and the page it points to, sorted by page, or a
+/// "No bookmarks" note while the document has none. Both modes share the
 /// same scrollable with the same stable id, so iced keeps its state —
 /// including the scroll position, which is clamped only at render time —
 /// and toggling back restores the thumbnails where the user left them.
@@ -24,6 +27,7 @@ use super::{LeftMode, PANE_COLOR, Pane, THUMBNAIL_SPACING, ThumbnailState, pane_
 pub fn left_view<'a, M: 'a + Clone>(
     mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
+    bookmarks: &'a [crate::core::bookmarks::Bookmark],
     on_scroll: impl Fn(f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
 ) -> Container<'a, M> {
@@ -38,8 +42,16 @@ pub fn left_view<'a, M: 'a + Clone>(
                 .spacing(THUMBNAIL_SPACING)
                 .into()
         }
-        // Task 017 replaces this with the bookmark list.
-        LeftMode::Bookmarks => space().into(),
+        LeftMode::Bookmarks => {
+            let entries: Vec<iced::Element<'a, M>> = if bookmarks.is_empty() {
+                vec![text("No bookmarks").into()]
+            } else {
+                bookmarks.iter().map(bookmark_entry).collect()
+            };
+            Column::with_children(entries)
+                .spacing(BOOKMARK_SPACING)
+                .into()
+        }
     };
     let scrollable = Scrollable::new(content)
         .id(Pane::Left.id())
@@ -51,6 +63,20 @@ pub fn left_view<'a, M: 'a + Clone>(
         .height(Length::Fill)
         .padding(10)
         .style(|_| pane_style(PANE_COLOR))
+}
+
+/// One bookmark entry: its title on the left, and the page it points to,
+/// right-aligned, as a 1-based number (the core's pages are 0-based).
+fn bookmark_entry<'a, M: 'a>(
+    bookmark: &'a crate::core::bookmarks::Bookmark,
+) -> iced::Element<'a, M> {
+    row![
+        text(bookmark.title.as_str()),
+        space().width(Length::Fill),
+        text(format!("p. {}", bookmark.page + 1)),
+    ]
+    .spacing(10)
+    .into()
 }
 
 /// One thumbnail: its image at the rendered pixel size once rendered, or a
@@ -98,27 +124,47 @@ mod tests {
         }
     }
 
+    use crate::core::bookmarks::Bookmark;
+
+    fn bookmark(title: &str, page: usize) -> Bookmark {
+        Bookmark {
+            title: title.into(),
+            page,
+        }
+    }
+
     #[test]
     fn left_view_with_rendered_thumbnail() {
         let thumbnails = [rendered(2, 2)];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_| (), |_| ());
     }
 
     #[test]
     fn left_view_with_pending_thumbnail() {
         let thumbnails = [pending(2, 2)];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_| (), |_| ());
     }
 
     #[test]
     fn left_view_without_thumbnails() {
         let thumbnails: [ThumbnailState; 0] = [];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_| (), |_| ());
     }
 
     #[test]
-    fn left_view_in_bookmark_mode() {
+    fn left_view_in_bookmark_mode_with_entries() {
         let thumbnails = [rendered(2, 2), rendered(2, 2)];
-        let _pane = left_view(LeftMode::Bookmarks, &thumbnails, |_| (), |_| ());
+        let bookmarks = [
+            bookmark("Provoli bookmark: one", 0),
+            bookmark("Provoli bookmark: two", 1),
+        ];
+        let _pane = left_view(LeftMode::Bookmarks, &thumbnails, &bookmarks, |_| (), |_| ());
+    }
+
+    #[test]
+    fn left_view_in_bookmark_mode_without_entries() {
+        let thumbnails = [rendered(2, 2)];
+        let bookmarks: [Bookmark; 0] = [];
+        let _pane = left_view(LeftMode::Bookmarks, &thumbnails, &bookmarks, |_| (), |_| ());
     }
 }

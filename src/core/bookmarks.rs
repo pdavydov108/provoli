@@ -5,7 +5,6 @@ use pdf_oxide::outline::{Destination, OutlineItem};
 use super::open::Document;
 
 /// A bookmark: its title and the page it points to.
-#[allow(dead_code, reason = "consumed by task 017 (bookmark list view)")]
 pub struct Bookmark {
     /// The bookmark's title.
     pub title: String,
@@ -15,7 +14,6 @@ pub struct Bookmark {
 
 /// Error extracting document bookmarks.
 #[derive(Debug)]
-#[allow(dead_code, reason = "consumed by task 017 (bookmark list view)")]
 pub struct BookmarksError {
     inner: pdf_oxide::error::Error,
 }
@@ -42,7 +40,6 @@ impl std::error::Error for BookmarksError {
 /// by page index (outline order among bookmarks on the same page).
 /// Bookmarks whose destination cannot be resolved to a page are skipped;
 /// a document without bookmarks returns an empty list, not an error.
-#[allow(dead_code, reason = "consumed by task 017 (bookmark list view)")]
 pub fn bookmarks(doc: &Document) -> Result<Vec<Bookmark>, BookmarksError> {
     let Some(outline) = doc.pdf().get_outline()? else {
         return Ok(Vec::new());
@@ -54,7 +51,6 @@ pub fn bookmarks(doc: &Document) -> Result<Vec<Bookmark>, BookmarksError> {
 }
 
 /// Append the bookmarks of `items` (and their children) to `out`.
-#[allow(dead_code, reason = "consumed by task 017 (bookmark list view)")]
 fn collect(doc: &Document, items: &[OutlineItem], out: &mut Vec<Bookmark>) {
     for item in items {
         if let Some(page) = page_of(doc, item.dest.as_ref()) {
@@ -70,7 +66,6 @@ fn collect(doc: &Document, items: &[OutlineItem], out: &mut Vec<Bookmark>) {
 /// The page index `dest` points to, or `None` when it cannot be
 /// resolved: no destination, or a named destination the document does
 /// not define.
-#[allow(dead_code, reason = "consumed by task 017 (bookmark list view)")]
 fn page_of(doc: &Document, dest: Option<&Destination>) -> Option<usize> {
     match dest {
         Some(Destination::PageIndex(page)) => Some(*page),
