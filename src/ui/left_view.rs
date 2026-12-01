@@ -15,6 +15,11 @@ use super::{
     BOOKMARK_SPACING, LeftMode, PANE_COLOR, Pane, THUMBNAIL_SPACING, ThumbnailState, pane_style,
 };
 
+/// The fill of a pending thumbnail's loading indicator: the same light
+/// fill as the main pane's pending pages (main_view.rs), so the two panes
+/// read consistently while a document loads.
+const PENDING_THUMBNAIL_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
+
 /// The left pane. In `Pages` mode: one thumbnail per page as a
 /// continuous scrollable column. In `Bookmarks` mode: one entry per
 /// bookmark — its title and the page it points to, sorted by page, or a
@@ -93,8 +98,9 @@ fn bookmark_entry<'a, M: 'a + Clone>(
 }
 
 /// One thumbnail: its image at the rendered pixel size once rendered, or a
-/// placeholder that reserves its space while the background render runs.
-/// The column centers it horizontally. Clicking it emits `on_press`.
+/// subtle loading fill that reserves its space while the background render
+/// runs, so a not-yet-rendered thumbnail is distinguishable from an empty
+/// pane. The column centers it horizontally. Clicking it emits `on_press`.
 fn thumbnail_element<'a, M: 'a + Clone>(
     thumbnail: &'a ThumbnailState,
     on_press: M,
@@ -107,7 +113,11 @@ fn thumbnail_element<'a, M: 'a + Clone>(
             let image: Image = Image::new(image.clone()).width(width).height(height);
             image.into()
         }
-        None => space().width(width).height(height).into(),
+        None => Container::new(space())
+            .width(width)
+            .height(height)
+            .style(|_| pane_style(PENDING_THUMBNAIL_COLOR))
+            .into(),
     };
     MouseArea::new(content)
         .on_press(on_press)
