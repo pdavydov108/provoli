@@ -28,18 +28,30 @@ task-block reason:
 	git mv tasks/doing/*.md tasks/blocked/
 
 # Capture the screen via the xdg portal (cosmic-screenshot names the file
-# itself; print the newest one). Falls back: `grim /tmp/opencode/shots/x.png`
+# itself); report exactly the png this invocation created, never a
+# concurrently written one. Falls back: `grim /tmp/opencode/shots/x.png`
 # on machines without the portal.
 shot:
 	@mkdir -p /tmp/opencode/shots
+	@touch /tmp/opencode/shots/.marker
 	@cosmic-screenshot --interactive=false --notify=false --save-dir /tmp/opencode/shots >/dev/null
-	@ls -t /tmp/opencode/shots/*.png | head -1
+	@found=$(find /tmp/opencode/shots -maxdepth 1 -name '*.png' -newer /tmp/opencode/shots/.marker -print -quit); rm -f /tmp/opencode/shots/.marker; [ -n "$found" ] || { echo "screenshot failed: no new png in /tmp/opencode/shots" >&2; exit 1; }; echo "$found"
 
 # Build, launch, capture, kill. The pid must go through a file: each recipe
 # line runs in its own shell, so shell variables do not survive across lines.
+# On success the only output is the screenshot path; cargo's output goes to
+# /tmp/opencode/visual.log and is printed only on a failed build. The window
+# is waited for by polling the app log (iced_winit logs "Window attributes"
+# when it creates the window) rather than a blind sleep; the recipe aborts if
+# the app dies before its window appears, and proceeds after a timeout so a
+# slow first launch is still captured. The kill is guarded against a stale
+# pid file: the pid is only killed if /proc/$pid/comm still says "provoli".
+# (Comments live above the recipe because just echoes recipe-internal ones.)
 visual:
-	@cargo build
-	@./target/debug/provoli >/dev/null 2>&1 & echo $! > /tmp/opencode/provoli.pid
-	@sleep 2
+	@cargo build >/tmp/opencode/visual.log 2>&1 || { cat /tmp/opencode/visual.log >&2; exit 1; }
+	@rm -f /tmp/opencode/provoli.out
+	@./target/debug/provoli >/tmp/opencode/provoli.out 2>&1 & echo $! > /tmp/opencode/provoli.pid
+	@for i in $(seq 1 60); do grep -q 'Window attributes' /tmp/opencode/provoli.out 2>/dev/null && break; kill -0 $(cat /tmp/opencode/provoli.pid) 2>/dev/null || { echo "provoli exited before its window appeared; last log lines:" >&2; tail -5 /tmp/opencode/provoli.out >&2; rm -f /tmp/opencode/provoli.pid; exit 1; }; sleep 0.25; done
+	@sleep 1
 	@just shot
-	@kill $(cat /tmp/opencode/provoli.pid) 2>/dev/null; rm -f /tmp/opencode/provoli.pid
+	@pid=$(cat /tmp/opencode/provoli.pid 2>/dev/null); if [ -n "$pid" ] && [ "$(cat /proc/$pid/comm 2>/dev/null)" = "provoli" ]; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/opencode/provoli.pid

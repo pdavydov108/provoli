@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-01 — task 040: Harden just visual/shot per 039 review NITs
+- Addressed all five NITs from 039's review. `shot` now reports exactly the png its own invocation created (a `.marker` file + `find -newer`) and fails loudly if none appears — no more risk of returning a concurrently-written png. `visual` waits for the window by polling the app log for iced_winit's "Window attributes" line (aborts if the app dies, proceeds after a ~15s timeout) instead of a blind `sleep 2`; guards its kill against a stale pid file by checking `/proc/$pid/comm == provoli`; and prints only the screenshot path on success (cargo output → /tmp/opencode/visual.log, shown only on a failed build).
+- Discovered `just` **echoes recipe-internal comments** to stdout (verified with a minimal justfile), so the explanatory comments were moved above the recipes — otherwise they'd have broken the "prints only the path" guarantee.
+- Verified: `just visual` success path prints exactly one line (the png path); kill guard skips a live non-provoli pid and a dead pid; `shot` failure path exits 1 with a message; the wait loop actually observed the window on a real launch (window created, Vulkan adapter, no error). 101/101 green, justfile parses.
+- Screenshot-content acceptance item **pending screen unlock** (019/038 recurrence — session locked, capture shows the greeter). The recipe is fully verified; only the capture content is blocked. Re-capture recipe recorded in tasks/done/040.md Notes.
+- Review round 1 (APPROVE, no BLOCKING/IMPORTANT): the iced_winit log-coupling NIT is already covered by the file-level comment; the other two NITs are boundary notes on the accepted `find -newer` fix.
+
 ## 2026-12-01 — task 038: Visual loading indicator for pending pages
 - Pending main-pane pages no longer read as broken/missing: the pending branch of `page_element` (src/ui/main_view.rs) renders `pending_page(height)` — Fill-width container at the reserved page height, light fill 0x2f2f2f (pane is 0x242424), centered muted "Loading…" note 0x8f8f8f/16px. Static, no new deps, style reuses `pane_style`; rendered pages and the empty pane untouched; reserved box identical to the rendered branch (no layout jump). 101/101 green.
 - iced 0.14 API notes: `Container` requires its `Message` param; `center_x`/`center_y` take a `Length` argument.
