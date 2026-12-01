@@ -255,6 +255,12 @@ pub struct ThumbnailState {
     image: Option<Handle>,
 }
 
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl App {
     /// Create the app with no pages loaded and no document.
     pub fn new() -> Self {
@@ -435,7 +441,7 @@ impl App {
     /// `Offset::absolute`: `absolute.min((content - viewport).max(0.0))`,
     /// applied to `absolute.max(0.0)`) — the value its confirmation
     /// report carries.
-    pub(crate) fn settled_offset(&self, pane: Pane, offset: f32, viewport: f32) -> f32 {
+    pub fn settled_offset(&self, pane: Pane, offset: f32, viewport: f32) -> f32 {
         offset.clamp(0.0, (self.content_height(pane) - viewport).max(0.0))
     }
 
@@ -649,7 +655,7 @@ impl App {
 
     /// The offset from the top of the content where the top of each page in
     /// `pane` lines up with the top of the viewport.
-    pub(crate) fn page_tops(&self, pane: Pane) -> Vec<f32> {
+    pub fn page_tops(&self, pane: Pane) -> Vec<f32> {
         let spacing = match pane {
             Pane::Main => PAGE_SPACING as f32,
             Pane::Left => THUMBNAIL_SPACING as f32,
@@ -681,25 +687,38 @@ impl App {
             .rposition(|&top| top <= offset + OFFSET_TOLERANCE)
     }
 
+    /// How many main-pane pages have a rendered image.
+    pub fn pages_rendered(&self) -> usize {
+        self.pages
+            .iter()
+            .filter(|page| page.image.is_some())
+            .count()
+    }
+
+    /// How many left-pane thumbnails have a rendered image.
+    pub fn thumbnails_rendered(&self) -> usize {
+        self.thumbnails
+            .iter()
+            .filter(|thumbnail| thumbnail.image.is_some())
+            .count()
+    }
+
     /// Whether any rendered page image is currently shown in the main
     /// pane. Test-only for now.
     #[cfg(test)]
     pub(crate) fn has_page(&self) -> bool {
-        self.pages.iter().any(|page| page.image.is_some())
+        self.pages_rendered() > 0
     }
 
     /// Whether any rendered thumbnail is currently shown in the left pane.
     /// Test-only for now.
     #[cfg(test)]
     pub(crate) fn has_thumbnail(&self) -> bool {
-        self.thumbnails
-            .iter()
-            .any(|thumbnail| thumbnail.image.is_some())
+        self.thumbnails_rendered() > 0
     }
 
-    /// The page the panes are synced on. Test-only.
-    #[cfg(test)]
-    pub(crate) fn current_page(&self) -> usize {
+    /// The page the panes are synced on.
+    pub fn current_page(&self) -> usize {
         self.current_page
     }
 
@@ -885,6 +904,15 @@ mod tests {
     }
 
     #[test]
+    fn app_default_is_empty() {
+        // `Default` builds the same empty app as `new`.
+        let app = App::default();
+        assert_eq!(app.pages_rendered(), 0);
+        assert_eq!(app.thumbnails_rendered(), 0);
+        assert_eq!(app.page_tops(Pane::Main).len(), 0);
+    }
+
+    #[test]
     fn pane_ids_differ() {
         // Each pane must command its own scrollable; a shared Id would sync
         // one pane's scroll to the other.
@@ -893,8 +921,13 @@ mod tests {
 
     #[test]
     fn view_builds_layout() {
+        // A headless build of the real view: the menu bar's buttons and
+        // the two pane scrollables, each under its own stable id.
+        use iced_test::selector::Target;
+        use iced_test::simulator;
+
         let app = App::new();
-        let _element = app.view(
+        let element = app.view(
             || (),
             |_| (),
             |_, _| (),
@@ -904,6 +937,25 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+        );
+        let mut ui = simulator(element);
+
+        // The menu bar: the open-file button, the left pane's mode
+        // toggle (labelled for the mode a press switches to), and the
+        // button that opens the search.
+        assert!(ui.find("Open").is_ok(), "open-file button");
+        assert!(ui.find("Bookmarks").is_ok(), "mode toggle button");
+        assert!(ui.find("Search").is_ok(), "search button");
+
+        // The two panes: scrollables, found by the ids the scroll
+        // commands target.
+        assert!(
+            matches!(ui.find(Pane::Main.id()), Ok(Target::Scrollable { .. })),
+            "main pane scrollable"
+        );
+        assert!(
+            matches!(ui.find(Pane::Left.id()), Ok(Target::Scrollable { .. })),
+            "left pane scrollable"
         );
     }
 

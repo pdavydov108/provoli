@@ -7,6 +7,17 @@
 - `image` feature enabled 2026-11-30 (task 005, user-approved): the `Image` widget is non-default; enables the `image` crate (already in the tree via pdf_oxide's rendering feature)
 - `canvas` feature enabled 2026-11-30 (task 013, reviewer-approved): the `Canvas` widget is the only way in iced 0.14 to draw pixel-exact rectangles over an image (no rectangle widget, no absolute positioning, `Overlay` is menu-only). It adds 6 previously-absent transitive crates to Cargo.lock — `lyon`, `lyon_algorithms`, `lyon_geom`, `lyon_path`, `lyon_tessellation`, `float_next_after` — all pure rust, all part of iced's own optional feature set (no new top-level dependency)
 
+## iced_test (dev-only)
+- the headless `Simulator` the UI integration tests (`tests/ui/`) and the `view_builds_layout` tree assertions drive; added 2026-12-01 as a **dev-dependency** (`iced_test = "0.14"`, task 023)
+- dev-only, so it does not touch the production binary or the single-binary goal — it is compiled only for the `--test`/`--all-targets` targets
+- the iced `tester` feature was considered and rejected: in iced 0.14 it only wires iced's *GUI* record harness into `Application::run` (and pulls a second `rfd 0.16.1` plus `nom`/`png`/`sha2` into the prod binary), while `iced_test` does not re-export the headless `Simulator` — so the feature buys nothing the tests use and costs build weight. The dev-dependency is the direct import path.
+- all pure rust (its own deps: `iced_futures`, `iced_program`, `iced_renderer`, `iced_runtime`, `iced_selector`, `nom`, `png`, `sha2`, `thiserror`), matching the existing iced/iced-* tree
+
+## lib/bin split
+- introduced 2026-12-01 (task 023): the crate is now a library (`src/lib.rs` → `pub mod app; pub mod core; pub mod ui;`) plus a thin binary (`src/main.rs` = just `main()`).
+- why: `tests/ui/` are integration tests, which link the *library* target — a binary-only crate exposes none of `Message`/`update`/`view`/`boot_with` to them. The split is the only way a UI test can drive the real app headlessly.
+- behavior-preserving glue relocation: everything that was in `main.rs` moved verbatim to `src/app.rs` (the bin's test module too, so the 127-test baseline is unchanged); `main.rs` now only runs `provoli::app::{boot, update, view}`. Module layout registered in `docs/agents/architecture.md`.
+
 ## tracing
 - popular rust logging library
 - configurable

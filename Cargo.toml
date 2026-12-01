@@ -10,3 +10,9 @@ tracing-subscriber = "0.3"
 pdf_oxide = { version = "0.3.78", features = ["rendering"] }
 rfd = "0.18"
 noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
+
+[dev-dependencies]
+# The iced `tester` feature only wires the GUI record harness into
+# `run`; the headless `Simulator` the UI tests drive comes from
+# iced_test itself.
+iced_test = "0.14"
