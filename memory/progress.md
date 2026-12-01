@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-01 — task 038: Visual loading indicator for pending pages
+- Pending main-pane pages no longer read as broken/missing: the pending branch of `page_element` (src/ui/main_view.rs) renders `pending_page(height)` — Fill-width container at the reserved page height, light fill 0x2f2f2f (pane is 0x242424), centered muted "Loading…" note 0x8f8f8f/16px. Static, no new deps, style reuses `pane_style`; rendered pages and the empty pane untouched; reserved box identical to the rendered branch (no layout jump). 101/101 green.
+- iced 0.14 API notes: `Container` requires its `Message` param; `center_x`/`center_y` take a `Length` argument.
+- Screenshot acceptance item **pending screen unlock** (019 recurrence — session locked, captures show the greeter). Evidence: with a TEMP boot patch, the app started cleanly on a generated 1000-page PDF and was still rendering at 4s (all pages pending at the 2s capture). Re-capture recipe + `/tmp/opencode/038/big.pdf` recorded in tasks/done/038.md Notes.
+- Review round 1 (APPROVE, no BLOCKING/IMPORTANT): verified against iced source that the fill draws, the explicit text color wins, sizing matches the rendered branch, all 0.14 API calls valid. NIT → filed as follow-up **task 052** (left-pane pending thumbnails are still bare `space()` — pane consistency).
+
 ## 2026-12-01 — task 037: Pin the placeholder-height invariant with a direct test
 - The main-view placeholder-height invariant is now pinned at the scale that matters: `page_sizes_fixture` (src/main.rs) asserts `page_sizes(&sample_doc, PAGE_SCALE) == [(1224, 1584), (1224, 1584)]` alongside its existing `THUMBNAIL_SCALE` assertion. 792 pt × 2.0 = 1584 px is exactly what `prepare_pages` feeds the placeholders and what `render_page` produces at 144 dpi, so the layout cannot jump when a render lands. No behavior change; 101/101 green.
 - The task's `page_heights` name is task-006-era — the function was generalized to `page_sizes(doc, scale)` since; extended the existing fixture test (one more scale) rather than adding a parallel test. Review round 1 (APPROVE, no BLOCKING/IMPORTANT): verified placeholder and rendered image share the same `PageState.height` and dpi is exactly 144 at `PAGE_SCALE`. NIT → filed as follow-up **task 051** (render-side pin at `PAGE_SCALE` in render.rs; currently the cross-test bridge is dpi arithmetic).

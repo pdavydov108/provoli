@@ -6,8 +6,7 @@ use iced::widget::canvas::{Canvas, Program};
 use iced::widget::container::Container;
 use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
-use iced::widget::space;
-use iced::widget::{Column, Stack, canvas};
+use iced::widget::{Column, Stack, canvas, text};
 use iced::{ContentFit, Point, Rectangle, Size, Vector, mouse};
 
 use crate::core::search::Match;
@@ -17,6 +16,13 @@ use super::{PAGE_SCALE, PAGE_SPACING, PANE_COLOR, PageState, Pane, pane_style};
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.
 const HIGHLIGHT_COLOR: iced::Color = iced::Color::from_rgba(1.0, 1.0, 0.0, 0.5);
+
+/// The fill of a pending page's loading indicator: slightly lighter than
+/// the pane, so the reserved area reads as "working", not empty.
+const PENDING_PAGE_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
+/// The color of the pending page's "Loading…" note: a muted gray, subtle
+/// against the page fill.
+const PENDING_PAGE_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 0x8f);
 
 /// The main pane: all pages as a continuous scrollable column, or an
 /// empty placeholder until a document loads. `on_scroll` reports the
@@ -49,8 +55,9 @@ pub fn main_view<'a, M: 'a>(
 }
 
 /// One page: its image once rendered (with the search highlights
-/// overlaid when the page has matches), or a placeholder that reserves
-/// the page's space while the background render is running.
+/// overlaid when the page has matches), or a subtle loading indicator
+/// that reserves the page's space while the background render is
+/// running.
 fn page_element<'a, M: 'a>(
     page: &'a PageState,
     matches: &'a [Match],
@@ -58,7 +65,7 @@ fn page_element<'a, M: 'a>(
 ) -> iced::Element<'a, M> {
     let height = Length::Fixed(page.height as f32);
     let Some(image) = &page.image else {
-        return space().width(Length::Fill).height(height).into();
+        return pending_page(height).into();
     };
     // Ref-counted clone: cheap, and the widget takes ownership.
     let image: Image = Image::new(image.clone()).width(Length::Fill).height(height);
@@ -76,6 +83,18 @@ fn page_element<'a, M: 'a>(
     .width(Length::Fill)
     .height(height);
     Stack::with_children([image.into(), canvas.into()]).into()
+}
+
+/// A pending page's loading indicator: a light fill with a centered
+/// "Loading…" note, at the reserved pixel size, so a not-yet-rendered
+/// page is distinguishable from an empty document.
+fn pending_page<'a, M: 'a>(height: Length) -> Container<'a, M> {
+    Container::new(text("Loading…").size(16).color(PENDING_PAGE_TEXT_COLOR))
+        .width(Length::Fill)
+        .height(height)
+        .center_x(Length::Fill)
+        .center_y(height)
+        .style(|_| pane_style(PENDING_PAGE_COLOR))
 }
 
 /// The matches on `page` as highlight rectangles in page pixel space
