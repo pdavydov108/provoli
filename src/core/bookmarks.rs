@@ -50,14 +50,20 @@ pub fn bookmarks(doc: &Document) -> Result<Vec<Bookmark>, BookmarksError> {
     Ok(bookmarks)
 }
 
-/// Append the bookmarks of `items` (and their children) to `out`.
+/// Append the bookmarks of `items` (and their children) to `out`. Items
+/// whose destination cannot be resolved to a page are skipped, logged at
+/// debug level.
 fn collect(doc: &Document, items: &[OutlineItem], out: &mut Vec<Bookmark>) {
     for item in items {
-        if let Some(page) = page_of(doc, item.dest.as_ref()) {
-            out.push(Bookmark {
+        match page_of(doc, item.dest.as_ref()) {
+            Some(page) => out.push(Bookmark {
                 title: item.title.clone(),
                 page,
-            });
+            }),
+            None => tracing::debug!(
+                title = %item.title,
+                "skipping bookmark with unresolvable destination"
+            ),
         }
         collect(doc, &item.children, out);
     }
@@ -88,8 +94,9 @@ mod tests {
 
     #[test]
     fn bookmark_list() {
-        // The outline holds 3 bookmarks: "two" (page 2, first in the
-        // outline), "one" (page 1) with a nested "intro" (page 1).
+        // The outline holds 4 items: "two" (page 2, first in the
+        // outline), "one" (page 1) with a nested "intro" (page 1), and
+        // an unresolvable "ghost" item that is skipped.
         let bookmarks = bookmarks(&fixture("bookmarks.pdf")).expect("bookmarks extract");
 
         let pairs: Vec<(&str, usize)> = bookmarks
@@ -112,6 +119,27 @@ mod tests {
         let bookmarks = bookmarks(&fixture("sample.pdf")).expect("no bookmarks is not an error");
 
         assert!(bookmarks.is_empty());
+    }
+
+    #[test]
+    fn bookmark_unresolvable_destination_is_skipped() {
+        // The "ghost" item's named destination is not defined anywhere in
+        // the document: the item is skipped (logged, not an error) and the
+        // result holds the resolvable items only.
+        let bookmarks = bookmarks(&fixture("bookmarks.pdf")).expect("bookmarks extract");
+
+        let titles: Vec<&str> = bookmarks
+            .iter()
+            .map(|bookmark| bookmark.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Provoli bookmark: one",
+                "Provoli bookmark: intro",
+                "Provoli bookmark: two"
+            ]
+        );
     }
 
     #[test]
