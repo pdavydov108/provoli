@@ -104,12 +104,23 @@ const SEARCH_PLACEHOLDER: &str = "Search…";
 
 #[cfg(test)]
 mod tests {
-    use super::search_field_id;
+    use super::{App, mode_button_text, search_field_id};
 
     #[test]
     fn search_field_id_is_stable() {
         // The focus command targets this exact id: repeated calls must
         // return the same id, or focus-on-open would miss the field.
         assert_eq!(search_field_id(), search_field_id());
+    }
+
+    #[test]
+    fn mode_button_text_is_the_mode_a_press_switches_to() {
+        // The label announces what a press will do, not the current
+        // mode. A fresh app starts in pages mode (LeftMode's default).
+        let mut app = App::new();
+        assert_eq!(mode_button_text(&app), "Bookmarks");
+
+        let _ = app.toggle_left_mode();
+        assert_eq!(mode_button_text(&app), "Pages");
     }
 }
