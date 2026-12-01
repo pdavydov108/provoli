@@ -7,6 +7,7 @@ mod menu_bar;
 pub use menu_bar::search_field_id;
 
 use std::clone::Clone;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iced::widget::container;
@@ -37,6 +38,10 @@ pub struct App {
     /// The document's bookmarks, sorted by page; empty while no document
     /// is loaded or extraction failed.
     bookmarks: Vec<crate::core::bookmarks::Bookmark>,
+    /// The recent files, newest first; the menu bar lists them and a press
+    /// opens one. Loaded at startup and recorded on every open (task 022);
+    /// capped at the core's maximum (5).
+    recents: Vec<PathBuf>,
     /// The search field's state.
     search: SearchState,
     /// The left pane's in-flight scroll command, as `(the offset the pane
@@ -261,6 +266,7 @@ impl App {
             viewport_height: None,
             document: None,
             bookmarks: Vec::new(),
+            recents: Vec::new(),
             search: SearchState::default(),
             pending_left_scroll: None,
             last_left_offset: 0.0,
@@ -342,6 +348,26 @@ impl App {
     /// The document's bookmarks, sorted by page.
     pub fn bookmarks(&self) -> &[crate::core::bookmarks::Bookmark] {
         &self.bookmarks
+    }
+
+    /// The recent files, newest first; the menu bar lists them.
+    pub fn recents(&self) -> &[PathBuf] {
+        &self.recents
+    }
+
+    /// Load the recent files from `file` into the menu bar's list. A
+    /// missing or corrupt file loads an empty list (the core logs it).
+    /// Called once at startup.
+    pub fn load_recents(&mut self, file: &Path) {
+        self.recents = crate::core::recents::load(file);
+    }
+
+    /// Record `path` as the most recent file in `file` and refresh the
+    /// menu bar's list from it: the core moves it to the front, drops
+    /// duplicates, and keeps only the maximum (5). Called on every open.
+    pub fn record_recent(&mut self, file: &Path, path: &Path) {
+        crate::core::recents::add(file, path);
+        self.recents = crate::core::recents::load(file);
     }
 
     /// What the left pane shows.
@@ -678,6 +704,8 @@ impl App {
     }
 
     /// Full window layout: menu bar on top, left and main panes below.
+    /// `on_open` reports the open-file button;
+    /// `on_recent` reports a pressed recents entry;
     /// `on_left_scroll` and `on_main_scroll` report a pane's scroll
     /// offset in pixels from the top of its content and the pane's
     /// viewport height — a user scroll or the pane's own report when its
@@ -697,6 +725,7 @@ impl App {
     pub fn view<'a, M: 'a + Clone>(
         &'a self,
         on_open: impl Fn() -> M + 'a,
+        on_recent: impl Fn(PathBuf) -> M + 'a,
         on_left_scroll: impl Fn(f32, f32) -> M + 'a,
         on_left_click: impl Fn(usize) -> M + 'a,
         on_main_scroll: impl Fn(f32, f32) -> M + 'a,
@@ -709,6 +738,7 @@ impl App {
             menu_bar::menu_bar(
                 self,
                 on_open,
+                on_recent,
                 on_left_mode_toggle,
                 on_search_toggle,
                 on_search_input,
@@ -797,7 +827,7 @@ const OFFSET_TOLERANCE: f32 = 1.0;
 #[cfg(test)]
 mod tests {
     use super::{App, LeftMode, PAGE_SPACING, Pane, SearchState, THUMBNAIL_SPACING};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use iced::widget::image::Handle;
@@ -809,6 +839,22 @@ mod tests {
 
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])
+    }
+
+    /// A recents file in the system temp dir, unique to `test`, never the
+    /// real `$HOME` — removed first (a leftover from a crashed run) and
+    /// after the test.
+    fn temp_file(test: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "provoli-app-recents-{test}-{}.yaml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn finish(path: &Path) {
+        let _ = std::fs::remove_file(path);
     }
 
     /// An open search state over the fixture document, with `query`
@@ -850,6 +896,7 @@ mod tests {
         let app = App::new();
         let _element = app.view(
             || (),
+            |_| (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -861,12 +908,35 @@ mod tests {
     }
 
     #[test]
+    fn view_with_recents_builds_layout() {
+        // The menu bar's second row is only built while the list is
+        // non-empty: exercise that branch.
+        let file = temp_file("view-recents");
+        let mut app = App::new();
+        app.record_recent(&file, Path::new("/tmp/provoli-a.pdf"));
+
+        let _element = app.view(
+            || (),
+            |_| (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+        );
+        finish(&file);
+    }
+
+    #[test]
     fn view_with_rendered_pages() {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
         app.complete_page(0, dummy_page());
         let _element = app.view(
             || (),
+            |_| (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -883,6 +953,7 @@ mod tests {
         app.prepare_pages(&[(2, 2), (4, 4)]);
         let _element = app.view(
             || (),
+            |_| (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -900,6 +971,7 @@ mod tests {
         app.on_query("Provoli fixture");
         let _element = app.view(
             || (),
+            |_| (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -919,6 +991,7 @@ mod tests {
         let _ = app.toggle_left_mode();
         let _element = app.view(
             || (),
+            |_| (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -936,6 +1009,7 @@ mod tests {
         let _ = app.toggle_left_mode();
         let _element = app.view(
             || (),
+            |_| (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -1711,5 +1785,64 @@ mod tests {
         let mut app = three_page_app();
         assert!(app.toggle_left_mode().is_none());
         assert_eq!(app.left_mode(), LeftMode::Bookmarks);
+    }
+
+    #[test]
+    fn recents_empty_by_default() {
+        let app = App::new();
+        assert!(app.recents().is_empty());
+    }
+
+    #[test]
+    fn record_recent_moves_to_front_and_dedupes() {
+        let file = temp_file("front-dedup");
+        let mut app = App::new();
+        app.record_recent(&file, Path::new("/tmp/provoli-a.pdf"));
+        app.record_recent(&file, Path::new("/tmp/provoli-b.pdf"));
+        // Re-recording a moves it to the front; the rest keep their order.
+        app.record_recent(&file, Path::new("/tmp/provoli-a.pdf"));
+        assert_eq!(
+            app.recents(),
+            [
+                PathBuf::from("/tmp/provoli-a.pdf"),
+                PathBuf::from("/tmp/provoli-b.pdf"),
+            ]
+        );
+        finish(&file);
+    }
+
+    #[test]
+    fn record_recent_caps_at_five() {
+        let file = temp_file("cap");
+        let mut app = App::new();
+        for index in 0..7 {
+            app.record_recent(&file, Path::new(&format!("/tmp/provoli-{index}.pdf")));
+        }
+        // Only the 5 newest survive, newest first.
+        assert_eq!(app.recents().len(), 5);
+        assert_eq!(app.recents()[0], PathBuf::from("/tmp/provoli-6.pdf"));
+        assert_eq!(app.recents()[4], PathBuf::from("/tmp/provoli-2.pdf"));
+        finish(&file);
+    }
+
+    #[test]
+    fn load_recents_reads_what_a_recorded_app_persisted() {
+        // A recorded app persists to the file; a fresh app (a "next
+        // launch") reads the same list back, newest first.
+        let file = temp_file("persist");
+        let mut first_launch = App::new();
+        first_launch.record_recent(&file, Path::new("/tmp/provoli-b.pdf"));
+        first_launch.record_recent(&file, Path::new("/tmp/provoli-a.pdf"));
+
+        let mut next_launch = App::new();
+        next_launch.load_recents(&file);
+        assert_eq!(
+            next_launch.recents(),
+            [
+                PathBuf::from("/tmp/provoli-a.pdf"),
+                PathBuf::from("/tmp/provoli-b.pdf"),
+            ]
+        );
+        finish(&file);
     }
 }

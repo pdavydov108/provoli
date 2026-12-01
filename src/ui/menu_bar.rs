@@ -2,7 +2,9 @@
 //! toggle, search field, result indicator, and next/previous result
 //! buttons.
 
-use iced::widget::{Container, Row, TextInput, button, text};
+use std::path::{Path, PathBuf};
+
+use iced::widget::{Column, Container, Row, TextInput, button, text};
 use iced::{Alignment, Color, Length};
 
 use super::{App, LeftMode, SearchStep, pane_style};
@@ -13,25 +15,32 @@ pub fn search_field_id() -> iced::widget::Id {
     iced::widget::Id::new("search-field")
 }
 
-/// The top menu bar. `on_open` reports the open-file button;
-/// `on_mode_toggle` reports the left pane's mode toggle button;
-/// `on_toggle` reports the search open and close buttons; `on_input`
+/// The top menu bar: the control row, and, while the recent-files list is
+/// non-empty, a second row of recents entries (file names, newest first).
+/// `on_open` reports the open-file button; `on_recent` reports a pressed
+/// recents entry; `on_mode_toggle` reports the left pane's mode toggle
+/// button; `on_toggle` reports the search open and close buttons; `on_input`
 /// reports the field's text on every change; `on_step` reports the
 /// next/previous result buttons.
 pub fn menu_bar<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
+    on_recent: impl Fn(PathBuf) -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
     on_step: impl Fn(SearchStep) -> M + 'a,
 ) -> Container<'a, M> {
-    let contents = if app.search().is_open() {
+    let controls = if app.search().is_open() {
         open_search(app, on_open, on_mode_toggle, on_toggle, on_input, on_step)
     } else {
         closed_search(app, on_open, on_mode_toggle, on_toggle)
     };
-    Container::new(contents)
+    let mut column = Column::new().spacing(8).push(controls);
+    if !app.recents().is_empty() {
+        column = column.push(recents_row(app, on_recent));
+    }
+    Container::new(column)
         .width(Length::Fill)
         .padding(10)
         .style(|_| pane_style(BAR_COLOR))
@@ -83,6 +92,33 @@ fn open_search<'a, M: 'a + Clone>(
         .height(MENU_BAR_HEIGHT)
 }
 
+/// The recents row: one button per recent file, newest first, each named by
+/// the file's name. A press opens that file (the same flow as the picker).
+fn recents_row<'a, M: 'a + Clone>(
+    app: &'a App,
+    on_recent: impl Fn(PathBuf) -> M + 'a,
+) -> Row<'a, M> {
+    let mut row = Row::new().spacing(8).align_y(Alignment::Center);
+    for path in app.recents() {
+        // The callback takes the path by value, so each entry's closure
+        // must own its copy of the PathBuf.
+        row = row.push(
+            button(text(file_name(path)))
+                .width(Length::Shrink)
+                .on_press(on_recent(path.clone())),
+        );
+    }
+    row
+}
+
+/// The file name of `path` (its last component), for the recents buttons;
+/// the whole path when it has no name (the root).
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
 /// The label of the left pane's mode button: the mode a press switches
 /// to.
 fn mode_button_text(app: &App) -> &str {
@@ -111,7 +147,16 @@ const SEARCH_PLACEHOLDER: &str = "Search…";
 
 #[cfg(test)]
 mod tests {
-    use super::{App, mode_button_text, search_field_id};
+    use super::{App, file_name, mode_button_text, search_field_id};
+    use std::path::Path;
+
+    #[test]
+    fn file_name_is_the_last_component() {
+        assert_eq!(file_name(Path::new("/home/user/doc.pdf")), "doc.pdf");
+        assert_eq!(file_name(Path::new("doc.pdf")), "doc.pdf");
+        // No file name (the root): the whole path.
+        assert_eq!(file_name(Path::new("/")), "/");
+    }
 
     #[test]
     fn search_field_id_is_stable() {

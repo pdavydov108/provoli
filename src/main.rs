@@ -62,8 +62,8 @@ enum Message {
     LeftModeToggled,
     /// The user pressed the menu bar's "Open" button: pick a file.
     OpenFile,
-    /// The file picker returned `path`: open it, replacing the loaded
-    /// document.
+    /// The user chose a file to open — the picker returned `path`, or they
+    /// pressed a recent-files entry: open it, replacing the loaded document.
     FileChosen {
         path: PathBuf,
     },
@@ -78,19 +78,38 @@ enum Message {
 fn boot() -> (ui::App, Task<Message>) {
     match std::env::args().nth(1) {
         Some(argument) => boot_with(&PathBuf::from(argument)),
-        None => (ui::App::new(), Task::none()),
+        None => empty_app(),
     }
+}
+
+/// The app with no document: the recent-files list loaded for display, and
+/// the menu bar's "Open" button the way in.
+fn empty_app() -> (ui::App, Task<Message>) {
+    let mut app = ui::App::new();
+    app.load_recents(&recents_file());
+    (app, Task::none())
 }
 
 /// Open the document at `path` and, on success, prepare the app for it.
 /// On open error, log it and leave the app empty but usable.
 fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
     match core::open::open_document(path) {
-        Ok(document) => load_document(Arc::new(document)),
+        Ok(document) => load_document(Arc::new(document), path),
         Err(e) => {
             tracing::error!(%e, "failed to open document");
-            (ui::App::new(), Task::none())
+            empty_app()
         }
+    }
+}
+
+/// The recent-files store: the user's default file in production, a
+/// per-process temp file under test (tests must not touch the real
+/// `$HOME`). Every open records here; startup loads the list for display.
+fn recents_file() -> PathBuf {
+    if cfg!(test) {
+        std::env::temp_dir().join(format!("provoli-recents-{}.yaml", std::process::id()))
+    } else {
+        core::recents::default_file()
     }
 }
 
@@ -122,6 +141,10 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // Shared: `App` keeps one `Arc` for text search and
             // bookmarks; the render task takes the other.
             app.load(Arc::clone(&document));
+            // Record the open in the recent-files list (task 022): the core
+            // moves it to the front, drops duplicates, keeps the top 5, and
+            // persists it.
+            app.record_recent(&recents_file(), &path);
             // The panes' iced state — their offsets and last-reported
             // viewports — survives the document swap, but `App::load`
             // has forgotten it: without a command, the scrollables
@@ -237,11 +260,13 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 
 /// Full window layout. The pane scrollables report the user's scrolling,
 /// the left pane reports clicked thumbnails, the menu bar reports the
-/// open-file button, the search field, and the left pane's mode toggle;
-/// all other messages come from the background render task.
+/// open-file button, the recents entries, the search field, and the left
+/// pane's mode toggle; all other messages come from the background render
+/// task.
 fn view(app: &ui::App) -> iced::Element<'_, Message> {
     app.view(
         || Message::OpenFile,
+        |path| Message::FileChosen { path },
         |offset, viewport_height| Message::Scrolled {
             pane: ui::Pane::Left,
             offset,
@@ -261,13 +286,15 @@ fn view(app: &ui::App) -> iced::Element<'_, Message> {
     .into()
 }
 
-/// Prepare the app for `document` (already opened) and start background
-/// rendering of every page. The document is only shared, never opened:
-/// `App::load` stores one `Arc` for text search and bookmarks, the
-/// render task takes the other.
-fn load_document(document: Arc<core::open::Document>) -> (ui::App, Task<Message>) {
+/// Prepare the app for `document` (already opened from `path`) and start
+/// background rendering of every page. The document is only shared, never
+/// opened: `App::load` stores one `Arc` for text search and bookmarks, the
+/// render task takes the other. The open is recorded in the recent-files
+/// list (task 022).
+fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
     app.load(Arc::clone(&document));
+    app.record_recent(&recents_file(), path);
     (app, render_pages_task(document))
 }
 
@@ -369,6 +396,7 @@ mod tests {
         assert!(!app.has_page());
         let _element = app.view(
             || (),
+            |_| (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -386,10 +414,11 @@ mod tests {
         // render task does not run in tests, and the fixture would fail
         // anyway (see `rendered_pages_all_fail`).
         let document = core::open::open_document(&fixture_path("render-error.pdf"))?;
-        let (app, _task) = load_document(Arc::new(document));
+        let (app, _task) = load_document(Arc::new(document), &fixture_path("render-error.pdf"));
         assert!(!app.has_page());
         let _element = app.view(
             || (),
+            |_| (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -540,9 +569,10 @@ mod tests {
     fn update_file_chosen_rejects_non_pdf() -> Result<(), core::open::OpenError> {
         // A non-PDF file is rejected gracefully: the error is logged,
         // the loaded document untouched.
-        let (mut app, _task) = load_document(Arc::new(core::open::open_document(&fixture_path(
-            "sample.pdf",
-        ))?));
+        let (mut app, _task) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
         let _task = update(&mut app, Message::SearchToggled);
         let _task = update(
             &mut app,
@@ -561,6 +591,37 @@ mod tests {
 
         // Same document: the same prepared pages, thumbnails, and
         // results.
+        assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
+        assert_eq!(app.page_tops(ui::Pane::Left).len(), 2);
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn update_file_chosen_missing_recent_is_graceful() -> Result<(), core::open::OpenError> {
+        // A recent entry whose file no longer exists: pressing it fails
+        // gracefully — the error is logged, the loaded document untouched.
+        let (mut app, _task) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "Provoli fixture".to_string(),
+            },
+        );
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: PathBuf::from("/nonexistent/provoli-stale-recent.pdf"),
+            },
+        );
+
+        // Same document: the loaded pages and results are untouched.
         assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
         assert_eq!(app.page_tops(ui::Pane::Left).len(), 2);
         assert_eq!(app.search().current_position(), Some((1, 2)));
@@ -628,7 +689,7 @@ mod tests {
     #[test]
     fn update_search_query_populates_results() -> Result<(), core::open::OpenError> {
         let document = core::open::open_document(&fixture_path("sample.pdf"))?;
-        let (mut app, _task) = load_document(Arc::new(document));
+        let (mut app, _task) = load_document(Arc::new(document), &fixture_path("sample.pdf"));
 
         let _task = update(&mut app, Message::SearchToggled);
         assert!(app.search().is_open());
@@ -645,7 +706,7 @@ mod tests {
     #[test]
     fn update_search_step_moves_to_next_result() -> Result<(), core::open::OpenError> {
         let document = core::open::open_document(&fixture_path("sample.pdf"))?;
-        let (mut app, _task) = load_document(Arc::new(document));
+        let (mut app, _task) = load_document(Arc::new(document), &fixture_path("sample.pdf"));
 
         let _task = update(&mut app, Message::SearchToggled);
         let _task = update(
@@ -679,7 +740,7 @@ mod tests {
     #[test]
     fn update_search_step_without_matches_is_a_noop() -> Result<(), core::open::OpenError> {
         let document = core::open::open_document(&fixture_path("sample.pdf"))?;
-        let (mut app, _task) = load_document(Arc::new(document));
+        let (mut app, _task) = load_document(Arc::new(document), &fixture_path("sample.pdf"));
 
         let _task = update(&mut app, Message::SearchToggled);
         let _task = update(
