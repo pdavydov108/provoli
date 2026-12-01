@@ -1,4 +1,4 @@
-//! The left pane: page thumbnails.
+//! The left pane: page thumbnails or the bookmark list placeholder.
 
 use std::clone::Clone;
 
@@ -10,24 +10,38 @@ use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
 use iced::widget::space;
 
-use super::{PANE_COLOR, Pane, THUMBNAIL_SPACING, ThumbnailState, pane_style};
+use super::{LeftMode, PANE_COLOR, Pane, THUMBNAIL_SPACING, ThumbnailState, pane_style};
 
-/// The left pane: one thumbnail per page as a continuous scrollable
-/// column, or an empty placeholder until a document loads. `on_scroll`
-/// reports the user's scroll offset in pixels from the top of the
-/// content; `on_click` reports the page index of a clicked thumbnail.
+/// The left pane. In `Pages` mode: one thumbnail per page as a
+/// continuous scrollable column. In `Bookmarks` mode: an empty
+/// placeholder until task 017 lists the bookmarks. Both modes share the
+/// same scrollable with the same stable id, so iced keeps its state —
+/// including the scroll position, which is clamped only at render time —
+/// and toggling back restores the thumbnails where the user left them.
+/// `on_scroll` reports the user's scroll offset in pixels from the top
+/// of the content; `on_click` reports the page index of a clicked
+/// thumbnail.
 pub fn left_view<'a, M: 'a + Clone>(
+    mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
     on_scroll: impl Fn(f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
 ) -> Container<'a, M> {
-    let thumbnails: Vec<iced::Element<'a, M>> = thumbnails
-        .iter()
-        .enumerate()
-        .map(|(index, thumbnail)| thumbnail_element(thumbnail, on_click(index)))
-        .collect();
-    let column = Column::with_children(thumbnails).spacing(THUMBNAIL_SPACING);
-    let scrollable = Scrollable::new(column)
+    let content: iced::Element<'a, M> = match mode {
+        LeftMode::Pages => {
+            let thumbnails: Vec<iced::Element<'a, M>> = thumbnails
+                .iter()
+                .enumerate()
+                .map(|(index, thumbnail)| thumbnail_element(thumbnail, on_click(index)))
+                .collect();
+            Column::with_children(thumbnails)
+                .spacing(THUMBNAIL_SPACING)
+                .into()
+        }
+        // Task 017 replaces this with the bookmark list.
+        LeftMode::Bookmarks => space().into(),
+    };
+    let scrollable = Scrollable::new(content)
         .id(Pane::Left.id())
         .on_scroll(move |viewport: Viewport| on_scroll(viewport.absolute_offset().y))
         .width(Length::Fill)
@@ -87,18 +101,24 @@ mod tests {
     #[test]
     fn left_view_with_rendered_thumbnail() {
         let thumbnails = [rendered(2, 2)];
-        let _pane = left_view(&thumbnails, |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, |_| (), |_| ());
     }
 
     #[test]
     fn left_view_with_pending_thumbnail() {
         let thumbnails = [pending(2, 2)];
-        let _pane = left_view(&thumbnails, |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, |_| (), |_| ());
     }
 
     #[test]
     fn left_view_without_thumbnails() {
         let thumbnails: [ThumbnailState; 0] = [];
-        let _pane = left_view(&thumbnails, |_| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, |_| (), |_| ());
+    }
+
+    #[test]
+    fn left_view_in_bookmark_mode() {
+        let thumbnails = [rendered(2, 2), rendered(2, 2)];
+        let _pane = left_view(LeftMode::Bookmarks, &thumbnails, |_| (), |_| ());
     }
 }

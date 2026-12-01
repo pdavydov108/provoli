@@ -20,8 +20,8 @@ fn main() -> iced::Result {
     iced::application(boot, update, view).title("Provoli").run()
 }
 
-/// A page, a thumbnail, the user's scroll, a clicked thumbnail, or the
-/// search field.
+/// A page, a thumbnail, the user's scroll, a clicked thumbnail, the
+/// search field, or the left pane's mode toggle.
 #[derive(Clone)]
 enum Message {
     PageRendered {
@@ -53,6 +53,8 @@ enum Message {
     SearchStep {
         step: ui::SearchStep,
     },
+    /// The user pressed the left pane's mode toggle button.
+    LeftModeToggled,
 }
 
 /// App state at startup: the fixture document's pages, with their images
@@ -63,8 +65,9 @@ fn boot() -> (ui::App, Task<Message>) {
 
 /// Store a rendered page or thumbnail, resync the panes after the user
 /// scrolled one of them, scroll the main pane to a clicked thumbnail's
-/// page, or update the search field's state (its query and stepping
-/// through the results, which scrolls both panes).
+/// page, update the search field's state (its query and stepping
+/// through the results, which scrolls both panes), or switch the left
+/// pane's mode.
 fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => {
@@ -123,12 +126,17 @@ fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // Closed search or no matches: nothing to step to.
             None => Task::none(),
         },
+        Message::LeftModeToggled => {
+            app.toggle_left_mode();
+            Task::none()
+        }
     }
 }
 
 /// Full window layout. The pane scrollables report the user's scrolling,
 /// the left pane reports clicked thumbnails, the menu bar reports the
-/// search field; all other messages come from the background render task.
+/// search field and the left pane's mode toggle; all other messages come
+/// from the background render task.
 fn view(app: &ui::App) -> iced::Element<'_, Message> {
     app.view(
         |offset| Message::Scrolled {
@@ -143,6 +151,7 @@ fn view(app: &ui::App) -> iced::Element<'_, Message> {
         || Message::SearchToggled,
         |query| Message::QueryChanged { query },
         |step| Message::SearchStep { step },
+        || Message::LeftModeToggled,
     )
     .into()
 }
@@ -254,7 +263,8 @@ mod tests {
                 | Message::ThumbnailClicked { .. }
                 | Message::SearchToggled
                 | Message::QueryChanged { .. }
-                | Message::SearchStep { .. } => None,
+                | Message::SearchStep { .. }
+                | Message::LeftModeToggled => None,
             })
             .collect()
     }
@@ -269,7 +279,8 @@ mod tests {
                 | Message::ThumbnailClicked { .. }
                 | Message::SearchToggled
                 | Message::QueryChanged { .. }
-                | Message::SearchStep { .. } => None,
+                | Message::SearchStep { .. }
+                | Message::LeftModeToggled => None,
             })
             .collect()
     }
@@ -278,7 +289,7 @@ mod tests {
     fn load_document_error_keeps_app_usable() {
         let (app, _task) = load_document(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
     }
 
     #[test]
@@ -290,7 +301,7 @@ mod tests {
         core::open::open_document(&fixture)?;
         let (app, _task) = load_document(&fixture);
         assert!(!app.has_page());
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
         Ok(())
     }
 
@@ -388,6 +399,18 @@ mod tests {
         );
         assert_eq!(app.search().current_position(), Some((2, 2)));
         Ok(())
+    }
+
+    #[test]
+    fn update_left_mode_toggle_flips_mode() {
+        let mut app = ui::App::new();
+        assert_eq!(app.left_mode(), ui::LeftMode::Pages);
+
+        let _task = update(&mut app, Message::LeftModeToggled);
+        assert_eq!(app.left_mode(), ui::LeftMode::Bookmarks);
+
+        let _task = update(&mut app, Message::LeftModeToggled);
+        assert_eq!(app.left_mode(), ui::LeftMode::Pages);
     }
 
     #[test]

@@ -23,8 +23,11 @@ pub struct App {
     /// The page at the top of the panes' viewports. Scrolling either pane
     /// updates it and scrolls the other pane to keep this page in view.
     current_page: usize,
-    /// The open document, kept for text search. `None` while none is
-    /// loaded; the background render task holds the other `Arc`.
+    /// What the left pane shows: page previews or bookmarks.
+    left_mode: LeftMode,
+    /// The open document, kept for text search. `None`
+    /// while none is loaded; the background render task holds the other
+    /// `Arc`.
     document: Option<Arc<crate::core::open::Document>>,
     /// The search field's state.
     search: SearchState,
@@ -141,6 +144,16 @@ impl SearchState {
     }
 }
 
+/// What the left pane shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LeftMode {
+    /// Page previews (the default on startup).
+    #[default]
+    Pages,
+    /// The bookmark list (placeholder until task 017).
+    Bookmarks,
+}
+
 /// Which pane the user scrolled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
@@ -198,6 +211,7 @@ impl App {
             pages: Vec::new(),
             thumbnails: Vec::new(),
             current_page: 0,
+            left_mode: LeftMode::default(),
             document: None,
             search: SearchState::default(),
         }
@@ -246,6 +260,19 @@ impl App {
     /// The search state, for the menu bar's view and tests.
     pub fn search(&self) -> &SearchState {
         &self.search
+    }
+
+    /// What the left pane shows.
+    pub fn left_mode(&self) -> LeftMode {
+        self.left_mode
+    }
+
+    /// Switch the left pane between page previews and bookmarks.
+    pub fn toggle_left_mode(&mut self) {
+        self.left_mode = match self.left_mode {
+            LeftMode::Pages => LeftMode::Bookmarks,
+            LeftMode::Bookmarks => LeftMode::Pages,
+        };
     }
 
     /// Prepare one slot per page with its pixel size, no images yet.
@@ -375,7 +402,14 @@ impl App {
     /// `on_left_click` reports the page index of a clicked thumbnail;
     /// `on_search_toggle` reports the search open/close buttons;
     /// `on_search_input` reports the search field's text on every change;
-    /// `on_search_step` reports the search next/previous buttons.
+    /// `on_search_step` reports the search next/previous buttons;
+    /// `on_left_mode_toggle` reports the left pane's mode toggle button.
+    // One closure per interactive widget; bundling them would hide the
+    // wiring behind a struct the rest of the crate would not use.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one closure per interactive widget"
+    )]
     pub fn view<'a, M: 'static + Clone>(
         &'a self,
         on_left_scroll: impl Fn(f32) -> M + 'a,
@@ -384,10 +418,18 @@ impl App {
         on_search_toggle: impl Fn() -> M + 'a,
         on_search_input: impl Fn(String) -> M + 'a,
         on_search_step: impl Fn(SearchStep) -> M + 'a,
+        on_left_mode_toggle: impl Fn() -> M + 'a,
     ) -> Column<'a, M> {
         column![
-            menu_bar::menu_bar(self, on_search_toggle, on_search_input, on_search_step),
+            menu_bar::menu_bar(
+                self,
+                on_left_mode_toggle,
+                on_search_toggle,
+                on_search_input,
+                on_search_step
+            ),
             panes_row(
+                self.left_mode,
                 &self.thumbnails,
                 &self.pages,
                 self.search.matches(),
@@ -401,10 +443,11 @@ impl App {
     }
 }
 
-/// Horizontal split: narrow left pane with page thumbnails, wider main
-/// pane. `matches` are the active search's results, highlighted in the
-/// main pane.
+/// Horizontal split: narrow left pane (page previews or the bookmark
+/// placeholder, per `mode`), wider main pane. `matches` are the active
+/// search's results, highlighted in the main pane.
 fn panes_row<'a, M: 'a + Clone>(
+    mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
     pages: &'a [PageState],
     matches: &'a [crate::core::search::Match],
@@ -413,7 +456,7 @@ fn panes_row<'a, M: 'a + Clone>(
     on_main_scroll: impl Fn(f32) -> M + 'a,
 ) -> Row<'a, M> {
     row![
-        left_view::left_view(thumbnails, on_left_scroll, on_left_click),
+        left_view::left_view(mode, thumbnails, on_left_scroll, on_left_click),
         main_view::main_view(pages, matches, on_main_scroll)
     ]
     .height(Length::Fill)
@@ -442,7 +485,7 @@ const OFFSET_TOLERANCE: f32 = 1.0;
 
 #[cfg(test)]
 mod tests {
-    use super::{App, PAGE_SPACING, Pane, SearchState, THUMBNAIL_SPACING};
+    use super::{App, LeftMode, PAGE_SPACING, Pane, SearchState, THUMBNAIL_SPACING};
     use std::path::Path;
     use std::sync::Arc;
 
@@ -480,7 +523,7 @@ mod tests {
     #[test]
     fn view_builds_layout() {
         let app = App::new();
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
     }
 
     #[test]
@@ -488,14 +531,14 @@ mod tests {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
         app.complete_page(0, dummy_page());
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
     }
 
     #[test]
     fn view_with_pending_pages() {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
     }
 
     #[test]
@@ -503,8 +546,17 @@ mod tests {
         let mut app = search_app()?;
         app.toggle_search();
         app.on_query("Provoli fixture");
-        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| ());
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
         Ok(())
+    }
+
+    #[test]
+    fn view_builds_layout_in_bookmark_mode() {
+        let mut app = App::new();
+        app.prepare_pages(&[(2, 2), (4, 4)]);
+        app.prepare_thumbnails(&[(2, 2), (4, 4)]);
+        app.toggle_left_mode();
+        let _element = app.view(|_| (), |_| (), |_| (), || (), |_| (), |_| (), || ());
     }
 
     #[test]
@@ -513,6 +565,21 @@ mod tests {
         assert!(!app.search().is_open());
         assert_eq!(app.search().current_position(), None);
         assert!(app.search().current_match().is_none());
+    }
+
+    #[test]
+    fn left_mode_defaults_to_pages() {
+        let app = App::new();
+        assert_eq!(app.left_mode(), LeftMode::Pages);
+    }
+
+    #[test]
+    fn toggle_left_mode_flips_between_modes() {
+        let mut app = App::new();
+        app.toggle_left_mode();
+        assert_eq!(app.left_mode(), LeftMode::Bookmarks);
+        app.toggle_left_mode();
+        assert_eq!(app.left_mode(), LeftMode::Pages);
     }
 
     #[test]
