@@ -500,12 +500,13 @@ fn ui_search_navigate() {
     assert_eq!(harness.app.search().current_position(), Some((2, 2)));
     assert_eq!(harness.app.current_page(), 1);
 
-    // The menu bar tracks the result the field is on.
+    // The main pane's counter (task 067) tracks the result the field is
+    // on.
     {
         let mut sim = harness::view_simulator(&harness.app);
         assert!(
             sim.find("2 of 2 results").is_ok(),
-            "the indicator shows the current result"
+            "the counter shows the current result"
         );
     }
 }
@@ -542,7 +543,7 @@ fn ui_search_highlights_clear() {
         assert!(sim.find(search_field_id()).is_ok(), "the field is open");
         assert!(
             sim.find("1 of 2 results").is_ok(),
-            "the active search is shown in the menu bar"
+            "the active search's counter floats on the main pane"
         );
     }
 

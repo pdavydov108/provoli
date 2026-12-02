@@ -1,6 +1,7 @@
 //! The main pane: the document page area, with yellow highlights on the
-//! active search's matches, wrapped in the Ctrl+wheel zoom widget
-//! (task 059).
+//! active search's matches, the search result's counter floating in the
+//! top corner while the search is open (task 067), wrapped in the
+//! Ctrl+wheel zoom widget (task 059).
 
 use iced::Length;
 use iced::advanced::widget::Operation;
@@ -12,11 +13,11 @@ use iced::widget::container::Container;
 use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
 use iced::widget::{Column, Stack, canvas, text};
-use iced::{ContentFit, Element, Event, Point, Rectangle, Size, Vector};
+use iced::{Alignment, ContentFit, Element, Event, Point, Rectangle, Size, Vector};
 
 use crate::core::search::Match;
 
-use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, Zoom, pane_style};
+use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_style};
 
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.
@@ -35,14 +36,16 @@ const PENDING_PAGE_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 
 /// pane's viewport height. `matches` are the active search's results,
 /// highlighted in yellow on their pages, scaled by `zoom` — the pane's
 /// render scale (task 059). `on_zoom` reports a zoom change from the
-/// Ctrl+wheel wrapper.
+/// Ctrl+wheel wrapper. While `search` is open, its result counter
+/// floats in the pane's top corner (task 067).
 pub fn main_view<'a, M: 'a>(
     pages: &'a [PageState],
     matches: &'a [Match],
     zoom: f32,
+    search: &'a SearchState,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
-) -> Container<'a, M> {
+) -> Element<'a, M> {
     let pages: Vec<Element<'a, M>> = pages
         .iter()
         .enumerate()
@@ -58,12 +61,56 @@ pub fn main_view<'a, M: 'a>(
         .height(Length::Fill);
     // The Ctrl+wheel wrapper (task 059): while Ctrl is held, the wheel
     // over the pane zooms instead of scrolling.
-    Container::new(ZoomWheel::new(scrollable, on_zoom))
+    let pane = Container::new(ZoomWheel::new(scrollable, on_zoom))
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(10)
-        .style(|_| pane_style(PANE_COLOR))
+        .style(|_| pane_style(PANE_COLOR));
+    // The search's counter (task 067): stacked in the pane's top corner
+    // while the search is open. A plain stack, not an iced overlay —
+    // the counter is passive, it captures no events, so the wheel and
+    // presses still reach the scrollable below (iced dispatches events
+    // to the whole tree; a text captures nothing). The fill column
+    // carries the counter to the corner: 0.14 has no element
+    // alignment, so the layer does the positioning.
+    let Some(counter) = search_counter(search) else {
+        return pane.into();
+    };
+    let corner = Column::new()
+        .push(counter)
+        .align_x(Alignment::Start)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    Stack::with_children([pane.into(), corner.into()]).into()
 }
+
+/// The search result's counter, floating in the main pane's top corner
+/// while the search is open (task 067): the current result's position
+/// and the total, or that there are no results. `None` while the search
+/// is closed — nothing is rendered.
+fn search_counter<'a, M: 'a>(search: &'a SearchState) -> Option<Element<'a, M>> {
+    let label = match search.current_position() {
+        Some((position, total)) => format!("{position} of {total} results"),
+        // No matches while the field is open.
+        None if search.is_open() => "no results".to_string(),
+        // The counter is only shown while the search is open.
+        None => return None,
+    };
+    Some(
+        Container::new(text(label).size(COUNTER_TEXT_SIZE))
+            .padding(COUNTER_PADDING)
+            .style(|_| pane_style(COUNTER_COLOR))
+            .into(),
+    )
+}
+
+/// The counter's fill: lighter than the pane, so it reads as floating
+/// above it (the properties popup's panel, task 066).
+const COUNTER_COLOR: iced::Color = iced::Color::from_rgb8(0x3a, 0x3a, 0x3a);
+/// The counter's text size.
+const COUNTER_TEXT_SIZE: f32 = 14.0;
+/// The counter's padding.
+const COUNTER_PADDING: f32 = 8.0;
 
 /// One page: its image once rendered (with the search highlights
 /// overlaid when the page has matches), or a subtle loading indicator
@@ -411,28 +458,32 @@ mod tests {
     fn main_view_with_rendered_page() {
         let pages = [rendered(2, 2)];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, |_, _| (), |_| ());
+        let search = SearchState::default();
+        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, &search, |_, _| (), |_| ());
     }
 
     #[test]
     fn main_view_with_pending_page() {
         let pages = [pending(2, 2)];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, |_, _| (), |_| ());
+        let search = SearchState::default();
+        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, &search, |_, _| (), |_| ());
     }
 
     #[test]
     fn main_view_without_pages() {
         let pages: [PageState; 0] = [];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, |_, _| (), |_| ());
+        let search = SearchState::default();
+        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, &search, |_, _| (), |_| ());
     }
 
     #[test]
     fn main_view_with_rendered_page_and_match() {
         let pages = [rendered(1224, 1584), rendered(1224, 1584)];
         let matches = [match_on(0, 129.4), match_on(1, 128.1)];
-        let _pane = main_view(&pages, &matches, DEFAULT_ZOOM, |_, _| (), |_| ());
+        let search = SearchState::default();
+        let _pane = main_view(&pages, &matches, DEFAULT_ZOOM, &search, |_, _| (), |_| ());
     }
 
     #[test]

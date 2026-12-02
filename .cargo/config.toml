@@ -1,0 +1,9 @@
+# iced_test builds a `iced_renderer::fallback` renderer for every
+# `Simulator`, which first tries a real wgpu instance. The tests run
+# on parallel threads, and concurrent first-time wgpu instance
+# creations race inside the system's libvulkan loader
+# (`vkEnumerateInstanceExtensionProperties`) and segfault, so the
+# headless renderer is pinned to tiny-skia. Only iced_test reads this
+# variable — the real app (iced_winit/iced_wgpu) is unaffected.
+[env]
+ICED_TEST_BACKEND = "tiny-skia"

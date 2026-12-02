@@ -2,7 +2,7 @@
 
 mod left_view;
 mod main_view;
-mod menu_bar;
+pub(crate) mod menu_bar;
 pub(crate) mod properties;
 
 pub use left_view::current_thumbnail_number_id;
@@ -1380,6 +1380,7 @@ impl App {
                 self.bookmarks(),
                 &self.pages,
                 self.search.matches(),
+                &self.search,
                 self.zoom,
                 self.current_page,
                 on_left_scroll,
@@ -1423,7 +1424,8 @@ fn build_pane_state(ratio: f32) -> pane_grid::State<Pane> {
 /// list, per `mode`), wider main pane, divided by the divider the user
 /// can drag to resize the left pane (task 064) — the drag reports
 /// through `on_pane_resize`. `matches` are the active search's results,
-/// highlighted in the main pane.
+/// highlighted in the main pane, whose top corner floats the search's
+/// result counter while `search` is open (task 067).
 // The pane split plus the panes' state slices, one closure per
 // interactive widget; a parameter struct would hide the wiring this
 // function exists to show.
@@ -1438,6 +1440,7 @@ fn panes_row<'a, M: 'a + Clone>(
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
     pages: &'a [PageState],
     matches: &'a [crate::core::search::Match],
+    search: &'a SearchState,
     zoom: f32,
     current_page: usize,
     on_left_scroll: impl Fn(f32, f32) -> M + 'a,
@@ -1476,6 +1479,7 @@ fn panes_row<'a, M: 'a + Clone>(
                 pages,
                 matches,
                 zoom,
+                search,
                 move |offset, viewport_height| scroll(offset, viewport_height),
                 move |change| zoom_change(change),
             ))

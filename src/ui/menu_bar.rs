@@ -1,6 +1,8 @@
 //! The top menu bar: the three-dots file menu (task 065), left pane mode
-//! toggle, zoom buttons, search toggle, search field, result indicator,
-//! next/previous result buttons, and the jump-to-page field.
+//! toggle, zoom buttons, search toggle, search field, next/previous
+//! result buttons, and the jump-to-page field. (The search's result
+//! indicator floats on the main pane while the search is open, task
+//! 067.)
 
 use std::path::{Path, PathBuf};
 
@@ -200,9 +202,10 @@ fn closed_search<'a, M: 'a + Clone>(
 }
 
 /// The bar while search is open: the three-dots file menu, the left
-/// pane's mode toggle, the zoom buttons, the field, the result
-/// indicator, the next/previous buttons, the button that closes it, and —
-/// right-aligned — the jump-to-page field.
+/// pane's mode toggle, the zoom buttons, the field, the next/previous
+/// buttons, the button that closes it, and — right-aligned — the
+/// jump-to-page field. (The result indicator floats on the main pane
+/// while the search is open, task 067.)
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
@@ -230,7 +233,6 @@ fn open_search<'a, M: 'a + Clone>(
                 .width(SEARCH_FIELD_WIDTH)
                 .on_input(on_input),
         )
-        .push(text(result_text(app)))
         .push(button(text("‹")).on_press(on_step(SearchStep::Previous)))
         .push(button(text("›")).on_press(on_step(SearchStep::Next)))
         .push(button(text("×")).on_press(on_toggle()))
@@ -256,18 +258,6 @@ fn mode_button_text(app: &App) -> &str {
     match app.left_mode() {
         LeftMode::Pages => "Bookmarks",
         LeftMode::Bookmarks => "Pages",
-    }
-}
-
-/// The indicator shown next to the field: the current result's position
-/// and the total, or that there are no results.
-fn result_text(app: &App) -> String {
-    match app.search().current_position() {
-        Some((position, total)) => format!("{position} of {total} results"),
-        // No matches while the field is open.
-        None if app.search().is_open() => "no results".to_string(),
-        // The indicator is only shown while the search is open.
-        None => String::new(),
     }
 }
 

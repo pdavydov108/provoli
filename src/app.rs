@@ -1236,6 +1236,76 @@ mod tests {
         Ok(())
     }
 
+    /// The search result's counter, floating in the main pane's top
+    /// corner while the search is open (task 067): "N of M results" on
+    /// a match — on the main pane, not the menu bar — "no results" for
+    /// an open search with zero matches, and gone when the search
+    /// closes.
+    #[test]
+    fn search_counter_on_main_pane() -> Result<(), core::open::OpenError> {
+        use iced_test::simulator;
+
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        let (mut app, _task) = load_document(Arc::new(document), &fixture_path("sample.pdf"));
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "Provoli fixture".to_string(),
+            },
+        );
+
+        // The counter shows the current result, placed on the main
+        // pane — below the menu bar, which no longer carries it.
+        counter_on_main_pane(&app, "1 of 2 results");
+
+        // An open search with zero matches: "no results", in the same
+        // spot.
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "no such string".to_string(),
+            },
+        );
+        counter_on_main_pane(&app, "no results");
+
+        // Closing the search removes the counter.
+        let _task = update(&mut app, Message::SearchToggled);
+        let mut sim = simulator(view(&app));
+        assert!(
+            sim.find("no results").is_err(),
+            "the counter is gone with the search"
+        );
+        assert!(
+            sim.find("1 of 2 results").is_err(),
+            "the counter is gone with the search"
+        );
+        Ok(())
+    }
+
+    /// The search's counter `label` floats on the main pane, not the
+    /// menu bar (task 067): its top edge is at or below the bar's
+    /// bottom.
+    fn counter_on_main_pane(app: &ui::App, label: &str) {
+        use iced_test::simulator;
+
+        let bar_bottom = match ui::menu_bar::MENU_BAR_TOTAL_HEIGHT {
+            iced::Length::Fixed(height) => height,
+            other => panic!("the menu bar has a fixed height: {other:?}"),
+        };
+        let mut sim = simulator(view(app));
+        let bounds = sim
+            .find(label)
+            .map(|text| text.bounds())
+            .unwrap_or_else(|other| panic!("the main pane's {label:?} counter: {other:?}"));
+        assert!(
+            bounds.y >= bar_bottom,
+            "the counter floats on the main pane, below the menu bar: {} >= {}",
+            bounds.y,
+            bar_bottom
+        );
+    }
+
     /// A state file in the system temp dir, unique to `test` (and this
     /// process), never the shared test state file — removed first (a leftover
     /// from a crashed run); the caller removes it after.
