@@ -89,6 +89,10 @@ pub enum Message {
     WindowMoved {
         position: Point,
     },
+    /// The user dragged the pane divider (task 064): the grid reports the
+    /// split's new ratio; the app moves the split to it and persists the
+    /// resulting left-pane width.
+    PaneResized(iced::widget::pane_grid::ResizeEvent),
     /// The debounced-save tick fired (task 063): persist the layout state if
     /// it changed.
     SaveDue,
@@ -432,6 +436,14 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             app.note_window_moved((position.x as i32, position.y as i32));
             Task::none()
         }
+        Message::PaneResized(event) => {
+            // The divider drag (task 064): the grid only reports the
+            // split's new ratio, the app moves the split to it and
+            // persists the resulting left-pane width (task 063's
+            // debounced save).
+            app.note_pane_resize(event);
+            Task::none()
+        }
         Message::SaveDue => {
             // The debounced tick (task 063): persist the layout state if it
             // changed since the last save.
@@ -462,6 +474,7 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
             offset,
             viewport_height,
         },
+        Message::PaneResized,
         || Message::SearchToggled,
         |query| Message::QueryChanged { query },
         |step| Message::SearchStep { step },
@@ -595,6 +608,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -620,6 +634,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1244,7 +1259,9 @@ mod tests {
                 .documents
                 .get(first.to_str().expect("the fixture path is UTF-8")),
             Some(&core::state::DocLayout {
-                left_width: 300.0,
+                // The document had no stored layout, so the width is the
+                // app's default — the narrow pane width (task 064).
+                left_width: ui::DEFAULT_LEFT_PANE_WIDTH,
                 zoom: 2.25,
             }),
             "the closed document's layout is saved under its path"

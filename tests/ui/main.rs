@@ -5,7 +5,8 @@
 //! on-demand page rendering; task 057 covers the eviction of off-screen
 //! images; task 058 covers the large-document acceptance; task 059
 //! covers the main pane's zoom; task 060 covers the jump-to-page field;
-//! task 061 covers the page numbers under the thumbnails.
+//! task 061 covers the page numbers under the thumbnails; task 064
+//! covers the resizable pane divider.
 
 mod harness;
 
@@ -1262,5 +1263,82 @@ fn current_page_thumbnail_highlighted() {
         chip,
         sim.find("1").expect("page 1's number").bounds(),
         "page 1's number is no longer highlighted"
+    );
+}
+
+/// Task 064: dragging the divider resizes the left pane: the grid
+/// reports the split's new ratio on the drag's move, the real `update`
+/// moves the split to it, and the view re-lays the panes out at the new
+/// width.
+#[test]
+fn divider_drag_resizes_the_left_pane() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    let before = harness.app.left_width();
+
+    // The left pane's bounds, as the divider's position is measured
+    // from: its right edge is the pane's right edge minus the pane's
+    // 10-px padding, and the divider is half the panes' 10-px spacing
+    // past that, at the panes' vertical middle.
+    let before_bounds = {
+        let mut sim = harness::view_simulator(&harness.app);
+        match harness::pane_scrollable(&mut sim, Pane::Left) {
+            Target::Scrollable { bounds, .. } => bounds,
+            other => panic!("the left pane is not a scrollable: {other:?}"),
+        }
+    };
+    let divider = iced::Point::new(
+        before_bounds.x + before_bounds.width + 15.0,
+        before_bounds.center().y,
+    );
+
+    // Grab the divider, drag it to the right, and release: the grid
+    // reports the split's new ratio on the move. The widget reads the
+    // cursor from the simulator's cursor state, not the event, so each
+    // event is pointed at the position it names first (`point_at` sets
+    // where the widget reads the cursor; the event only triggers it).
+    let messages: Vec<Message> = {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.point_at(divider);
+        sim.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))]);
+        sim.point_at(iced::Point::new(divider.x + 60.0, divider.y));
+        sim.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: iced::Point::new(divider.x + 60.0, divider.y),
+        })]);
+        sim.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        ))]);
+        sim.into_messages().collect()
+    };
+
+    // The drag reported exactly the resize — no click, no scroll.
+    let [Message::PaneResized(event)] = messages.as_slice() else {
+        panic!(
+            "the drag reports the split's new ratio, got {} message(s)",
+            messages.len()
+        )
+    };
+
+    // The real `update` moved the split to the ratio: the left pane is
+    // wider, as the grid reported.
+    let _task = app::update(&mut harness.app, Message::PaneResized(*event));
+    assert!(
+        harness.app.left_width() > before,
+        "the drag widened the left pane: {before} -> {}",
+        harness.app.left_width()
+    );
+
+    // The view re-lays the panes out at the new width.
+    let mut sim = harness::view_simulator(&harness.app);
+    let after = match harness::pane_scrollable(&mut sim, Pane::Left) {
+        Target::Scrollable { bounds, .. } => bounds,
+        other => panic!("the left pane is not a scrollable: {other:?}"),
+    };
+    assert!(
+        after.width > before_bounds.width,
+        "the pane is wider in the view: {} -> {}",
+        before_bounds.width,
+        after.width
     );
 }

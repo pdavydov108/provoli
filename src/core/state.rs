@@ -48,7 +48,9 @@ impl Default for WindowLayout {
 impl Default for DocLayout {
     fn default() -> Self {
         Self {
-            left_width: 300.0,
+            // The app's default left-pane width (task 064): the value a
+            // document without a stored layout opens at.
+            left_width: 160.0,
             zoom: 2.0,
         }
     }

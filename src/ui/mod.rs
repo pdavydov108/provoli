@@ -10,11 +10,13 @@ pub use menu_bar::{jump_field_id, search_field_id};
 use std::clone::Clone;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use iced::widget::container;
 use iced::widget::image::Handle;
-use iced::widget::{Column, Row, column, row};
+use iced::widget::pane_grid;
+use iced::widget::{Column, column};
 use iced::{Background, Color, Length};
 
 /// Application state.
@@ -116,9 +118,14 @@ pub struct App {
     /// the debounced save writes it only when this is set.
     dirty: bool,
     /// The left pane's width in pixels (task 063): persisted with each
-    /// document's layout and restored on open, but the view applies it only
-    /// from task 064.
+    /// document's layout and restored on open; the view applies it as the
+    /// pane split's ratio (task 064).
     left_width: f32,
+    /// The pane split the two panes are laid out with (task 064): a single
+    /// vertical split, whose ratio `left_width` is converted to. Owned here
+    /// (not rebuilt per frame) so iced keeps its state — the divider drag,
+    /// the scrollables' positions — across re-renders.
+    pane_state: pane_grid::State<Pane>,
 }
 
 /// A change to the main pane's render scale (task 059), from the menu
@@ -368,7 +375,8 @@ impl App {
             documents: BTreeMap::new(),
             window_layout: crate::core::state::WindowLayout::default(),
             dirty: false,
-            left_width: LEFT_PANE_WIDTH,
+            left_width: DEFAULT_LEFT_PANE_WIDTH,
+            pane_state: build_pane_state(left_width_ratio(DEFAULT_LEFT_PANE_WIDTH)),
         }
     }
 
@@ -399,8 +407,9 @@ impl App {
     /// The persisted layout spans document swaps (task 063): the window
     /// layout and the per-document layouts survive the reset, the outgoing
     /// document's live layout is recorded under its path, and the incoming
-    /// document's stored zoom — and left-width, held for task 064 — is
-    /// restored before the panes are prepared.
+    /// document's stored zoom and left-width (task 064) are restored before
+    /// the panes are prepared — the pane split is rebuilt to the restored
+    /// width, so each document opens with its own left-pane width.
     pub fn load(&mut self, document: Arc<crate::core::open::Document>, path: &Path) {
         // The persisted layout must survive the reset below (task 063);
         // `dirty` need not — a new document is always recorded, so it is set
@@ -415,6 +424,9 @@ impl App {
         // Restore the incoming document's stored layout, then record its live
         // layout under its path: the debounced save persists it.
         self.apply_stored_layout(path);
+        // The pane split is rebuilt to the restored left width (task 064); the
+        // reset above had defaulted it.
+        self.pane_state = build_pane_state(left_width_ratio(self.left_width));
         self.store_current_layout();
         // The map changed (a new entry at least): persist on the next tick.
         self.dirty = true;
@@ -427,7 +439,9 @@ impl App {
     /// Restore the stored layout of the document at `path` (task 063): its
     /// zoom is applied to the main pane (clamped to the zoom range, so a
     /// hand-edited file cannot name an out-of-range scale), and its
-    /// left-width is held for task 064. A path that is not valid UTF-8, or a
+    /// left-width is applied to the pane split (task 064, clamped to the
+    /// pane's range the same way, so a hand-edited file cannot collapse the
+    /// pane or consume the window). A path that is not valid UTF-8, or a
     /// document with no stored entry, leaves the defaults in place.
     fn apply_stored_layout(&mut self, path: &Path) {
         let Some(key) = path.to_str() else {
@@ -437,7 +451,10 @@ impl App {
             return;
         };
         self.zoom = layout.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        self.left_width = layout.left_width;
+        self.left_width = layout.left_width.clamp(
+            MIN_LEFT_PANE_WIDTH,
+            LEFT_WIDTH_REFERENCE - MIN_LEFT_PANE_WIDTH,
+        );
     }
 
     /// The current document's live layout (task 063): the main pane's zoom
@@ -626,6 +643,42 @@ impl App {
     pub fn mark_layout_dirty(&mut self) {
         self.store_current_layout();
         self.dirty = true;
+    }
+
+    /// The left pane's width in pixels (task 063/064): read to build the pane
+    /// split and persisted with each document's layout.
+    pub fn left_width(&self) -> f32 {
+        self.left_width
+    }
+
+    /// Set the left pane's width in pixels (task 064): clamped to
+    /// `[MIN_LEFT_PANE_WIDTH, LEFT_WIDTH_REFERENCE - MIN_LEFT_PANE_WIDTH]`
+    /// (so a hand-edited stored width can never collapse the pane or consume
+    /// the window) and marked dirty so the debounced save persists it. A
+    /// repeat of the current width changes nothing (a divider drag fires many
+    /// events). The pane split itself is moved by `note_pane_resize`.
+    pub fn set_left_width(&mut self, width: f32) {
+        let width = width.clamp(
+            MIN_LEFT_PANE_WIDTH,
+            LEFT_WIDTH_REFERENCE - MIN_LEFT_PANE_WIDTH,
+        );
+        if (width - self.left_width).abs() < f32::EPSILON {
+            return;
+        }
+        self.left_width = width;
+        self.mark_layout_dirty();
+    }
+
+    /// The user dragged the pane divider (task 064): the grid's `on_resize`
+    /// reports the split's new `ratio`. The grid only reports it — it does
+    /// not move the split itself, the app does — so the split is moved to the
+    /// ratio (clamped to the pane's range), and the resulting left-pane width
+    /// is persisted (task 063's machinery). There is a single split, so the
+    /// event's `split` is the one the app set.
+    pub fn note_pane_resize(&mut self, event: pane_grid::ResizeEvent) {
+        let width = event.ratio * LEFT_WIDTH_REFERENCE;
+        self.pane_state.resize(event.split, left_width_ratio(width));
+        self.set_left_width(width);
     }
 
     /// What the left pane shows.
@@ -1232,13 +1285,16 @@ impl App {
         Some((pages, offset))
     }
 
-    /// Full window layout: menu bar on top, left and main panes below.
+    /// Full window layout: menu bar on top, left and main panes below,
+    /// the panes in their draggable split (task 064).
     /// `on_open` reports the open-file button;
     /// `on_recent` reports a pressed recents entry;
     /// `on_left_scroll` and `on_main_scroll` report a pane's scroll
     /// offset in pixels from the top of its content and the pane's
     /// viewport height — a user scroll or the pane's own report when its
     /// content or bounds change;
+    /// `on_pane_resize` reports the pane divider's drag — the split's new
+    /// ratio, as the grid reports it (task 064);
     /// `on_left_click` reports the page index of a clicked thumbnail, or
     /// the page a clicked bookmark points to;
     /// `on_search_toggle` reports the search open/close buttons;
@@ -1264,6 +1320,7 @@ impl App {
         on_left_scroll: impl Fn(f32, f32) -> M + 'a,
         on_left_click: impl Fn(usize) -> M + 'a,
         on_main_scroll: impl Fn(f32, f32) -> M + 'a,
+        on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
         on_search_toggle: impl Fn() -> M + 'a,
         on_search_input: impl Fn(String) -> M + 'a,
         on_search_step: impl Fn(SearchStep) -> M + 'a,
@@ -1286,6 +1343,7 @@ impl App {
                 on_jump_submit
             ),
             panes_row(
+                &self.pane_state,
                 self.left_mode,
                 &self.thumbnails,
                 self.bookmarks(),
@@ -1296,7 +1354,8 @@ impl App {
                 on_left_scroll,
                 on_left_click,
                 on_main_scroll,
-                on_zoom
+                on_zoom,
+                on_pane_resize
             )
         ]
         .width(Length::Fill)
@@ -1304,16 +1363,45 @@ impl App {
     }
 }
 
+/// The pane split's ratio for the left pane's `width` in pixels (task
+/// 064): the width against `LEFT_WIDTH_REFERENCE`, clamped so that, at
+/// the reference width, neither pane falls below `MIN_LEFT_PANE_WIDTH`.
+fn left_width_ratio(width: f32) -> f32 {
+    (width / LEFT_WIDTH_REFERENCE).clamp(
+        MIN_LEFT_PANE_WIDTH / LEFT_WIDTH_REFERENCE,
+        1.0 - MIN_LEFT_PANE_WIDTH / LEFT_WIDTH_REFERENCE,
+    )
+}
+
+/// The pane split that lays the two panes out (task 064): the left
+/// pane, then the main pane, divided by one vertical split at `ratio`.
+/// The pane roles are the grid's per-pane state, so the grid's content
+/// builder picks each pane's content by role; the grid's own pane ids
+/// are deterministic (`Pane::Left` first, `Pane::Main` second) but are
+/// not what the view matches on.
+fn build_pane_state(ratio: f32) -> pane_grid::State<Pane> {
+    pane_grid::State::with_configuration(pane_grid::Configuration::Split {
+        axis: pane_grid::Axis::Vertical,
+        ratio,
+        a: Box::new(pane_grid::Configuration::Pane(Pane::Left)),
+        b: Box::new(pane_grid::Configuration::Pane(Pane::Main)),
+    })
+}
+
 /// Horizontal split: narrow left pane (page previews or the bookmark
-/// list, per `mode`), wider main pane. `matches` are the active search's
-/// results, highlighted in the main pane.
-// The panes' state slices plus one closure per interactive widget; a
-// parameter struct would hide the wiring this function exists to show.
+/// list, per `mode`), wider main pane, divided by the divider the user
+/// can drag to resize the left pane (task 064) — the drag reports
+/// through `on_pane_resize`. `matches` are the active search's results,
+/// highlighted in the main pane.
+// The pane split plus the panes' state slices, one closure per
+// interactive widget; a parameter struct would hide the wiring this
+// function exists to show.
 #[allow(
     clippy::too_many_arguments,
-    reason = "pane state slices plus one closure per interactive widget"
+    reason = "pane split, pane state slices, one closure per interactive widget"
 )]
 fn panes_row<'a, M: 'a + Clone>(
+    pane_state: &'a pane_grid::State<Pane>,
     mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
@@ -1325,20 +1413,46 @@ fn panes_row<'a, M: 'a + Clone>(
     on_left_click: impl Fn(usize) -> M + 'a,
     on_main_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
-) -> Row<'a, M> {
-    row![
-        left_view::left_view(
-            mode,
-            thumbnails,
-            bookmarks,
-            current_page,
-            on_left_scroll,
-            on_left_click
-        ),
-        main_view::main_view(pages, matches, zoom, on_main_scroll, on_zoom)
-    ]
-    .height(Length::Fill)
-    .spacing(10)
+    on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
+) -> pane_grid::PaneGrid<'a, M> {
+    // The grid's content builder is `Fn`, called once per pane, so each
+    // pane's closures are shared — built again per pane, but the
+    // closures themselves are called only to forward.
+    let left_scroll = Rc::new(on_left_scroll);
+    let left_click = Rc::new(on_left_click);
+    let main_scroll = Rc::new(on_main_scroll);
+    let zoom_change = Rc::new(on_zoom);
+
+    pane_grid::PaneGrid::new(pane_state, move |_, role, _| match role {
+        Pane::Left => {
+            // Each closure owns its `Rc` (a per-build clone), so it can
+            // outlive this builder's body: the built pane keeps it.
+            let scroll = Rc::clone(&left_scroll);
+            let click = Rc::clone(&left_click);
+            pane_grid::Content::new(left_view::left_view(
+                mode,
+                thumbnails,
+                bookmarks,
+                current_page,
+                move |offset, viewport_height| scroll(offset, viewport_height),
+                move |page| click(page),
+            ))
+        }
+        Pane::Main => {
+            let scroll = Rc::clone(&main_scroll);
+            let zoom_change = Rc::clone(&zoom_change);
+            pane_grid::Content::new(main_view::main_view(
+                pages,
+                matches,
+                zoom,
+                move |offset, viewport_height| scroll(offset, viewport_height),
+                move |change| zoom_change(change),
+            ))
+        }
+    })
+    .spacing(PANE_ROW_SPACING)
+    .min_size(MIN_LEFT_PANE_WIDTH)
+    .on_resize(PANE_DIVIDER_LEEWAY, on_pane_resize)
 }
 
 pub(crate) fn pane_style(color: Color) -> container::Style {
@@ -1387,10 +1501,23 @@ pub(crate) const ZOOM_RESET: f32 = 1.0;
 /// The render scale of the left pane's thumbnails (1.0 = 72 dpi); shared
 /// by main.rs's render task and `App::load`'s placeholders.
 pub(crate) const THUMBNAIL_SCALE: f32 = 0.5;
-/// The left pane's width in pixels (task 063): `App`'s default and the value
-/// persisted with each document's layout. The view applies the stored value
-/// only from task 064.
-pub(crate) const LEFT_PANE_WIDTH: f32 = 300.0;
+/// The left pane's default width in pixels (task 064): narrower than the old
+/// 50/50 pane split — the value a document without a stored width opens at,
+/// and `App`'s default. Persisted with each document's layout (task 063).
+pub(crate) const DEFAULT_LEFT_PANE_WIDTH: f32 = 160.0;
+/// The smallest the divider can pull the left pane (task 064): the pane
+/// split's minimum and the clamp for a hand-edited stored width.
+const MIN_LEFT_PANE_WIDTH: f32 = 80.0;
+/// The window width the left pane's stored width is measured against (task
+/// 064): the default window size. The pane split only knows ratios, so the
+/// width is converted to one against this — at the default window size the
+/// pane is exactly the stored width, and it scales with the window otherwise.
+const LEFT_WIDTH_REFERENCE: f32 = 1280.0;
+/// The grabbable band around the pane divider, on each side (task 064): the
+/// divider's hit area.
+const PANE_DIVIDER_LEEWAY: f32 = 8.0;
+/// The gap between the two panes (task 064), as the pane split's spacing.
+const PANE_ROW_SPACING: f32 = 10.0;
 /// Vertical gap between pages in the main pane.
 pub(crate) const PAGE_SPACING: u32 = 10;
 /// Vertical gap between thumbnails in the left pane.
@@ -1423,7 +1550,7 @@ mod tests {
     use super::{
         App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, Pane,
         SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING, ZOOM_RESET,
-        Zoom, parse_jump_page,
+        Zoom, left_width_ratio, parse_jump_page,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1512,6 +1639,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1542,6 +1670,139 @@ mod tests {
     }
 
     #[test]
+    fn default_left_width() {
+        // The left pane's default is the new constant — narrower than
+        // today's 50/50 pane share — and the view lays it out that way:
+        // at the simulator's 1024-px width the left pane is well under
+        // half.
+        use iced_test::selector::Target;
+        use iced_test::simulator;
+
+        let app = App::new();
+        assert_eq!(
+            app.left_width(),
+            super::DEFAULT_LEFT_PANE_WIDTH,
+            "the default is the new constant"
+        );
+        assert!(
+            app.left_width() * 2.0 < super::LEFT_WIDTH_REFERENCE,
+            "the default is narrower than the old 50/50 share"
+        );
+
+        let element = app.view(
+            || (),
+            |_| (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+        );
+        let mut ui = simulator(element);
+        let left = match ui
+            .find(Pane::Left.id())
+            .expect("the left pane's scrollable")
+        {
+            Target::Scrollable { bounds, .. } => bounds,
+            other => panic!("the left pane is not a scrollable: {other:?}"),
+        };
+        let main = match ui
+            .find(Pane::Main.id())
+            .expect("the main pane's scrollable")
+        {
+            Target::Scrollable { bounds, .. } => bounds,
+            other => panic!("the main pane is not a scrollable: {other:?}"),
+        };
+        assert!(
+            left.width < main.width,
+            "the left pane opens narrower than the main one: {left:?} vs {main:?}"
+        );
+    }
+
+    #[test]
+    fn set_left_width_clamps_to_the_panes_range() {
+        // A width below the minimum clamps up to it...
+        let mut app = App::new();
+        app.set_left_width(1.0);
+        assert_eq!(
+            app.left_width(),
+            super::MIN_LEFT_PANE_WIDTH,
+            "clamped up to the minimum"
+        );
+        // ...and one that would consume the window clamps down.
+        app.set_left_width(super::LEFT_WIDTH_REFERENCE + 100.0);
+        assert_eq!(
+            app.left_width(),
+            super::LEFT_WIDTH_REFERENCE - super::MIN_LEFT_PANE_WIDTH,
+            "clamped down to leave the main pane its minimum"
+        );
+        // A width in range lands exactly.
+        app.set_left_width(400.0);
+        assert_eq!(app.left_width(), 400.0, "in range, as is");
+    }
+
+    #[test]
+    fn left_width_ratio_round_trips_at_the_reference_width() {
+        // The ratio of a width is the width over the reference width, so
+        // the round-trip is exact at the reference...
+        assert_eq!(left_width_ratio(160.0) * super::LEFT_WIDTH_REFERENCE, 160.0);
+        // ...and the clamps keep both panes above the minimum there.
+        assert_eq!(
+            left_width_ratio(1.0),
+            super::MIN_LEFT_PANE_WIDTH / super::LEFT_WIDTH_REFERENCE,
+            "clamped up to the minimum's ratio"
+        );
+        assert_eq!(
+            left_width_ratio(super::LEFT_WIDTH_REFERENCE),
+            1.0 - super::MIN_LEFT_PANE_WIDTH / super::LEFT_WIDTH_REFERENCE,
+            "clamped down to leave the main pane its minimum"
+        );
+    }
+
+    #[test]
+    fn stored_left_width_applies() -> Result<(), crate::core::open::OpenError> {
+        // A stored left width for the fixture in a temp state file;
+        // opening the document restores it, and the pane split is
+        // rebuilt to it.
+        let file = temp_file("stored-left-width");
+        let fixture = fixture_path("sample.pdf");
+        crate::core::state::set_document(
+            &file,
+            &fixture,
+            crate::core::state::DocLayout {
+                left_width: 220.0,
+                zoom: 2.0,
+            },
+        );
+
+        let mut app = App::new();
+        app.load_state(&file);
+        app.load(
+            Arc::new(crate::core::open::open_document(&fixture)?),
+            &fixture,
+        );
+
+        assert_eq!(app.left_width(), 220.0, "the stored width is applied");
+        let ratio = match app.pane_state.layout() {
+            iced::widget::pane_grid::Node::Split { ratio, .. } => *ratio,
+            other => panic!("the panes are one split: {other:?}"),
+        };
+        assert_eq!(
+            ratio,
+            left_width_ratio(220.0),
+            "the split is the stored width's ratio"
+        );
+        finish(&file);
+        Ok(())
+    }
+
+    #[test]
     fn view_with_recents_builds_layout() {
         // The menu bar's second row is only built while the list is
         // non-empty: exercise that branch.
@@ -1555,6 +1816,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1577,6 +1839,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1597,6 +1860,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1618,6 +1882,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1641,6 +1906,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1662,6 +1928,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_, _| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
