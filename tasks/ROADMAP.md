@@ -25,3 +25,17 @@ This app should be able to:
 - **M2 — Search**: search text, iterate results, yellow highlights in the main view, jump-to-result scrolls both views, closing search clears highlights. (tasks 010–014)
 - **M3 — Bookmarks**: left-view mode switch, bookmark list sorted by page, click navigates, re-center current page when switching back. (tasks 015–019)
 - **M4 — App shell**: top menu (open file, recents), recents persisted to `$HOME/.config/provoli/recents.yaml`, UI covered by iced tests. (tasks 020–025)
+
+## V2 — a reader that scales (planned 2026-12-02)
+
+V2 makes provoli comfortable with large documents and adds the everyday
+navigation a PDF reader needs: zoom, jump-to-page, the user's own bookmarks,
+and a cleaner app shell. Search highlights keep the M2 rule — closing the
+search clears them. One rename vs V1: the PDF's outline (what V1's
+"bookmarks mode" showed) becomes the read-only *Outline* mode; *Bookmarks*
+means the user's own list.
+
+- **M5 — Large documents**: opening a big PDF no longer freezes the app; pages render on demand as the viewports scroll (viewport-driven rendering), off-screen images are evicted to bound memory, and the user can see what is still loading. (tasks 056–058)
+- **M6 — Navigation and zoom**: zoom in the main view only (buttons + Ctrl+wheel; the left view never zooms), a jump-to-page field ("current / total", upper right), page numbers under every thumbnail, window size/position plus per-document layout (left pane width, zoom) persisted in `$HOME/.config/provoli/`, and a left pane that is narrower by default and user-resizable. (tasks 059–064)
+- **M7 — App shell**: "open file" and the recents grouped into a top-left three-dots dropdown menu, a document-properties popup, and the search "N of M" counter moved to an overlay on the main pane. (tasks 065–067)
+- **M8 — Bookmarks and search**: the left pane gets three modes — Pages, Bookmarks (the user's own, per document: add the current page, remove, stored in `$HOME/.config/provoli/`), and Outline (the PDF's read-only outline) — switched by icon tabs at the top of the pane; search gains a case-sensitivity toggle. (tasks 068–071)
