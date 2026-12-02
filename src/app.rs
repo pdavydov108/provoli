@@ -58,6 +58,17 @@ pub enum Message {
     Zoom {
         change: ui::Zoom,
     },
+    /// The user typed `text` into the menu bar's jump-to-page field
+    /// (task 060): the field shows it until it is submitted or a scroll
+    /// report makes it mirror the scroll state again.
+    JumpField {
+        text: String,
+    },
+    /// The user submitted the menu bar's jump-to-page field (task 060)
+    /// with `text`: scroll both panes to the page it names.
+    JumpSubmitted {
+        text: String,
+    },
     /// The user pressed the menu bar's "Open" button: pick a file.
     OpenFile,
     /// The user chose a file to open — the picker returned `path`, or they
@@ -298,6 +309,27 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
                 None => scroll,
             }
         }
+        Message::JumpField { text } => {
+            // The field shows the typed text until a submit or a scroll
+            // report makes it mirror the scroll state again.
+            app.on_jump_field(&text);
+            Task::none()
+        }
+        Message::JumpSubmitted { text } => {
+            // The submit drops the typed text, so the field mirrors the
+            // (new) current page again.
+            app.clear_jump_field();
+            match ui::parse_jump_page(&text).and_then(|page| app.jump_to_page(page)) {
+                Some(((_, main_top), (_, left_top))) => {
+                    // Both panes land on the page (top-aligned, deduped);
+                    // their confirmation reports request the renders, as in
+                    // the search-step arm.
+                    scroll_panes_to(main_top, left_top)
+                }
+                // No document, or the text named no page: nothing to do.
+                None => Task::none(),
+            }
+        }
         Message::LeftModeToggled => match app.toggle_left_mode() {
             // Switched back to pages: recenter the previews on the current
             // page; the confirmation report is deduped, so no sync loop.
@@ -317,8 +349,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 
 /// Full window layout. The pane scrollables report the user's scrolling,
 /// the left pane reports clicked thumbnails, the menu bar reports the
-/// open-file button, the recents entries, the search field, and the left
-/// pane's mode toggle; all other messages come from the background render
+/// open-file button, the recents entries, the search field, the left
+/// pane's mode toggle, the main pane's zoom buttons, and the
+/// jump-to-page field; all other messages come from the background render
 /// task.
 pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
     app.view(
@@ -340,6 +373,8 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
         |step| Message::SearchStep { step },
         || Message::LeftModeToggled,
         |change| Message::Zoom { change },
+        |text| Message::JumpField { text },
+        |text| Message::JumpSubmitted { text },
     )
     .into()
 }
@@ -468,6 +503,8 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
         );
     }
 
@@ -490,6 +527,8 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
         Ok(())

@@ -4,7 +4,7 @@ mod left_view;
 mod main_view;
 mod menu_bar;
 
-pub use menu_bar::search_field_id;
+pub use menu_bar::{jump_field_id, search_field_id};
 
 use std::clone::Clone;
 use std::collections::BTreeSet;
@@ -51,6 +51,11 @@ pub struct App {
     recents: Vec<PathBuf>,
     /// The search field's state.
     search: SearchState,
+    /// The text the user is typing into the jump-to-page field (task
+    /// 060); `None` while the field mirrors the scroll state
+    /// (`"current / total"`). A scroll report and a submit both clear it,
+    /// so the field returns to mirroring the (new) current page.
+    jump_field: Option<String>,
     /// The left pane's in-flight scroll command, as `(the offset the pane
     /// will settle on, the viewport height it was clamped with)` (task
     /// 019): `Some` from when a scroll is commanded until its
@@ -332,6 +337,7 @@ impl App {
             bookmarks: Vec::new(),
             recents: Vec::new(),
             search: SearchState::default(),
+            jump_field: None,
             pending_left_scroll: None,
             last_left_offset: 0.0,
             last_main_offset: 0.0,
@@ -412,6 +418,30 @@ impl App {
         // in-flight recenter (see `mark_left_command`).
         self.mark_left_command(*left_top);
         Some((*main_top, *left_top))
+    }
+
+    /// The user submitted a page number to jump to (task 060).
+    ///
+    /// Clamps the 1-based `page` to `1..=total` (0 lands on the first
+    /// page, above-total on the last) and returns the offsets that put
+    /// that page's top in view in the main pane and the left pane, so both
+    /// panes land on it — the same top-aligned, deduped scroll-command
+    /// pattern as `on_search_step`. Remembers the page, so 008's
+    /// scroll-sync dedupe continues from it. `None` while no pages are
+    /// prepared (no document): there is nothing to land on.
+    pub fn jump_to_page(&mut self, page: usize) -> Option<((Pane, f32), (Pane, f32))> {
+        let total = self.pages.len();
+        if total == 0 {
+            return None;
+        }
+        let index = page.clamp(1, total) - 1;
+        let main_top = self.page_tops(Pane::Main)[index];
+        let left_top = self.page_tops(Pane::Left)[index];
+        self.current_page = index;
+        // The jump commands the left pane too: it supersedes any in-flight
+        // recenter (see `mark_left_command`).
+        self.mark_left_command(left_top);
+        Some(((Pane::Main, main_top), (Pane::Left, left_top)))
     }
 
     /// The search state, for the menu bar's view and tests.
@@ -624,6 +654,10 @@ impl App {
         offset: f32,
         viewport_height: f32,
     ) -> ScrollOutcome {
+        // A scroll report settles the panes on (maybe) a new page: the
+        // jump-to-page field mirrors the scroll state again, dropping any
+        // unsubmitted typed text (task 060).
+        self.clear_jump_field();
         self.viewport_height = Some(viewport_height);
         if pane == Pane::Main {
             // The main pane's position, whatever the report's meaning:
@@ -980,6 +1014,36 @@ impl App {
         self.zoom
     }
 
+    /// The jump-to-page field's displayed text (task 060): what the user is
+    /// typing, else `"current / total"` mirroring the scroll state; empty
+    /// while no document is loaded (the field's placeholder shows).
+    pub fn jump_field_text(&self) -> String {
+        self.jump_field
+            .clone()
+            .unwrap_or_else(|| self.page_indicator().unwrap_or_default())
+    }
+
+    /// The menu bar's jump-field text while it mirrors the scroll state
+    /// (task 060): the current page (1-based) over the document's total;
+    /// `None` while no pages are prepared.
+    pub(crate) fn page_indicator(&self) -> Option<String> {
+        let total = self.pages.len();
+        (total != 0).then(|| format!("{} / {}", self.current_page + 1, total))
+    }
+
+    /// The user typed `text` into the jump-to-page field (task 060): the
+    /// field shows it until a submit or a scroll report makes it mirror the
+    /// scroll state again.
+    pub fn on_jump_field(&mut self, text: &str) {
+        self.jump_field = Some(text.to_string());
+    }
+
+    /// Drop the jump field's typed text so it mirrors the scroll state
+    /// again (task 060): after a submit, and on every scroll report.
+    pub fn clear_jump_field(&mut self) {
+        self.jump_field = None;
+    }
+
     /// Apply `change` to the main pane's render scale (task 059).
     ///
     /// Re-prepares the main pane's pages at the new scale — fresh slots,
@@ -1029,7 +1093,10 @@ impl App {
     /// `on_left_mode_toggle` reports the left pane's mode toggle button;
     /// `on_zoom` reports the main pane's zoom changes — the menu bar's
     /// `+`/`−`/`100%` buttons and Ctrl+wheel over the main pane (both,
-    /// so the closure is `Clone`).
+    /// so the closure is `Clone`);
+    /// `on_jump_input` reports the jump-to-page field's text on every
+    /// change; `on_jump_submit` reports the field's text when the user
+    /// submits it (task 060).
     // One closure per interactive widget; bundling them would hide the
     // wiring behind a struct the rest of the crate would not use.
     #[allow(
@@ -1048,6 +1115,8 @@ impl App {
         on_search_step: impl Fn(SearchStep) -> M + 'a,
         on_left_mode_toggle: impl Fn() -> M + 'a,
         on_zoom: impl Fn(Zoom) -> M + 'a + Clone,
+        on_jump_input: impl Fn(String) -> M + 'a,
+        on_jump_submit: impl Fn(String) -> M + 'a,
     ) -> Column<'a, M> {
         column![
             menu_bar::menu_bar(
@@ -1058,7 +1127,9 @@ impl App {
                 on_zoom.clone(),
                 on_search_toggle,
                 on_search_input,
-                on_search_step
+                on_search_step,
+                on_jump_input,
+                on_jump_submit
             ),
             panes_row(
                 self.left_mode,
@@ -1125,6 +1196,16 @@ pub(crate) fn page_sizes(document: &crate::core::open::Document, scale: f32) -> 
         .collect()
 }
 
+/// The page number the jump field's `text` names (task 060): the first run
+/// of digits, or `None` while the text holds none. A submitted
+/// `"current / total"` (the user pressed Enter without editing) re-parses
+/// to the current page — a no-op jump the scroll dedupe swallows.
+pub(crate) fn parse_jump_page(text: &str) -> Option<usize> {
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let digits = text[start..].chars().take_while(|c| c.is_ascii_digit());
+    digits.collect::<String>().parse::<usize>().ok()
+}
+
 /// Background color of the side and main panes.
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
 /// The main pane's render scale when a document loads (task 059, 1.0 =
@@ -1166,7 +1247,7 @@ pub const EVICTION_BUFFER: usize = 5;
 mod tests {
     use super::{
         App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, Pane,
-        SearchState, THUMBNAIL_SPACING, ZOOM_RESET, Zoom,
+        SearchState, THUMBNAIL_SPACING, ZOOM_RESET, Zoom, parse_jump_page,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1260,6 +1341,8 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
         );
         let mut ui = simulator(element);
 
@@ -1301,6 +1384,8 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
         );
         finish(&file);
     }
@@ -1321,6 +1406,8 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
         );
     }
 
@@ -1338,6 +1425,8 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
     }
@@ -1357,6 +1446,8 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
         Ok(())
@@ -1379,6 +1470,8 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
         );
     }
 
@@ -1397,6 +1490,8 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
         Ok(())
@@ -2536,6 +2631,78 @@ mod tests {
             "a new document starts at the default zoom"
         );
         Ok(())
+    }
+
+    #[test]
+    fn jump_to_page_clamps() {
+        let mut app = three_page_app();
+        // Below 1 lands on the first page...
+        let ((_, main_top), _) = app.jump_to_page(0).expect("a jump lands");
+        assert_eq!(main_top, 0.0, "the first page's top");
+        assert_eq!(app.current_page, 0);
+        // ...and above the total on the last.
+        let _ = app.jump_to_page(99).expect("a jump lands");
+        assert_eq!(app.current_page, 2, "the last page");
+        // In range: the page itself.
+        let _ = app.jump_to_page(2).expect("a jump lands");
+        assert_eq!(app.current_page, 1);
+    }
+
+    #[test]
+    fn jump_without_document_is_noop() {
+        let mut app = App::new();
+        assert!(app.jump_to_page(1).is_none(), "nothing to land on");
+        assert_eq!(app.current_page, 0, "the page never moved");
+    }
+
+    #[test]
+    fn jump_to_page_returns_both_pane_tops() {
+        let mut app = three_page_app();
+        let ((main_pane, main_top), (left_pane, left_top)) =
+            app.jump_to_page(2).expect("the middle page");
+        // Page 2 (1-based): top 70 in both panes, the sync convention.
+        assert_eq!((main_pane, main_top), (Pane::Main, 70.0));
+        assert_eq!((left_pane, left_top), (Pane::Left, 70.0));
+        assert_eq!(app.current_page, 1, "the panes stay synced on it");
+    }
+
+    #[test]
+    fn parse_jump_page_reads_the_first_number() {
+        assert_eq!(parse_jump_page("5"), Some(5));
+        assert_eq!(
+            parse_jump_page("3 / 42"),
+            Some(3),
+            "a submitted indicator re-parses to its page"
+        );
+        assert_eq!(parse_jump_page("page 12 of 42"), Some(12));
+        assert_eq!(parse_jump_page("0"), Some(0));
+        assert_eq!(parse_jump_page(""), None);
+        assert_eq!(parse_jump_page("no digits"), None);
+    }
+
+    #[test]
+    fn jump_field_text_is_empty_without_a_document() {
+        let app = App::new();
+        assert_eq!(app.jump_field_text(), "");
+    }
+
+    #[test]
+    fn jump_field_text_mirrors_the_scroll_state() {
+        let mut app = three_page_app();
+        assert_eq!(app.jump_field_text(), "1 / 3");
+        // A scroll report moves the mirror to the page it names.
+        let _ = app.on_scrolled(Pane::Main, 75.0, 100.0);
+        assert_eq!(app.jump_field_text(), "2 / 3");
+        // Typed text overrides the mirror...
+        app.on_jump_field("7");
+        assert_eq!(app.jump_field_text(), "7");
+        // ...until a submit clears it.
+        app.clear_jump_field();
+        assert_eq!(app.jump_field_text(), "2 / 3");
+        // ...or the next scroll report does.
+        app.on_jump_field("9");
+        let _ = app.on_scrolled(Pane::Main, 150.0, 100.0);
+        assert_eq!(app.jump_field_text(), "3 / 3");
     }
 
     #[test]

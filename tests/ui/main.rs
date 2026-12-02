@@ -4,7 +4,7 @@
 //! flow; task 025 covers bookmarks and recents; task 056 covers
 //! on-demand page rendering; task 057 covers the eviction of off-screen
 //! images; task 058 covers the large-document acceptance; task 059
-//! covers the main pane's zoom.
+//! covers the main pane's zoom; task 060 covers the jump-to-page field.
 
 mod harness;
 
@@ -13,7 +13,9 @@ use std::path::PathBuf;
 
 use iced_test::{runtime, selector::Target};
 use provoli::app::{self, Message};
-use provoli::ui::{LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, search_field_id};
+use provoli::ui::{
+    App, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, jump_field_id, search_field_id,
+};
 
 /// The main-pane page indices in `messages`, as a set: the renders land
 /// in completion order (task 056), never in document order.
@@ -36,6 +38,17 @@ fn thumbnail_indices(messages: &[Message]) -> BTreeSet<usize> {
             _ => None,
         })
         .collect()
+}
+
+/// The jump-to-page field's content in the app's view (task 060):
+/// whatever text the field currently shows.
+fn jump_field_content(app: &App) -> String {
+    let mut sim = harness::view_simulator(app);
+    let field = sim.find(jump_field_id()).expect("the field is present");
+    let Target::TextInput { content, .. } = field else {
+        panic!("the field is not a text input: {field:?}")
+    };
+    content
 }
 
 /// The file names of `paths`, newest list order kept, for comparing
@@ -1064,4 +1077,86 @@ fn zoom_ignores_left_view() {
         3,
         "the rendered thumbnails are untouched"
     );
+}
+
+/// Task 060: the menu bar's jump field shows "current / total", holds
+/// the typed text, and mirrors a landing: typing and submitting a page
+/// number scrolls both panes to it.
+#[test]
+fn ui_jump_field_shows_the_page_indicator() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // The field mirrors the scroll state: page 1 of 10.
+    assert_eq!(jump_field_content(&harness.app), "1 / 10");
+
+    // Typed text overrides the mirror...
+    let _task = app::update(&mut harness.app, Message::JumpField { text: "3".into() });
+    assert_eq!(jump_field_content(&harness.app), "3");
+
+    // ...until the submit lands the panes on page 3, where the mirror
+    // moves to it.
+    let task = app::update(
+        &mut harness.app,
+        Message::JumpSubmitted { text: "3".into() },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the submit commands both panes"
+    );
+    assert_eq!(harness.app.current_page(), 2, "page 3 is current");
+    assert_eq!(
+        jump_field_content(&harness.app),
+        "3 / 10",
+        "the field mirrors the landing"
+    );
+}
+
+/// Task 060: submitting the jump field scrolls both panes to the typed
+/// page — clamping above the total to the last page — and a submit that
+/// names no page commands nothing.
+#[test]
+fn ui_jump_submit_scrolls_both_panes() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // Submit a page number: both panes are commanded to its top (the
+    // deduped search-step pattern), and the panes sync on it.
+    let task = app::update(
+        &mut harness.app,
+        Message::JumpSubmitted { text: "7".into() },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the submit commands both panes"
+    );
+    assert_eq!(harness.app.current_page(), 6, "the panes sync on page 7");
+
+    // Above the total clamps to the last page.
+    let task = app::update(
+        &mut harness.app,
+        Message::JumpSubmitted { text: "99".into() },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the clamp still commands both panes"
+    );
+    assert_eq!(
+        harness.app.current_page(),
+        9,
+        "above the total lands on the last page"
+    );
+
+    // A submit that names no page is a no-op.
+    let task = app::update(
+        &mut harness.app,
+        Message::JumpSubmitted {
+            text: "no digits".into(),
+        },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_none(),
+        "a digit-less submit commands nothing"
+    );
+    assert_eq!(harness.app.current_page(), 9, "the panes did not move");
 }
