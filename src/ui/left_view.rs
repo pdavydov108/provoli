@@ -3,6 +3,7 @@
 use std::clone::Clone;
 
 use iced::Length;
+use iced::alignment::Horizontal;
 use iced::mouse::Interaction;
 use iced::widget::Column;
 use iced::widget::MouseArea;
@@ -12,7 +13,8 @@ use iced::widget::scrollable::{Scrollable, Viewport};
 use iced::widget::{row, space, text};
 
 use super::{
-    BOOKMARK_SPACING, LeftMode, PANE_COLOR, Pane, THUMBNAIL_SPACING, ThumbnailState, pane_style,
+    BOOKMARK_SPACING, LeftMode, PANE_COLOR, Pane, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT,
+    THUMBNAIL_SPACING, ThumbnailState, pane_style,
 };
 
 /// The fill of a pending thumbnail's loading indicator: the same light
@@ -23,22 +25,40 @@ const PENDING_THUMBNAIL_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 
 /// gray as the main pane's note (main_view.rs's
 /// `PENDING_PAGE_TEXT_COLOR`), so the two panes read consistently.
 const PENDING_THUMBNAIL_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 0x8f);
+/// The color of a thumbnail's page number (task 061): the same muted
+/// gray as the pending note, so the numbers read as secondary to the
+/// thumbnails.
+const THUMBNAIL_NUMBER_COLOR: iced::Color = PENDING_THUMBNAIL_TEXT_COLOR;
+/// The color of the current page's number (task 061): bright, so the
+/// current page's entry stands out from the others.
+const CURRENT_THUMBNAIL_NUMBER_COLOR: iced::Color = iced::Color::from_rgb8(0xe0, 0xe0, 0xe0);
+/// The fill of the chip behind the current page's number (task 061):
+/// brighter than the pane, so the chip reads as a highlight.
+const CURRENT_THUMBNAIL_CHIP_COLOR: iced::Color = iced::Color::from_rgb8(0x3a, 0x3a, 0x3a);
+
+/// The [`Id`](iced::widget::Id) of the chip behind the current page's
+/// number (task 061), used to find the highlight in the tests.
+pub fn current_thumbnail_number_id() -> iced::widget::Id {
+    iced::widget::Id::new("current-thumbnail-number")
+}
 
 /// The left pane. In `Pages` mode: one thumbnail per page as a
-/// continuous scrollable column. In `Bookmarks` mode: one entry per
-/// bookmark — its title and the page it points to, sorted by page, or a
-/// "No bookmarks" note while the document has none. Both modes share the
-/// same scrollable with the same stable id, so iced keeps its state —
-/// including the scroll position, which is clamped only at render time —
-/// and toggling back restores the thumbnails where the user left them.
-/// `on_scroll` reports the user's scroll offset in pixels from the top
-/// of the content, and the pane's viewport height; `on_click` reports the
-/// page index of a clicked thumbnail, or the page a clicked bookmark
-/// points to.
+/// continuous scrollable column, each with its 1-based page number under
+/// it — the current page's number bright, on a chip (task 061). In
+/// `Bookmarks` mode: one entry per bookmark — its title and the page it
+/// points to, sorted by page, or a "No bookmarks" note while the
+/// document has none. Both modes share the same scrollable with the same
+/// stable id, so iced keeps its state — including the scroll position,
+/// which is clamped only at render time — and toggling back restores the
+/// thumbnails where the user left them. `on_scroll` reports the user's
+/// scroll offset in pixels from the top of the content, and the pane's
+/// viewport height; `on_click` reports the page index of a clicked
+/// thumbnail, or the page a clicked bookmark points to.
 pub fn left_view<'a, M: 'a + Clone>(
     mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
+    current_page: usize,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
 ) -> Container<'a, M> {
@@ -47,7 +67,9 @@ pub fn left_view<'a, M: 'a + Clone>(
             let thumbnails: Vec<iced::Element<'a, M>> = thumbnails
                 .iter()
                 .enumerate()
-                .map(|(index, thumbnail)| thumbnail_element(thumbnail, index + 1, on_click(index)))
+                .map(|(index, thumbnail)| {
+                    thumbnail_element(thumbnail, index + 1, index == current_page, on_click(index))
+                })
                 .collect();
             Column::with_children(thumbnails)
                 .spacing(THUMBNAIL_SPACING)
@@ -101,14 +123,17 @@ fn bookmark_entry<'a, M: 'a + Clone>(
         .into()
 }
 
-/// One thumbnail: its image at the rendered pixel size once rendered, or a
-/// subtle loading fill with the page's 1-based number (task 058) that
-/// reserves its space while the background render runs, so a
-/// not-yet-rendered thumbnail is distinguishable from an empty pane. The
-/// column centers it horizontally. Clicking it emits `on_press`.
+/// One thumbnail entry: the thumbnail — its image at the rendered pixel
+/// size once rendered, or a subtle loading fill with the page's 1-based
+/// number (task 058) that reserves its space while the background render
+/// runs, so a not-yet-rendered thumbnail is distinguishable from an empty
+/// pane — and, under it, the page's 1-based number (task 061). The
+/// column centers both horizontally. Clicking the thumbnail emits
+/// `on_press`.
 fn thumbnail_element<'a, M: 'a + Clone>(
     thumbnail: &'a ThumbnailState,
-    page: usize,
+    page_number: usize,
+    is_current: bool,
     on_press: M,
 ) -> iced::Element<'a, M> {
     let width = Length::Fixed(thumbnail.width as f32);
@@ -123,7 +148,7 @@ fn thumbnail_element<'a, M: 'a + Clone>(
             // The note is smaller than the main pane's (16 px): 16 would
             // be ~4x larger relative to a 306-px thumbnail than to the
             // 1224-px main page (the 052 proportion).
-            let note = text(format!("Page {page} — loading…"))
+            let note = text(format!("Page {page_number} — loading…"))
                 .size(12)
                 .color(PENDING_THUMBNAIL_TEXT_COLOR);
             Container::new(note)
@@ -135,11 +160,41 @@ fn thumbnail_element<'a, M: 'a + Clone>(
                 .into()
         }
     };
-    MouseArea::new(content)
+    let clickable = MouseArea::new(content)
         .on_press(on_press)
         // A clickable row: show the pointer cursor on hover.
-        .interaction(Interaction::Pointer)
+        .interaction(Interaction::Pointer);
+    Column::with_capacity(2)
+        .push(clickable)
+        .push(page_number_element(page_number, is_current))
+        .spacing(THUMBNAIL_NUMBER_GAP)
+        .align_x(Horizontal::Center)
         .into()
+}
+
+/// The page number under a thumbnail (task 061): the 1-based `number`,
+/// muted — or, for the current page, bright, on a chip: the visual
+/// distinction that follows the scroll state. The number's height is
+/// fixed, so the entry's height — and with it the left pane's scroll
+/// geometry — is exact and uniform; the chip is zero-padding, so its
+/// layout equals the number's and the distinction adds no height.
+fn page_number_element<'a, M: 'a + Clone>(number: usize, is_current: bool) -> iced::Element<'a, M> {
+    let number_text = text(format!("{number}"))
+        .size(11)
+        .height(THUMBNAIL_NUMBER_HEIGHT)
+        .color(if is_current {
+            CURRENT_THUMBNAIL_NUMBER_COLOR
+        } else {
+            THUMBNAIL_NUMBER_COLOR
+        });
+    if is_current {
+        Container::new(number_text)
+            .id(current_thumbnail_number_id())
+            .style(|_| pane_style(CURRENT_THUMBNAIL_CHIP_COLOR))
+            .into()
+    } else {
+        number_text.into()
+    }
 }
 
 #[cfg(test)]
@@ -179,19 +234,26 @@ mod tests {
     #[test]
     fn left_view_with_rendered_thumbnail() {
         let thumbnails = [rendered(2, 2)];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_, _| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], 0, |_, _| (), |_| ());
     }
 
     #[test]
     fn left_view_with_pending_thumbnail() {
         let thumbnails = [pending(2, 2)];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_, _| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], 0, |_, _| (), |_| ());
     }
 
     #[test]
     fn left_view_without_thumbnails() {
         let thumbnails: [ThumbnailState; 0] = [];
-        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], |_, _| (), |_| ());
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], 0, |_, _| (), |_| ());
+    }
+
+    #[test]
+    fn left_view_marks_the_last_page_current() {
+        // The distinction follows the current page, whatever it is.
+        let thumbnails = [rendered(2, 2), rendered(2, 2), rendered(2, 2)];
+        let _pane = left_view(LeftMode::Pages, &thumbnails, &[], 2, |_, _| (), |_| ());
     }
 
     #[test]
@@ -205,6 +267,7 @@ mod tests {
             LeftMode::Bookmarks,
             &thumbnails,
             &bookmarks,
+            0,
             |_, _| (),
             |_| (),
         );
@@ -218,8 +281,16 @@ mod tests {
             LeftMode::Bookmarks,
             &thumbnails,
             &bookmarks,
+            0,
             |_, _| (),
             |_| (),
         );
+    }
+
+    #[test]
+    fn current_thumbnail_number_id_is_stable() {
+        // The tests find the highlight by this exact id: repeated calls
+        // must return the same id.
+        assert_eq!(current_thumbnail_number_id(), current_thumbnail_number_id());
     }
 }

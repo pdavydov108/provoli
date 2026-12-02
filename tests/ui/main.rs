@@ -4,7 +4,8 @@
 //! flow; task 025 covers bookmarks and recents; task 056 covers
 //! on-demand page rendering; task 057 covers the eviction of off-screen
 //! images; task 058 covers the large-document acceptance; task 059
-//! covers the main pane's zoom; task 060 covers the jump-to-page field.
+//! covers the main pane's zoom; task 060 covers the jump-to-page field;
+//! task 061 covers the page numbers under the thumbnails.
 
 mod harness;
 
@@ -14,7 +15,8 @@ use std::path::PathBuf;
 use iced_test::{runtime, selector::Target};
 use provoli::app::{self, Message};
 use provoli::ui::{
-    App, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, jump_field_id, search_field_id,
+    App, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, current_thumbnail_number_id,
+    jump_field_id, search_field_id,
 };
 
 /// The main-pane page indices in `messages`, as a set: the renders land
@@ -103,9 +105,11 @@ fn ui_open_renders_pages() {
         "settled at the top"
     );
     let (content, _) = harness::pane_content(&mut sim, Pane::Left);
+    // Each entry is the thumbnail plus the 16-px page-number line under
+    // it (task 061): the number's 2-px gap and its fixed 14-px height.
     assert_eq!(
         content.height,
-        2.0 * 396.0 + 10.0,
+        2.0 * (396.0 + 2.0 + 14.0) + 10.0,
         "the left pane's content is the thumbnail column"
     );
 }
@@ -1048,14 +1052,14 @@ fn zoom_ignores_left_view() {
     harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(harness.app.thumbnails_rendered(), 3);
 
-    // The left pane's content: the thumbnail column, 396 px each, 10
-    // apart.
+    // The left pane's content: the thumbnail column, each entry 396 px
+    // plus the 16-px page-number line under it (task 061), 10 apart.
     let before = {
         let mut sim = harness::view_simulator(&harness.app);
         let (left, _) = harness::pane_content(&mut sim, Pane::Left);
         left.height
     };
-    assert_eq!(before, 10.0 * 396.0 + 9.0 * 10.0);
+    assert_eq!(before, 10.0 * (396.0 + 2.0 + 14.0) + 9.0 * 10.0);
 
     let task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
     let rendered = harness::feed_task(&mut harness.app, task);
@@ -1159,4 +1163,104 @@ fn ui_jump_submit_scrolls_both_panes() {
         "a digit-less submit commands nothing"
     );
     assert_eq!(harness.app.current_page(), 9, "the panes did not move");
+}
+
+/// Task 061: each thumbnail in the left pane is followed by its 1-based
+/// page number: the numbers are the pages' 1-based indices, under their
+/// thumbnails, stacked one entry apart.
+#[test]
+fn thumbnails_show_page_numbers() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    let mut sim = harness::view_simulator(&harness.app);
+    // The fixture's two pages: "1" and "2", each unique in pages mode —
+    // the pending notes are "Page N — loading…", the jump field is a
+    // text input.
+    let first = sim.find("1").expect("the first page's number");
+    let second = sim.find("2").expect("the second page's number");
+
+    // The first number sits under the first thumbnail: its top is the
+    // thumbnail's bottom plus the 2-px gap, the content's top while
+    // nothing is scrolled. The fixture's thumbnails are 396 px tall.
+    let (content, translation) = harness::pane_content(&mut sim, Pane::Left);
+    assert_eq!(translation, iced::Vector::new(0.0, 0.0), "nothing scrolled");
+    assert_eq!(
+        first.bounds().y,
+        content.y + 396.0 + 2.0,
+        "the number is under its thumbnail"
+    );
+    // The numbers stack one entry apart, in the left pane's own
+    // geometry: the entry pitch its tops name.
+    let tops = harness.app.page_tops(Pane::Left);
+    assert_eq!(
+        second.bounds().y - first.bounds().y,
+        tops[1] - tops[0],
+        "the numbers are one entry row apart"
+    );
+    // Centered on the column, like the thumbnails.
+    assert_eq!(
+        first.bounds().center().x,
+        second.bounds().center().x,
+        "the numbers share the column's center line"
+    );
+}
+
+/// Task 061: the current page's number is visually distinguished: at
+/// boot the chip is under page 1's number, and clicking page 2's
+/// thumbnail moves it under page 2's.
+#[test]
+fn current_page_thumbnail_highlighted() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // At boot page 1 is current: the chip wraps its number — zero
+    // padding, so the chip and the number have the same bounds — and
+    // nothing else.
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        let chip_target = sim
+            .find(current_thumbnail_number_id())
+            .expect("the chip is present");
+        assert!(
+            matches!(chip_target, Target::Container { .. }),
+            "the chip is a container: {chip_target:?}"
+        );
+        let chip = chip_target.bounds();
+        assert_eq!(
+            chip,
+            sim.find("1").expect("page 1's number").bounds(),
+            "the chip wraps page 1's number"
+        );
+        assert_ne!(
+            chip,
+            sim.find("2").expect("page 2's number").bounds(),
+            "page 2's number is not highlighted"
+        );
+    }
+
+    // Clicking page 2's thumbnail makes it current, and the highlight
+    // moves with it.
+    let task = app::update(&mut harness.app, Message::ThumbnailClicked { page: 1 });
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the click commands the panes"
+    );
+    assert_eq!(harness.app.current_page(), 1, "page 2 is current");
+
+    let mut sim = harness::view_simulator(&harness.app);
+    let chip = sim
+        .find(current_thumbnail_number_id())
+        .expect("the chip is present")
+        .bounds();
+    assert_eq!(
+        chip,
+        sim.find("2").expect("page 2's number").bounds(),
+        "the chip wraps page 2's number"
+    );
+    assert_ne!(
+        chip,
+        sim.find("1").expect("page 1's number").bounds(),
+        "page 1's number is no longer highlighted"
+    );
 }
