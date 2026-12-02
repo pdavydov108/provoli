@@ -20,6 +20,10 @@ noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
 # Direct dep for the `#[derive(Serialize, Deserialize)]` on the layout
 # state (task 062): already in the tree via noyalib — no new crates.
 serde = { version = "1", features = ["derive"] }
+# The three-dots file menu (task 065): iced 0.14 has no menu widget.
+# `menu`/`quad` features add zero extra dependencies; iced_aw 0.14.1 is
+# built for iced 0.14 (matches the lockfile).
+iced_aw = { version = "0.14", default-features = false, features = ["menu", "quad"] }
 
 [dev-dependencies]
 # The iced `tester` feature only wires the GUI record harness into

@@ -6,7 +6,8 @@
 //! images; task 058 covers the large-document acceptance; task 059
 //! covers the main pane's zoom; task 060 covers the jump-to-page field;
 //! task 061 covers the page numbers under the thumbnails; task 064
-//! covers the resizable pane divider.
+//! covers the resizable pane divider; task 065 covers the three-dots
+//! file menu.
 
 mod harness;
 
@@ -767,21 +768,22 @@ fn ui_preview_recenter() {
     );
 }
 
-/// Opening a file records it in the recents, the menu lists the recents,
-/// and pressing a listed file reopens it.
+/// Opening a file records it in the recents, the file menu lists the
+/// recents (task 065), and pressing a listed file reopens it.
 #[test]
 fn ui_recents_roundtrip() {
     let sample = harness::fixtures_dir().join("sample.pdf");
     let bookmarks = harness::fixtures_dir().join("bookmarks.pdf");
 
-    // Booting records the file: the menu's recents row lists it.
+    // Booting records the file: the file menu lists it.
     let mut harness = harness::Harness::boot("sample.pdf");
     assert_eq!(file_names(harness.app.recents()), ["sample.pdf"]);
     {
         let mut sim = harness::view_simulator(&harness.app);
+        sim.click("⋮").expect("the file menu's trigger");
         assert!(
             sim.find("sample.pdf").is_ok(),
-            "the recents row lists the open file"
+            "the file menu lists the open file"
         );
     }
 
@@ -803,6 +805,7 @@ fn ui_recents_roundtrip() {
     );
     {
         let mut sim = harness::view_simulator(&harness.app);
+        sim.click("⋮").expect("the file menu's trigger");
         assert!(sim.find("bookmarks.pdf").is_ok());
         assert!(sim.find("sample.pdf").is_ok());
     }
@@ -811,6 +814,7 @@ fn ui_recents_roundtrip() {
     // open, and the real `update` loads the document, moving the file to
     // the front again.
     let mut sim = harness::view_simulator(&harness.app);
+    sim.click("⋮").expect("the file menu's trigger");
     sim.click("sample.pdf").expect("the listed file");
     let messages = sim.into_messages().collect::<Vec<_>>();
     let [Message::FileChosen { path }] = messages.as_slice() else {
@@ -871,8 +875,10 @@ fn ui_recents_cap() {
         ]
     );
 
-    // The menu row shows exactly those: the evicted files are gone.
+    // The file menu (task 065) shows exactly those: the evicted files
+    // are gone.
     let mut sim = harness::view_simulator(&harness.app);
+    sim.click("⋮").expect("the file menu's trigger");
     for name in [
         "recent-6.pdf",
         "recent-5.pdf",
@@ -1340,5 +1346,50 @@ fn divider_drag_resizes_the_left_pane() {
         "the pane is wider in the view: {} -> {}",
         before_bounds.width,
         after.width
+    );
+}
+
+/// Task 065: the file menu's recent entries — pressing one reports the
+/// open flow for that file (the same `FileChosen` the picker returns),
+/// and feeding it to the real `update` opens the file.
+#[test]
+fn file_menu_recent_opens_the_file() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // A second recent, so the menu lists more than the loaded document.
+    let sample = harness::fixtures_dir().join("sample.pdf");
+    harness.app.record_recent(&harness::recents_file(), &sample);
+
+    // Open the file menu and press the recent entry: it reports exactly
+    // the open message naming that file — nothing else, the trigger's
+    // own press reports no message.
+    let messages: Vec<Message> = {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.click("⋮").expect("the file menu's trigger");
+        sim.click("sample.pdf").expect("the recent entry");
+        sim.into_messages().collect()
+    };
+    let [Message::FileChosen { path }] = messages.as_slice() else {
+        panic!(
+            "the recent press reports exactly the open message, got {} message(s)",
+            messages.len()
+        );
+    };
+    assert_eq!(path, &sample, "the press names the pressed recent");
+
+    // The real `update` opens the file: a successful open records it, so
+    // it ends up first in the recents.
+    let task = app::update(
+        &mut harness.app,
+        Message::FileChosen {
+            path: sample.clone(),
+        },
+    );
+    harness::feed_task(&mut harness.app, task);
+    assert_eq!(
+        harness.app.recents().first(),
+        Some(&sample),
+        "the press opened sample.pdf"
     );
 }

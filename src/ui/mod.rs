@@ -402,7 +402,7 @@ impl App {
     /// search, bookmarks, or in-flight scroll command — nothing may span two
     /// documents), the panes are prepared for the document's pages, and it is
     /// stored for text search and bookmarks. Shared by startup (main.rs opens
-    /// the CLI argument) and the menu's "Open" button.
+    /// the CLI argument) and the file menu (task 065).
     ///
     /// The persisted layout spans document swaps (task 063): the window
     /// layout and the per-document layouts survive the reset, the outgoing
@@ -1287,8 +1287,8 @@ impl App {
 
     /// Full window layout: menu bar on top, left and main panes below,
     /// the panes in their draggable split (task 064).
-    /// `on_open` reports the open-file button;
-    /// `on_recent` reports a pressed recents entry;
+    /// `on_open` reports the file menu's "Open file…" entry;
+    /// `on_recent` reports a pressed recent entry;
     /// `on_left_scroll` and `on_main_scroll` report a pane's scroll
     /// offset in pixels from the top of its content and the pane's
     /// viewport height — a user scroll or the pane's own report when its
@@ -1627,7 +1627,7 @@ mod tests {
 
     #[test]
     fn view_builds_layout() {
-        // A headless build of the real view: the menu bar's buttons and
+        // A headless build of the real view: the menu bar's controls and
         // the two pane scrollables, each under its own stable id.
         use iced_test::selector::Target;
         use iced_test::simulator;
@@ -1650,10 +1650,12 @@ mod tests {
         );
         let mut ui = simulator(element);
 
-        // The menu bar: the open-file button, the left pane's mode
-        // toggle (labelled for the mode a press switches to), and the
-        // button that opens the search.
-        assert!(ui.find("Open").is_ok(), "open-file button");
+        // The menu bar: the file menu's trigger (task 065), the left
+        // pane's mode toggle (labelled for the mode a press switches to),
+        // and the button that opens the search. The menu's entries are
+        // not in the tree while the menu is closed.
+        assert!(ui.find("⋮").is_ok(), "file menu trigger");
+        assert!(ui.find("Open file…").is_err(), "menu closed");
         assert!(ui.find("Bookmarks").is_ok(), "mode toggle button");
         assert!(ui.find("Search").is_ok(), "search button");
 
@@ -1667,6 +1669,135 @@ mod tests {
             matches!(ui.find(Pane::Left.id()), Ok(Target::Scrollable { .. })),
             "left pane scrollable"
         );
+    }
+
+    #[test]
+    fn file_menu_items() {
+        // The file menu (task 065) lists "Open file…" and the recent
+        // files — up to 5, newest first. Record 6: the core keeps the
+        // newest 5, and the menu lists exactly those, in order.
+        use iced_test::simulator;
+
+        let file = temp_file("file-menu-items");
+        let mut app = App::new();
+        for name in [
+            "oldest.pdf",
+            "sixth.pdf",
+            "fifth.pdf",
+            "fourth.pdf",
+            "third.pdf",
+            "newest.pdf",
+        ] {
+            app.record_recent(&file, Path::new(name));
+        }
+
+        let element = app.view(
+            || (),
+            |_| (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+        );
+        let mut ui = simulator(element);
+        ui.click("⋮").expect("the file menu's trigger");
+
+        assert!(
+            ui.find("Open file…").is_ok(),
+            "the menu opens with Open file…"
+        );
+        // The 5 the core keeps, newest first...
+        let mut previous = ui
+            .find("newest.pdf")
+            .expect("the newest recent is listed")
+            .bounds();
+        for name in ["third.pdf", "fourth.pdf", "fifth.pdf", "sixth.pdf"] {
+            let bounds = ui.find(name).expect(name).bounds();
+            assert!(
+                bounds.y > previous.y,
+                "{name} lists below the newer entries: {previous:?} vs {bounds:?}"
+            );
+            previous = bounds;
+        }
+        assert!(
+            ui.find("oldest.pdf").is_err(),
+            "the 6th recent is dropped from the list"
+        );
+        finish(&file);
+    }
+
+    #[test]
+    fn file_menu_without_recents() {
+        // With no recent files (task 065) — no document open — the file
+        // menu holds only "Open file…".
+        use iced_test::simulator;
+
+        let app = App::new();
+        let element = app.view(
+            || (),
+            |_| (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+        );
+        let mut ui = simulator(element);
+        ui.click("⋮").expect("the file menu's trigger");
+
+        assert!(
+            ui.find("Open file…").is_ok(),
+            "the menu opens with Open file…"
+        );
+        assert!(
+            ui.find("sample.pdf").is_err(),
+            "no recent entries are listed"
+        );
+    }
+
+    #[test]
+    fn file_menu_opens_picker() {
+        // Pressing "Open file…" in the file menu (task 065) reports the
+        // open-file message — the picker flow the old button had — and
+        // nothing else: the trigger's press reports no message of its
+        // own.
+        use iced_test::simulator;
+
+        let app = App::new();
+        let element = app.view(
+            || "open",
+            |_| "recent",
+            |_, _| "scrolled_left",
+            |_| "thumbnail",
+            |_, _| "scrolled_main",
+            |_| "pane_resized",
+            || "search_toggled",
+            |_| "input",
+            |_| "step",
+            || "mode_toggled",
+            |_| "zoom",
+            |_| "jump_input",
+            |_| "jump_submit",
+        );
+        let mut ui = simulator(element);
+        ui.click("⋮").expect("the file menu's trigger");
+        ui.click("Open file…").expect("the entry");
+
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        assert_eq!(messages, vec!["open"]);
     }
 
     #[test]
@@ -1800,32 +1931,6 @@ mod tests {
         );
         finish(&file);
         Ok(())
-    }
-
-    #[test]
-    fn view_with_recents_builds_layout() {
-        // The menu bar's second row is only built while the list is
-        // non-empty: exercise that branch.
-        let file = temp_file("view-recents");
-        let mut app = App::new();
-        app.record_recent(&file, Path::new("/tmp/provoli-a.pdf"));
-
-        let _element = app.view(
-            || (),
-            |_| (),
-            |_, _| (),
-            |_| (),
-            |_, _| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-        );
-        finish(&file);
     }
 
     #[test]

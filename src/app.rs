@@ -15,8 +15,8 @@ use crate::core;
 use crate::ui::{self, THUMBNAIL_SCALE};
 
 /// A page, a thumbnail, the user's scroll, a clicked thumbnail, the
-/// search field, the left pane's mode toggle, or the open-file button
-/// and the file picker's result.
+/// search field, the left pane's mode toggle, or the file menu
+/// (task 065) and the file picker's result.
 #[derive(Clone)]
 pub enum Message {
     PageRendered {
@@ -70,7 +70,8 @@ pub enum Message {
     JumpSubmitted {
         text: String,
     },
-    /// The user pressed the menu bar's "Open" button: pick a file.
+    /// The user pressed the file menu's "Open file…" entry (task 065):
+    /// pick a file.
     OpenFile,
     /// The user chose a file to open — the picker returned `path`, or they
     /// pressed a recent-files entry: open it, replacing the loaded document.
@@ -106,8 +107,8 @@ const SAVE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// App state at startup: the document named by the first command-line
 /// argument, with its images rendering in the background. With no
-/// argument the app starts empty: the menu bar's "Open" button is the
-/// way in.
+/// argument the app starts empty: the file menu's "Open file…" entry is
+/// the way in.
 pub fn boot() -> (ui::App, Task<Message>) {
     match std::env::args().nth(1) {
         Some(argument) => boot_with(&PathBuf::from(argument)),
@@ -116,7 +117,7 @@ pub fn boot() -> (ui::App, Task<Message>) {
 }
 
 /// The app with no document: the recent-files list loaded for display, the
-/// layout state loaded, and the menu bar's "Open" button the way in.
+/// layout state loaded, and the file menu's "Open file…" entry the way in.
 fn empty_app() -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
     app.load_recents(&recents_file());
@@ -454,11 +455,10 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 }
 
 /// Full window layout. The pane scrollables report the user's scrolling,
-/// the left pane reports clicked thumbnails, the menu bar reports the
-/// open-file button, the recents entries, the search field, the left
-/// pane's mode toggle, the main pane's zoom buttons, and the
-/// jump-to-page field; all other messages come from the background render
-/// task.
+/// the left pane reports clicked thumbnails, the file menu reports its
+/// "Open file…" and recent entries, the search field, the left pane's
+/// mode toggle, the main pane's zoom buttons, and the jump-to-page
+/// field; all other messages come from the background render task.
 pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
     app.view(
         || Message::OpenFile,
