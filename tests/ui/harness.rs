@@ -163,6 +163,30 @@ pub fn wheel(sim: Simulator<'_, Message>, pane: Pane, pixels: f32) -> Vec<Messag
     sim.into_messages().collect()
 }
 
+/// Ctrl+wheel `zoom` over `pane`'s center (positive zooms in) and
+/// return the messages the view produced. The Ctrl state is set in the
+/// same simulation as the wheel, so the wrapper sees the held key: the
+/// wheel is consumed as a zoom (task 059), never a scroll. Consumes the
+/// simulator, as `wheel` does.
+pub fn ctrl_wheel(sim: Simulator<'_, Message>, pane: Pane, zoom: f32) -> Vec<Message> {
+    let mut sim = sim;
+    let target = pane_scrollable(&mut sim, pane);
+    let Target::Scrollable { bounds, .. } = target else {
+        // `pane_scrollable` selects the pane's scrollable.
+        unreachable!()
+    };
+    sim.point_at(bounds.center());
+    sim.simulate([
+        iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+            iced::keyboard::Modifiers::CTRL,
+        )),
+        iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+            delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: zoom },
+        }),
+    ]);
+    sim.into_messages().collect()
+}
+
 /// Wheel `pixels` over `pane`'s center and return the report's
 /// `(offset, viewport_height)`: the wheel event reaches the real view,
 /// which reports its new offset as a single `Scrolled` naming `pane`.

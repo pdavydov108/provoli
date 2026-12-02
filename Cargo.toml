@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-iced = { version = "0.14", features = ["canvas", "image"] }
+# `advanced` exposes the custom-widget API (`Widget`, tree state) the
+# Ctrl+wheel zoom wrapper needs (task 059): a re-export gate only — it
+# enables no new crates.
+iced = { version = "0.14", features = ["advanced", "canvas", "image"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3"
 pdf_oxide = { version = "0.3.78", features = ["rendering"] }

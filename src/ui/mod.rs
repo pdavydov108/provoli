@@ -32,6 +32,12 @@ pub struct App {
     /// space, so either report names it, and re-centering (task 019) needs
     /// it to place the current page in the middle of the left viewport.
     viewport_height: Option<f32>,
+    /// The main pane's render scale (task 059, 1.0 = 72 dpi): the user's
+    /// zoom, clamped to `[MIN_ZOOM, MAX_ZOOM]` by `set_zoom`. The left
+    /// pane never zooms — its thumbnails stay at `THUMBNAIL_SCALE`.
+    /// Reset to `DEFAULT_ZOOM` by every `load` (persisting the zoom is
+    /// task 063).
+    zoom: f32,
     /// The open document, kept for text search and bookmarks. `None`
     /// while none is loaded; the background render task holds the other
     /// `Arc`.
@@ -88,6 +94,18 @@ pub struct App {
     requested_pages: BTreeSet<usize>,
     /// The left pane's thumbnails that are rendered or rendering.
     requested_thumbnails: BTreeSet<usize>,
+}
+
+/// A change to the main pane's render scale (task 059), from the menu
+/// bar's zoom buttons or Ctrl+wheel over the main pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zoom {
+    /// Grow the scale by `ZOOM_STEP`.
+    In,
+    /// Shrink the scale by `ZOOM_STEP`.
+    Out,
+    /// Reset to 100% (`ZOOM_RESET`).
+    Reset,
 }
 
 /// Which direction to step through the search results.
@@ -317,6 +335,7 @@ impl App {
             pending_left_scroll: None,
             last_left_offset: 0.0,
             last_main_offset: 0.0,
+            zoom: DEFAULT_ZOOM,
             requested_pages: BTreeSet::new(),
             requested_thumbnails: BTreeSet::new(),
         }
@@ -347,7 +366,7 @@ impl App {
     /// CLI argument) and the menu's "Open" button.
     pub fn load(&mut self, document: Arc<crate::core::open::Document>) {
         *self = Self::new();
-        self.prepare_pages(&page_sizes(&document, PAGE_SCALE));
+        self.prepare_pages(&page_sizes(&document, self.zoom));
         self.prepare_thumbnails(&page_sizes(&document, THUMBNAIL_SCALE));
         self.set_document(document);
     }
@@ -956,6 +975,45 @@ impl App {
         self.current_page
     }
 
+    /// The main pane's render scale (task 059).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Apply `change` to the main pane's render scale (task 059).
+    ///
+    /// Re-prepares the main pane's pages at the new scale — fresh slots,
+    /// so the old-scale images and requested set go with the old
+    /// geometry — re-requests the renders the pane's viewport names at
+    /// the new scale, and returns them with the offset that puts the
+    /// current page's top in view. Top-aligned, the panes' sync
+    /// convention: a centered offset's confirmation report would name the
+    /// page above and desync the panes (see `center_on`). The left pane
+    /// is untouched — it never zooms.
+    ///
+    /// `None` while no document is loaded, or while the change leaves the
+    /// scale where it is (a step at a clamp, a 100% that is already at
+    /// 100%): nothing changed, nothing to re-render or re-position.
+    pub fn set_zoom(&mut self, change: Zoom) -> Option<(Vec<usize>, f32)> {
+        let target = match change {
+            Zoom::In => (self.zoom + ZOOM_STEP).min(MAX_ZOOM),
+            Zoom::Out => (self.zoom - ZOOM_STEP).max(MIN_ZOOM),
+            Zoom::Reset => ZOOM_RESET,
+        };
+        if target == self.zoom {
+            return None;
+        }
+        let document = self.document()?;
+        self.zoom = target;
+        let current = self.current_page;
+        self.prepare_pages(&page_sizes(&document, target));
+        // `prepare_pages` resets the synced page to the first.
+        self.current_page = current;
+        let offset = self.page_tops(Pane::Main)[current];
+        let pages = self.request_rendering(Pane::Main, offset, self.viewport_height);
+        Some((pages, offset))
+    }
+
     /// Full window layout: menu bar on top, left and main panes below.
     /// `on_open` reports the open-file button;
     /// `on_recent` reports a pressed recents entry;
@@ -968,7 +1026,10 @@ impl App {
     /// `on_search_toggle` reports the search open/close buttons;
     /// `on_search_input` reports the search field's text on every change;
     /// `on_search_step` reports the search next/previous buttons;
-    /// `on_left_mode_toggle` reports the left pane's mode toggle button.
+    /// `on_left_mode_toggle` reports the left pane's mode toggle button;
+    /// `on_zoom` reports the main pane's zoom changes — the menu bar's
+    /// `+`/`−`/`100%` buttons and Ctrl+wheel over the main pane (both,
+    /// so the closure is `Clone`).
     // One closure per interactive widget; bundling them would hide the
     // wiring behind a struct the rest of the crate would not use.
     #[allow(
@@ -986,6 +1047,7 @@ impl App {
         on_search_input: impl Fn(String) -> M + 'a,
         on_search_step: impl Fn(SearchStep) -> M + 'a,
         on_left_mode_toggle: impl Fn() -> M + 'a,
+        on_zoom: impl Fn(Zoom) -> M + 'a + Clone,
     ) -> Column<'a, M> {
         column![
             menu_bar::menu_bar(
@@ -993,6 +1055,7 @@ impl App {
                 on_open,
                 on_recent,
                 on_left_mode_toggle,
+                on_zoom.clone(),
                 on_search_toggle,
                 on_search_input,
                 on_search_step
@@ -1003,9 +1066,11 @@ impl App {
                 self.bookmarks(),
                 &self.pages,
                 self.search.matches(),
+                self.zoom,
                 on_left_scroll,
                 on_left_click,
-                on_main_scroll
+                on_main_scroll,
+                on_zoom
             )
         ]
         .width(Length::Fill)
@@ -1028,13 +1093,15 @@ fn panes_row<'a, M: 'a + Clone>(
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
     pages: &'a [PageState],
     matches: &'a [crate::core::search::Match],
+    zoom: f32,
     on_left_scroll: impl Fn(f32, f32) -> M + 'a,
     on_left_click: impl Fn(usize) -> M + 'a,
     on_main_scroll: impl Fn(f32, f32) -> M + 'a,
+    on_zoom: impl Fn(Zoom) -> M + 'a,
 ) -> Row<'a, M> {
     row![
         left_view::left_view(mode, thumbnails, bookmarks, on_left_scroll, on_left_click),
-        main_view::main_view(pages, matches, on_main_scroll)
+        main_view::main_view(pages, matches, zoom, on_main_scroll, on_zoom)
     ]
     .height(Length::Fill)
     .spacing(10)
@@ -1060,10 +1127,19 @@ pub(crate) fn page_sizes(document: &crate::core::open::Document, scale: f32) -> 
 
 /// Background color of the side and main panes.
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
-/// The render scale of the main pane's pages (1.0 = 72 dpi); shared by
-/// main.rs's render task, the search highlight math, and `App::load`'s
-/// placeholders.
-pub(crate) const PAGE_SCALE: f32 = 2.0;
+/// The main pane's render scale when a document loads (task 059, 1.0 =
+/// 72 dpi): `App::new`'s default and `App::load`'s placeholders.
+pub(crate) const DEFAULT_ZOOM: f32 = 2.0;
+/// The main pane's smallest render scale (task 059).
+pub(crate) const MIN_ZOOM: f32 = 0.5;
+/// The main pane's largest render scale (task 059).
+pub(crate) const MAX_ZOOM: f32 = 4.0;
+/// The step the zoom buttons and Ctrl+wheel move the scale by (task
+/// 059): additive — exact in binary, so 100% is always reachable from
+/// the default and from the clamps.
+pub(crate) const ZOOM_STEP: f32 = 0.25;
+/// The scale the "100%" button resets the main pane to (task 059).
+pub(crate) const ZOOM_RESET: f32 = 1.0;
 /// The render scale of the left pane's thumbnails (1.0 = 72 dpi); shared
 /// by main.rs's render task and `App::load`'s placeholders.
 pub(crate) const THUMBNAIL_SCALE: f32 = 0.5;
@@ -1089,7 +1165,8 @@ pub const EVICTION_BUFFER: usize = 5;
 #[cfg(test)]
 mod tests {
     use super::{
-        App, EVICTION_BUFFER, LeftMode, PAGE_SPACING, Pane, SearchState, THUMBNAIL_SPACING,
+        App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, Pane,
+        SearchState, THUMBNAIL_SPACING, ZOOM_RESET, Zoom,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -1182,6 +1259,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
         let mut ui = simulator(element);
 
@@ -1222,6 +1300,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
         finish(&file);
     }
@@ -1241,6 +1320,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
     }
 
@@ -1258,6 +1338,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
     }
 
@@ -1276,6 +1357,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
         Ok(())
     }
@@ -1296,6 +1378,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
     }
 
@@ -1314,6 +1397,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
         Ok(())
     }
@@ -2344,6 +2428,114 @@ mod tests {
         let mut app = three_page_app();
         assert!(app.toggle_left_mode().is_none());
         assert_eq!(app.left_mode(), LeftMode::Bookmarks);
+    }
+
+    /// An app with the many-pages fixture loaded, for the zoom tests.
+    fn many_pages_app() -> Result<App, crate::core::open::OpenError> {
+        let path = fixture_path("many-pages.pdf");
+        let mut app = App::new();
+        app.load(Arc::new(crate::core::open::open_document(&path)?));
+        Ok(app)
+    }
+
+    #[test]
+    fn set_zoom_without_a_document_is_a_noop() {
+        let mut app = App::new();
+        assert!(app.set_zoom(Zoom::In).is_none());
+        assert_eq!(app.zoom(), DEFAULT_ZOOM, "the scale never moved");
+    }
+
+    #[test]
+    fn set_zoom_steps_and_clamps() -> Result<(), crate::core::open::OpenError> {
+        let mut app = search_app()?;
+        // Up: 2.0 reaches the top clamp in eight steps, and the ninth
+        // step moves nothing.
+        for _ in 0..8 {
+            assert!(app.set_zoom(Zoom::In).is_some());
+        }
+        assert_eq!(app.zoom(), MAX_ZOOM);
+        assert!(app.set_zoom(Zoom::In).is_none());
+        // 100%: the reset lands exactly on 1.0 — the step size divides
+        // the range — and a second one moves nothing.
+        assert!(app.set_zoom(Zoom::Reset).is_some());
+        assert_eq!(app.zoom(), ZOOM_RESET);
+        assert!(app.set_zoom(Zoom::Reset).is_none());
+        // Down: two steps from 1.0 reach the bottom clamp, and the third
+        // step moves nothing.
+        assert!(app.set_zoom(Zoom::Out).is_some());
+        assert_eq!(app.zoom(), 0.75);
+        assert!(app.set_zoom(Zoom::Out).is_some());
+        assert_eq!(app.zoom(), MIN_ZOOM);
+        assert!(app.set_zoom(Zoom::Out).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn set_zoom_keeps_the_current_page_and_reprepares() -> Result<(), crate::core::open::OpenError>
+    {
+        let mut app = many_pages_app()?;
+        // The user scrolled the main pane to the top of page 5 (at the
+        // default zoom) with an 800 px viewport: page 5 alone is
+        // visible, and the panes synced on it.
+        let tops = app.page_tops(Pane::Main);
+        let left_tops = app.page_tops(Pane::Left);
+        let _ = app.on_scrolled(Pane::Main, tops[5], 800.0);
+        assert_eq!(app.current_page(), 5);
+
+        let (pages, offset) = app.set_zoom(Zoom::Out).expect("the scale moves");
+
+        // The main pages are re-prepared at 1.75: the page height
+        // scales, the spacing does not, and the offset names the
+        // current page's top — top-aligned, the panes' sync
+        // convention.
+        assert_eq!(app.zoom(), 1.75);
+        assert_eq!(
+            app.current_page(),
+            5,
+            "the synced page survives the re-prepare"
+        );
+        let scale = app.zoom() / DEFAULT_ZOOM;
+        let row = (tops[1] - tops[0] - PAGE_SPACING as f32) * scale + PAGE_SPACING as f32;
+        assert_eq!(offset, 5.0 * row);
+        assert_eq!(
+            app.page_tops(Pane::Main)[1] - app.page_tops(Pane::Main)[0],
+            row,
+            "the row scales with the zoom"
+        );
+        // The viewport's range is re-requested, nearest first: the
+        // visible page, then its buffer neighbours (5 ± 2).
+        assert_eq!(pages, vec![5, 4, 6, 3, 7]);
+        // The left pane never zooms: its geometry is untouched.
+        assert_eq!(app.page_tops(Pane::Left), left_tops);
+        Ok(())
+    }
+
+    #[test]
+    fn set_zoom_reprepares_even_without_a_report() -> Result<(), crate::core::open::OpenError> {
+        // No scroll yet: the viewport height is unknown, so the request
+        // names just the page at the offset — still re-requested, since
+        // the re-prepare cleared the requested set.
+        let mut app = many_pages_app()?;
+        let (pages, offset) = app.set_zoom(Zoom::In).expect("the scale moves");
+        assert_eq!(offset, 0.0, "the current page is still the first");
+        assert_eq!(pages, vec![0, 1, 2], "the first page plus the buffer");
+        Ok(())
+    }
+
+    #[test]
+    fn load_resets_the_zoom() -> Result<(), crate::core::open::OpenError> {
+        let mut app = many_pages_app()?;
+        let _ = app.set_zoom(Zoom::In).expect("the scale moves");
+        assert_eq!(app.zoom(), 2.25);
+
+        let path = fixture_path("sample.pdf");
+        app.load(Arc::new(crate::core::open::open_document(&path)?));
+        assert_eq!(
+            app.zoom(),
+            DEFAULT_ZOOM,
+            "a new document starts at the default zoom"
+        );
+        Ok(())
     }
 
     #[test]

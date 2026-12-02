@@ -1,13 +1,13 @@
-//! The top menu bar: open-file button, left pane mode toggle, search
-//! toggle, search field, result indicator, and next/previous result
-//! buttons.
+//! The top menu bar: open-file button, left pane mode toggle, zoom
+//! buttons, search toggle, search field, result indicator, and
+//! next/previous result buttons.
 
 use std::path::{Path, PathBuf};
 
 use iced::widget::{Column, Container, Row, TextInput, button, text};
 use iced::{Alignment, Color, Length};
 
-use super::{App, LeftMode, SearchStep, pane_style};
+use super::{App, LeftMode, SearchStep, Zoom, pane_style};
 
 /// The [`Id`](iced::widget::Id) of the search field, used to command a
 /// focus when the search opens.
@@ -19,22 +19,38 @@ pub fn search_field_id() -> iced::widget::Id {
 /// non-empty, a second row of recents entries (file names, newest first).
 /// `on_open` reports the open-file button; `on_recent` reports a pressed
 /// recents entry; `on_mode_toggle` reports the left pane's mode toggle
-/// button; `on_toggle` reports the search open and close buttons; `on_input`
-/// reports the field's text on every change; `on_step` reports the
-/// next/previous result buttons.
+/// button; `on_zoom` reports the main pane's `+`/`−`/`100%` buttons
+/// (task 059); `on_toggle` reports the search open and close buttons;
+/// `on_input` reports the field's text on every change; `on_step` reports
+/// the next/previous result buttons.
+// One closure per interactive widget; bundling them would hide the
+// wiring behind a struct the rest of the crate would not use.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one closure per interactive widget"
+)]
 pub fn menu_bar<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
+    on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
     on_step: impl Fn(SearchStep) -> M + 'a,
 ) -> Container<'a, M> {
     let controls = if app.search().is_open() {
-        open_search(app, on_open, on_mode_toggle, on_toggle, on_input, on_step)
+        open_search(
+            app,
+            on_open,
+            on_mode_toggle,
+            on_zoom,
+            on_toggle,
+            on_input,
+            on_step,
+        )
     } else {
-        closed_search(app, on_open, on_mode_toggle, on_toggle)
+        closed_search(app, on_open, on_mode_toggle, on_zoom, on_toggle)
     };
     let mut column = Column::new().spacing(8).push(controls);
     if !app.recents().is_empty() {
@@ -46,17 +62,32 @@ pub fn menu_bar<'a, M: 'a + Clone>(
         .style(|_| pane_style(BAR_COLOR))
 }
 
+/// The main pane's zoom buttons (task 059): `+` grows the scale by a
+/// step, `−` shrinks it, and `100%` resets it. The left pane never
+/// zooms.
+fn zoom_buttons<'a, M: 'a + Clone>(on_zoom: impl Fn(Zoom) -> M + 'a) -> Row<'a, M> {
+    Row::new()
+        .push(button(text("+")).on_press(on_zoom(Zoom::In)))
+        .push(button(text("−")).on_press(on_zoom(Zoom::Out)))
+        .push(button(text("100%")).on_press(on_zoom(Zoom::Reset)))
+        .spacing(10)
+        .align_y(Alignment::Center)
+}
+
 /// The bar while search is closed: the open-file button, the left
-/// pane's mode toggle, and the button that opens the search.
+/// pane's mode toggle, the zoom buttons, and the button that opens the
+/// search.
 fn closed_search<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
+    on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
 ) -> Row<'a, M> {
     Row::new()
         .push(button(text("Open")).on_press(on_open()))
         .push(button(text(mode_button_text(app))).on_press(on_mode_toggle()))
+        .push(zoom_buttons(on_zoom))
         .push(button(text("Search")).on_press(on_toggle()))
         .spacing(10)
         .align_y(Alignment::Center)
@@ -64,12 +95,13 @@ fn closed_search<'a, M: 'a + Clone>(
 }
 
 /// The bar while search is open: the open-file button, the left pane's
-/// mode toggle, the field, the result indicator, the next/previous
-/// buttons, and the button that closes it.
+/// mode toggle, the zoom buttons, the field, the result indicator, the
+/// next/previous buttons, and the button that closes it.
 fn open_search<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
+    on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
     on_step: impl Fn(SearchStep) -> M + 'a,
@@ -77,6 +109,7 @@ fn open_search<'a, M: 'a + Clone>(
     Row::new()
         .push(button(text("Open")).on_press(on_open()))
         .push(button(text(mode_button_text(app))).on_press(on_mode_toggle()))
+        .push(zoom_buttons(on_zoom))
         .push(
             TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
                 .id(search_field_id())

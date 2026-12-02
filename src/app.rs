@@ -11,7 +11,7 @@ use iced::widget::image::Handle;
 use iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
 
 use crate::core;
-use crate::ui::{self, PAGE_SCALE, THUMBNAIL_SCALE};
+use crate::ui::{self, THUMBNAIL_SCALE};
 
 /// A page, a thumbnail, the user's scroll, a clicked thumbnail, the
 /// search field, the left pane's mode toggle, or the open-file button
@@ -53,6 +53,11 @@ pub enum Message {
     },
     /// The user pressed the left pane's mode toggle button.
     LeftModeToggled,
+    /// The user zoomed the main pane — the menu bar's `+`/`−`/`100%`
+    /// buttons or Ctrl+wheel over it.
+    Zoom {
+        change: ui::Zoom,
+    },
     /// The user pressed the menu bar's "Open" button: pick a file.
     OpenFile,
     /// The user chose a file to open — the picker returned `path`, or they
@@ -234,7 +239,15 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
                 // The viewport the report names: one background render
                 // per new page, nearest first. A report cannot name
                 // pages while no document is loaded.
-                app.document().map(|doc| render_task(doc, pane, pages))
+                app.document().map(|doc| {
+                    let scale = match pane {
+                        // The main pane renders at the user's zoom; the
+                        // thumbnails never do (task 059).
+                        ui::Pane::Main => app.zoom(),
+                        ui::Pane::Left => THUMBNAIL_SCALE,
+                    };
+                    render_task(doc, pane, scale, pages)
+                })
             };
             match (sync_task, render_task) {
                 // Neither — the panes' own confirmation, the same page
@@ -264,6 +277,27 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // Nothing to step to: closed, no matches, or unprepared page.
             None => Task::none(),
         },
+        Message::Zoom { change } => {
+            let Some((pages, offset)) = app.set_zoom(change) else {
+                // No document, or the scale did not move (a step at a
+                // clamp, a 100% that is already at 100%).
+                return Task::none();
+            };
+            // The pane's geometry changed: command it to the offset that
+            // keeps the current page's top in view. The confirmation
+            // report names that same page, so it dedupes (no sync loop);
+            // a stale-geometry report that lands before the command is
+            // the same self-healing race as a document change.
+            let scroll = command_scroll(ui::Pane::Main, offset);
+            match app.document() {
+                // `set_zoom` returned, so a document is loaded; its
+                // viewport's pages re-render at the new scale.
+                Some(doc) => {
+                    Task::batch([scroll, render_task(doc, ui::Pane::Main, app.zoom(), pages)])
+                }
+                None => scroll,
+            }
+        }
         Message::LeftModeToggled => match app.toggle_left_mode() {
             // Switched back to pages: recenter the previews on the current
             // page; the confirmation report is deduped, so no sync loop.
@@ -305,6 +339,7 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
         |query| Message::QueryChanged { query },
         |step| Message::SearchStep { step },
         || Message::LeftModeToggled,
+        |change| Message::Zoom { change },
     )
     .into()
 }
@@ -332,22 +367,24 @@ fn first_render(app: &mut ui::App, doc: Arc<core::open::Document>) -> Task<Messa
     let main_pages = app.request_rendering(ui::Pane::Main, 0.0, None);
     let left_pages = app.request_rendering(ui::Pane::Left, 0.0, None);
     Task::batch(vec![
-        render_task(Arc::clone(&doc), ui::Pane::Main, main_pages),
-        render_task(doc, ui::Pane::Left, left_pages),
+        render_task(Arc::clone(&doc), ui::Pane::Main, app.zoom(), main_pages),
+        render_task(doc, ui::Pane::Left, THUMBNAIL_SCALE, left_pages),
     ])
 }
 
-/// Render `pages` of `doc` for `pane` in the background (task 056), one
-/// background render per page, nearest first (the requested order): each
-/// page renders on its own future, so they run in parallel, and each
-/// lands as soon as its render finishes — not in document order. Pages
-/// that fail to render are logged and skipped (their placeholder stays
-/// pending).
-fn render_task(doc: Arc<core::open::Document>, pane: ui::Pane, pages: Vec<usize>) -> Task<Message> {
-    let scale = match pane {
-        ui::Pane::Main => PAGE_SCALE,
-        ui::Pane::Left => THUMBNAIL_SCALE,
-    };
+/// Render `pages` of `doc` for `pane` at `scale` in the background (task
+/// 056), one background render per page, nearest first (the requested
+/// order): each page renders on its own future, so they run in parallel,
+/// and each lands as soon as its render finishes — not in document order.
+/// Pages that fail to render are logged and skipped (their placeholder
+/// stays pending). `scale` is the caller's: the main pane renders at the
+/// user's zoom, the left pane at `THUMBNAIL_SCALE` (task 059).
+fn render_task(
+    doc: Arc<core::open::Document>,
+    pane: ui::Pane,
+    scale: f32,
+    pages: Vec<usize>,
+) -> Task<Message> {
     Task::stream(
         stream::iter(pages)
             .then(move |index| {
@@ -430,6 +467,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
     }
 
@@ -452,6 +490,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
         );
         Ok(())
     }
@@ -480,15 +519,15 @@ mod tests {
     fn page_sizes_fixture() -> Result<(), core::open::OpenError> {
         let doc = core::open::open_document(&fixture_path("sample.pdf"))?;
         // The fixture page is 612x792 pt; at scale 0.5 (36 dpi) that is
-        // 306x396 px, and at PAGE_SCALE 2.0 (144 dpi) 1224x1584 — the
-        // value the main-view placeholders rely on, so the layout does
-        // not jump when a render lands.
+        // 306x396 px, and at the default zoom 2.0 (144 dpi) 1224x1584 —
+        // the value the main-view placeholders rely on, so the layout
+        // does not jump when a render lands.
         assert_eq!(
             ui::page_sizes(&doc, THUMBNAIL_SCALE),
             vec![(306, 396), (306, 396)]
         );
         assert_eq!(
-            ui::page_sizes(&doc, PAGE_SCALE),
+            ui::page_sizes(&doc, ui::DEFAULT_ZOOM),
             vec![(1224, 1584), (1224, 1584)]
         );
         Ok(())
@@ -512,7 +551,7 @@ mod tests {
     fn page_sizes_matches_render_at_fixture_scales() -> Result<(), core::open::OpenError> {
         let doc = core::open::open_document(&fixture_path("sample.pdf"))?;
         assert_sizes_match_render(&doc, THUMBNAIL_SCALE);
-        assert_sizes_match_render(&doc, PAGE_SCALE);
+        assert_sizes_match_render(&doc, ui::DEFAULT_ZOOM);
         Ok(())
     }
 
@@ -548,7 +587,7 @@ mod tests {
             "render-error.pdf",
         ))?);
         let pages: Vec<usize> = (0..doc.page_count().unwrap_or(0)).collect();
-        assert!(task_messages(render_task(doc, ui::Pane::Main, pages)).is_empty());
+        assert!(task_messages(render_task(doc, ui::Pane::Main, 1.0, pages)).is_empty());
         Ok(())
     }
 
@@ -613,6 +652,81 @@ mod tests {
         assert!(
             iced_test::runtime::task::into_stream(second).is_none(),
             "the duplicate report asks for nothing"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn update_zoom_rerenders_the_viewport() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("many-pages.pdf"))?),
+            &fixture_path("many-pages.pdf"),
+        );
+        // The viewport is the top of the document (nothing scrolled, the
+        // height unknown): a zoom re-prepares the pages at the new scale
+        // and re-requests the same range, plus a command that keeps the
+        // current page's top in view.
+        let task = update(
+            &mut app,
+            Message::Zoom {
+                change: ui::Zoom::In,
+            },
+        );
+        let messages = task_messages(task);
+        assert_eq!(
+            page_indices_of(&messages)
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([0, 1, 2]),
+            "the viewport's pages re-render at the new scale"
+        );
+        assert!(
+            thumbnail_indices_of(&messages).is_empty(),
+            "the left pane never zooms"
+        );
+        assert_eq!(app.zoom(), 2.25, "the step moved the scale");
+        Ok(())
+    }
+
+    #[test]
+    fn update_zoom_reset_goes_to_100_percent() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("many-pages.pdf"))?),
+            &fixture_path("many-pages.pdf"),
+        );
+        let task = update(
+            &mut app,
+            Message::Zoom {
+                change: ui::Zoom::Reset,
+            },
+        );
+        assert!(
+            !task_messages(task).is_empty(),
+            "100% re-renders the viewport at the new scale"
+        );
+        assert_eq!(app.zoom(), 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn update_zoom_at_a_clamp_is_a_noop() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("many-pages.pdf"))?),
+            &fixture_path("many-pages.pdf"),
+        );
+        // Step to the top clamp: the steps that no longer move the scale
+        // are no-ops, with no task.
+        while app.set_zoom(ui::Zoom::In).is_some() {}
+        assert_eq!(app.zoom(), ui::MAX_ZOOM);
+        let task = update(
+            &mut app,
+            Message::Zoom {
+                change: ui::Zoom::In,
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "a step at the clamp asks for nothing"
         );
         Ok(())
     }

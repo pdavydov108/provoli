@@ -1,17 +1,22 @@
 //! The main pane: the document page area, with yellow highlights on the
-//! active search's matches.
+//! active search's matches, wrapped in the Ctrl+wheel zoom widget
+//! (task 059).
 
 use iced::Length;
+use iced::advanced::widget::Operation;
+use iced::advanced::widget::tree::{self, Tree};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
+use iced::keyboard;
 use iced::widget::canvas::{Canvas, Program};
 use iced::widget::container::Container;
 use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
 use iced::widget::{Column, Stack, canvas, text};
-use iced::{ContentFit, Point, Rectangle, Size, Vector, mouse};
+use iced::{ContentFit, Element, Event, Point, Rectangle, Size, Vector};
 
 use crate::core::search::Match;
 
-use super::{PAGE_SCALE, PAGE_SPACING, PANE_COLOR, PageState, Pane, pane_style};
+use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, Zoom, pane_style};
 
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.
@@ -28,16 +33,20 @@ const PENDING_PAGE_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 
 /// empty placeholder until a document loads. `on_scroll` reports the
 /// user's scroll offset in pixels from the top of the content, and the
 /// pane's viewport height. `matches` are the active search's results,
-/// highlighted in yellow on their pages.
+/// highlighted in yellow on their pages, scaled by `zoom` — the pane's
+/// render scale (task 059). `on_zoom` reports a zoom change from the
+/// Ctrl+wheel wrapper.
 pub fn main_view<'a, M: 'a>(
     pages: &'a [PageState],
     matches: &'a [Match],
+    zoom: f32,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
+    on_zoom: impl Fn(Zoom) -> M + 'a,
 ) -> Container<'a, M> {
-    let pages: Vec<iced::Element<'a, M>> = pages
+    let pages: Vec<Element<'a, M>> = pages
         .iter()
         .enumerate()
-        .map(|(index, page)| page_element(page, matches, index))
+        .map(|(index, page)| page_element(page, matches, index, zoom))
         .collect();
     let column = Column::with_children(pages).spacing(PAGE_SPACING);
     let scrollable = Scrollable::new(column)
@@ -47,7 +56,9 @@ pub fn main_view<'a, M: 'a>(
         })
         .width(Length::Fill)
         .height(Length::Fill);
-    Container::new(scrollable)
+    // The Ctrl+wheel wrapper (task 059): while Ctrl is held, the wheel
+    // over the pane zooms instead of scrolling.
+    Container::new(ZoomWheel::new(scrollable, on_zoom))
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(10)
@@ -57,11 +68,13 @@ pub fn main_view<'a, M: 'a>(
 /// One page: its image once rendered (with the search highlights
 /// overlaid when the page has matches), or a subtle loading indicator
 /// that reserves the page's space while the background render is
-/// running.
+/// running. `zoom` is the pane's render scale, which the highlights are
+/// scaled by (task 059).
 fn page_element<'a, M: 'a>(
     page: &'a PageState,
     matches: &'a [Match],
     index: usize,
+    zoom: f32,
 ) -> iced::Element<'a, M> {
     let height = Length::Fixed(page.height as f32);
     let Some(image) = &page.image else {
@@ -72,7 +85,7 @@ fn page_element<'a, M: 'a>(
     // Overlay the highlights only on pages that actually have some; the
     // canvas sits on top of the image at the same size, so it is
     // positioned exactly over the rendered page.
-    let highlights = page_highlights(matches, index, page.height, PAGE_SCALE);
+    let highlights = page_highlights(matches, index, page.height, zoom);
     if highlights.is_empty() {
         return image.into();
     }
@@ -101,6 +114,194 @@ fn pending_page<'a, M: 'a>(height: Length, page: usize) -> Container<'a, M> {
     .center_x(Length::Fill)
     .center_y(height)
     .style(|_| pane_style(PENDING_PAGE_COLOR))
+}
+
+/// The main pane's Ctrl+wheel zoom wrapper (task 059), around the pane's
+/// scrollable.
+///
+/// While the Ctrl key is held, a wheel over the pane publishes a zoom
+/// and consumes the event — the scrollable is never told of it, so the
+/// pane does not scroll. Everything else (the plain wheel, a wheel with
+/// y = 0, and every other event) passes through to the wrapped
+/// scrollable. The wheel's direction follows iced's own image viewer:
+/// a positive y delta zooms in, a negative one zooms out.
+///
+/// The Ctrl state lives in the widget's tree state, refreshed on
+/// `ModifiersChanged` and kept by iced across view rebuilds, so no
+/// subscription is needed (all widgets receive every event).
+struct ZoomWheel<'a, M> {
+    /// The wrapped scrollable.
+    child: Element<'a, M>,
+    /// Reports a zoom change: `In` for a positive wheel y, `Out` for a
+    /// negative one.
+    on_zoom: Box<dyn Fn(Zoom) -> M + 'a>,
+}
+
+impl<'a, M> ZoomWheel<'a, M> {
+    /// Wraps `child`, reporting a zoom on each Ctrl+wheel tick.
+    pub fn new(child: impl Into<Element<'a, M>>, on_zoom: impl Fn(Zoom) -> M + 'a) -> Self {
+        Self {
+            child: child.into(),
+            on_zoom: Box::new(on_zoom),
+        }
+    }
+}
+
+impl<'a, M: 'a> From<ZoomWheel<'a, M>> for Element<'a, M> {
+    fn from(wheel: ZoomWheel<'a, M>) -> Self {
+        Element::new(wheel)
+    }
+}
+
+/// The wrapper's tree state: whether the Ctrl key is held right now.
+struct WheelState {
+    /// The Ctrl key is held, from the last `ModifiersChanged`.
+    ctrl: bool,
+}
+
+impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<WheelState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(WheelState { ctrl: false })
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.child)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.child
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.child
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<WheelState>();
+        match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.ctrl = modifiers.control();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta })
+                if state.ctrl && cursor.position_over(layout.bounds()).is_some() =>
+            {
+                let y = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                if y != 0.0 {
+                    // The wheel zooms instead of scrolling: publish the
+                    // change and consume the event — the scrollable
+                    // never sees it.
+                    shell.publish((self.on_zoom)(if y > 0.0 { Zoom::In } else { Zoom::Out }));
+                    shell.capture_event();
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.child.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.child.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        renderer_style: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.child.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            renderer_style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.child.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 /// The matches on `page` as highlight rectangles in page pixel space
@@ -172,6 +373,7 @@ impl<M> Program<M> for HighlightProgram {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::DEFAULT_ZOOM;
     use iced::widget::image::Handle;
 
     fn dummy_page() -> Handle {
@@ -209,28 +411,35 @@ mod tests {
     fn main_view_with_rendered_page() {
         let pages = [rendered(2, 2)];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, |_, _| ());
+        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, |_, _| (), |_| ());
     }
 
     #[test]
     fn main_view_with_pending_page() {
         let pages = [pending(2, 2)];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, |_, _| ());
+        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, |_, _| (), |_| ());
     }
 
     #[test]
     fn main_view_without_pages() {
         let pages: [PageState; 0] = [];
         let matches: &[Match] = &[];
-        let _pane = main_view(&pages, matches, |_, _| ());
+        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, |_, _| (), |_| ());
     }
 
     #[test]
     fn main_view_with_rendered_page_and_match() {
         let pages = [rendered(1224, 1584), rendered(1224, 1584)];
         let matches = [match_on(0, 129.4), match_on(1, 128.1)];
-        let _pane = main_view(&pages, &matches, |_, _| ());
+        let _pane = main_view(&pages, &matches, DEFAULT_ZOOM, |_, _| (), |_| ());
+    }
+
+    #[test]
+    fn zoom_wheel_wraps_a_widget() {
+        // The wrapper is a plain widget: it builds around any child, with
+        // a zoom callback of the pane's message type.
+        let _wheel = ZoomWheel::new(text("a page"), |zoom| zoom);
     }
 
     #[test]
@@ -240,7 +449,7 @@ mod tests {
         // (120 px) below the page top and 72 pt (144 px) from the left.
         let matches = [match_on(0, 129.4), match_on(1, 128.1)];
 
-        let highlights = page_highlights(&matches, 0, 1584, PAGE_SCALE);
+        let highlights = page_highlights(&matches, 0, 1584, DEFAULT_ZOOM);
 
         assert_eq!(highlights.len(), 1, "only this page's matches");
         assert_eq!(highlights[0].x, 144.0);
@@ -253,6 +462,21 @@ mod tests {
     fn highlights_without_matches_are_empty() {
         let matches: [Match; 0] = [];
 
-        assert!(page_highlights(&matches, 0, 1584, PAGE_SCALE).is_empty());
+        assert!(page_highlights(&matches, 0, 1584, DEFAULT_ZOOM).is_empty());
+    }
+
+    #[test]
+    fn highlights_scale_with_the_zoom() {
+        // The same match at a non-default zoom scales with it: half the
+        // default's distance from the page top and left.
+        let matches = [match_on(0, 129.4)];
+        let height_px = (792.0 * 1.0) as u32; // 100%: 792 px
+
+        let highlights = page_highlights(&matches, 0, height_px, 1.0);
+
+        assert_eq!(highlights[0].x, 72.0, "scaled by the zoom");
+        assert_eq!(highlights[0].y, 60.0, "scaled by the zoom");
+        assert_eq!(highlights[0].width, 129.4);
+        assert_eq!(highlights[0].height, 12.0);
     }
 }
