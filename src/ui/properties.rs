@@ -1,0 +1,403 @@
+//! The document-properties popup (task 066): a read-only panel listing
+//! the open document's /Info fields and basic facts, anchored below the
+//! menu bar.
+//!
+//! The panel is an iced overlay (the `Tooltip` pattern): while it is
+//! open, the wrapper returns an overlay element, and iced gives it every
+//! event before the base widgets. The overlay is a full-viewport
+//! backdrop, so any press — outside the panel, on the panel itself, or a
+//! re-press on the menu item — reports the close, and the base widgets
+//! receive no press at all.
+
+use iced::advanced::widget::Operation;
+use iced::advanced::widget::tree::{self, Tree};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
+use iced::widget::{Column, Container, MouseArea, Row, Space, text};
+use iced::{Alignment, Color, Element, Event, Length, Point, Rectangle, Size, Vector};
+
+use super::menu_bar;
+use super::pane_style;
+use crate::core::properties::Properties;
+
+/// The document-properties popup: `content` wrapped so that, while
+/// `properties` is `Some`, the read-only panel is shown above it.
+/// `on_close` is reported by every press while the panel is open; the
+/// message is pre-built at view time, as iced 0.14's `on_press` takes
+/// it.
+pub fn popup<'a, M: 'a + Clone>(
+    content: Element<'a, M>,
+    properties: Option<&'a Properties>,
+    on_close: impl Fn() -> M + 'a,
+) -> Element<'a, M> {
+    let panel = properties.map(|properties| {
+        MouseArea::new(backdrop(properties))
+            .on_press(on_close())
+            .into()
+    });
+    Element::new(PropertiesPopup { content, panel })
+}
+
+/// The wrapper: the view behind the panel, plus the panel's backdrop
+/// while the popup is open.
+struct PropertiesPopup<'a, M> {
+    /// The view behind the panel.
+    content: Element<'a, M>,
+    /// The panel's backdrop (a full-viewport mouse area); `Some` while
+    /// the popup is open.
+    panel: Option<Element<'a, M>>,
+}
+
+impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<()>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        let mut children = vec![Tree::new(&self.content)];
+        if let Some(panel) = &self.panel {
+            children.push(Tree::new(panel.as_widget()));
+        }
+        children
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let mut widgets: Vec<&dyn Widget<M, iced::Theme, iced::Renderer>> =
+            vec![self.content.as_widget()];
+        if let Some(panel) = &self.panel {
+            widgets.push(panel.as_widget());
+        }
+        tree.diff_children(&widgets);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        renderer_style: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            renderer_style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        let mut children = tree.children.iter_mut();
+        // The view behind the panel can carry its own overlays (the file
+        // menu's dropdown); the panel joins them in the group, and
+        // stands alone while closed. The children invariant — content
+        // first, the panel's tree only while open — holds by
+        // `children()` and `diff()`, so a missing tree is a logic
+        // error: report no overlay rather than panic.
+        let content_tree = children.next()?;
+        let content = self.content.as_widget_mut().overlay(
+            content_tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        );
+        let Some(panel) = self.panel.as_mut() else {
+            return content;
+        };
+        let panel_tree = children.next()?;
+        Some(
+            overlay::Group::with_children(
+                content
+                    .into_iter()
+                    .chain(std::iter::once(overlay::Element::new(Box::new(
+                        PanelOverlay {
+                            content: panel,
+                            tree: panel_tree,
+                        },
+                    ))))
+                    .collect(),
+            )
+            .overlay(),
+        )
+    }
+}
+
+/// The panel's overlay: forwards the overlay machinery to the panel's
+/// backdrop. The backdrop is laid out against the viewport, at the
+/// viewport's origin.
+struct PanelOverlay<'a, 'b, M> {
+    /// The panel's backdrop (the full-viewport mouse area).
+    content: &'b mut Element<'a, M>,
+    /// The backdrop's widget tree.
+    tree: &'b mut Tree,
+}
+
+impl<'a, 'b, M> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverlay<'a, 'b, M> {
+    fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(
+                self.tree,
+                renderer,
+                &layout::Limits::new(Size::ZERO, bounds),
+            )
+            .move_to(Point::ORIGIN)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        // `layout` is this overlay's own node — the backdrop's.
+        self.content.as_widget().draw(
+            self.tree,
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            &layout.bounds(),
+        );
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+    ) {
+        self.content.as_widget_mut().update(
+            self.tree,
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            &layout.bounds(),
+        );
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(self.tree, layout, renderer, operation);
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            self.tree,
+            layout,
+            cursor,
+            &layout.bounds(),
+            renderer,
+        )
+    }
+}
+
+/// The overlay's content: a full-viewport backdrop, so any press reports
+/// the close, with the panel anchored below the menu bar.
+fn backdrop<'a, M: 'a>(properties: &Properties) -> Column<'a, M> {
+    Column::new()
+        .push(Space::new().height(menu_bar::MENU_BAR_TOTAL_HEIGHT))
+        .push(panel(properties).align_x(Alignment::Start))
+        .push(Space::new().height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+}
+
+/// The panel itself: the document's properties as read-only label/value
+/// rows, in a dark container. A missing value shows a dash. The values
+/// are owned: the row's texts hold them, so the panel needs no borrow
+/// of the properties.
+fn panel<'a, M: 'a>(properties: &Properties) -> Container<'a, M> {
+    let mut rows = Column::new().spacing(ROW_SPACING);
+    // The /Info fields, in order.
+    for (label, value) in [
+        ("Title", properties.title.as_deref()),
+        ("Author", properties.author.as_deref()),
+        ("Subject", properties.subject.as_deref()),
+        ("Keywords", properties.keywords.as_deref()),
+        ("Creator", properties.creator.as_deref()),
+        ("Producer", properties.producer.as_deref()),
+        ("Created", properties.created.as_deref()),
+        ("Modified", properties.modified.as_deref()),
+    ] {
+        rows = rows.push(field(label, value.unwrap_or(DASH).to_string()));
+    }
+    rows = rows
+        .push(field("Pages", properties.page_count.to_string()))
+        .push(field(
+            "File size",
+            properties
+                .file_size
+                .map(format_size)
+                .unwrap_or_else(|| DASH.to_string()),
+        ))
+        .push(field(
+            "Page size",
+            properties
+                .page_size
+                .map(|(width, height)| format!("{width:.0} × {height:.0} pt"))
+                .unwrap_or_else(|| DASH.to_string()),
+        ));
+    Container::new(rows)
+        .padding(PANEL_PADDING)
+        .width(Length::Fixed(PANEL_WIDTH))
+        .style(|_| pane_style(PANEL_COLOR))
+}
+
+/// One label/value row.
+fn field<'a, M: 'a>(label: &'a str, value: String) -> Row<'a, M> {
+    Row::new()
+        .push(
+            text(label)
+                .size(LABEL_SIZE)
+                .width(Length::Fixed(LABEL_WIDTH)),
+        )
+        .push(text(value))
+        .spacing(ROW_SPACING)
+}
+
+/// A byte count as a human size: `B`, `KB`, `MB`, or `GB`.
+fn format_size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    if bytes < KB {
+        format!("{bytes} B")
+    } else if bytes < KB * KB {
+        format!("{:.1} KB", bytes as f64 / KB as f64)
+    } else if bytes < KB * KB * KB {
+        format!("{:.1} MB", bytes as f64 / (KB * KB) as f64)
+    } else {
+        format!("{:.1} GB", bytes as f64 / (KB * KB * KB) as f64)
+    }
+}
+
+/// The placeholder for a missing value.
+const DASH: &str = "—";
+/// The panel's width.
+const PANEL_WIDTH: f32 = 360.0;
+/// The panel's content padding.
+const PANEL_PADDING: f32 = 12.0;
+/// The panel's background: lighter than the bar, so the panel reads as
+/// floating above it.
+const PANEL_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
+/// A row's label width: enough for "File size" at the label size.
+const LABEL_WIDTH: f32 = 90.0;
+/// A row's label text size.
+const LABEL_SIZE: f32 = 14.0;
+/// A row's spacing.
+const ROW_SPACING: f32 = 4.0;
+
+#[cfg(test)]
+mod tests {
+    use super::format_size;
+
+    #[test]
+    fn sizes_are_human() {
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(1235), "1.2 KB");
+        assert_eq!(format_size(2_048_000), "2.0 MB");
+        assert_eq!(format_size(3_221_225_472), "3.0 GB");
+    }
+}

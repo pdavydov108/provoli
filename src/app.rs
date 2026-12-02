@@ -15,8 +15,9 @@ use crate::core;
 use crate::ui::{self, THUMBNAIL_SCALE};
 
 /// A page, a thumbnail, the user's scroll, a clicked thumbnail, the
-/// search field, the left pane's mode toggle, or the file menu
-/// (task 065) and the file picker's result.
+/// search field, the left pane's mode toggle, the file menu
+/// (task 065), the properties popup (task 066), or the file
+/// picker's result.
 #[derive(Clone)]
 pub enum Message {
     PageRendered {
@@ -73,6 +74,12 @@ pub enum Message {
     /// The user pressed the file menu's "Open file…" entry (task 065):
     /// pick a file.
     OpenFile,
+    /// The user pressed the file menu's "Document properties…" entry
+    /// (task 066): open the properties popup.
+    DocumentProperties,
+    /// The user pressed anywhere while the properties popup is open
+    /// (task 066) — its backdrop catches the press: close it.
+    PropertiesClosed,
     /// The user chose a file to open — the picker returned `path`, or they
     /// pressed a recent-files entry: open it, replacing the loaded document.
     FileChosen {
@@ -421,6 +428,16 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // The picker blocks its own thread, not iced's event loop.
             open_file_picker()
         }
+        Message::DocumentProperties => {
+            // The entry appears only with a document open, so there is
+            // always something to show.
+            app.open_properties();
+            Task::none()
+        }
+        Message::PropertiesClosed => {
+            app.close_properties();
+            Task::none()
+        }
         Message::FileChosen { path } => open_chosen(app, path),
         Message::FilePickerCancelled => Task::none(),
         Message::WindowResized { size } => {
@@ -456,34 +473,41 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 
 /// Full window layout. The pane scrollables report the user's scrolling,
 /// the left pane reports clicked thumbnails, the file menu reports its
-/// "Open file…" and recent entries, the search field, the left pane's
-/// mode toggle, the main pane's zoom buttons, and the jump-to-page
-/// field; all other messages come from the background render task.
+/// "Open file…", recent and "Document properties…" entries, the search
+/// field, the left pane's mode toggle, the main pane's zoom buttons, and
+/// the jump-to-page field; the properties popup's backdrop (task 066)
+/// reports its close; all other messages come from the background
+/// render task.
 pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
-    app.view(
-        || Message::OpenFile,
-        |path| Message::FileChosen { path },
-        |offset, viewport_height| Message::Scrolled {
-            pane: ui::Pane::Left,
-            offset,
-            viewport_height,
-        },
-        |page| Message::ThumbnailClicked { page },
-        |offset, viewport_height| Message::Scrolled {
-            pane: ui::Pane::Main,
-            offset,
-            viewport_height,
-        },
-        Message::PaneResized,
-        || Message::SearchToggled,
-        |query| Message::QueryChanged { query },
-        |step| Message::SearchStep { step },
-        || Message::LeftModeToggled,
-        |change| Message::Zoom { change },
-        |text| Message::JumpField { text },
-        |text| Message::JumpSubmitted { text },
+    ui::properties::popup(
+        app.view(
+            || Message::OpenFile,
+            |path| Message::FileChosen { path },
+            || Message::DocumentProperties,
+            |offset, viewport_height| Message::Scrolled {
+                pane: ui::Pane::Left,
+                offset,
+                viewport_height,
+            },
+            |page| Message::ThumbnailClicked { page },
+            |offset, viewport_height| Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset,
+                viewport_height,
+            },
+            Message::PaneResized,
+            || Message::SearchToggled,
+            |query| Message::QueryChanged { query },
+            |step| Message::SearchStep { step },
+            || Message::LeftModeToggled,
+            |change| Message::Zoom { change },
+            |text| Message::JumpField { text },
+            |text| Message::JumpSubmitted { text },
+        )
+        .into(),
+        app.properties(),
+        || Message::PropertiesClosed,
     )
-    .into()
 }
 
 /// Prepare the app for `document` (already opened from `path`) and start
@@ -598,6 +622,85 @@ mod tests {
             .collect()
     }
 
+    /// The properties popup's content (task 066): a document with /Info
+    /// lists every field with its value, a document without /Info lists
+    /// dashes for the metadata, and without `open_properties` the panel
+    /// is absent.
+    #[test]
+    fn properties_popup_content() {
+        use iced_test::simulator;
+
+        // With /Info, its popup open: the panel lists every field with
+        // its value.
+        let path = fixture_path("with-info.pdf");
+        let document = core::open::open_document(&path).expect("fixture opens");
+        let (mut app, _task) = load_document(Arc::new(document), &path);
+        app.open_properties();
+        let mut ui = simulator(view(&app));
+        for value in [
+            "Title",
+            "Provoli Properties Fixture",
+            "Author",
+            "Pablo Test",
+            "Subject",
+            "A two-page properties fixture",
+            "Keywords",
+            "provoli; fixture; pdf",
+            "Creator",
+            "provoli-fixture-gen",
+            "Producer",
+            "provoli-fixture-gen",
+            "Created",
+            "2026-01-02 03:04:05 +02:00",
+            "Modified",
+            "2026-02-03 04:05:06 -05:30",
+            "Pages",
+            "2",
+            "File size",
+            "Page size",
+            "612 × 792 pt",
+        ] {
+            assert!(ui.find(value).is_ok(), "the panel lists {value:?}");
+        }
+
+        // Without `open_properties` the panel is absent.
+        let document = core::open::open_document(&path).expect("fixture opens");
+        let (app, _task) = load_document(Arc::new(document), &path);
+        let mut ui = simulator(view(&app));
+        assert!(
+            ui.find("Provoli Properties Fixture").is_err(),
+            "no panel while the popup is closed"
+        );
+
+        // Without /Info, the metadata rows are dashes, the facts still
+        // report.
+        let path = fixture_path("sample.pdf");
+        let document = core::open::open_document(&path).expect("fixture opens");
+        let (mut app, _task) = load_document(Arc::new(document), &path);
+        app.open_properties();
+        let mut ui = simulator(view(&app));
+        assert!(ui.find("—").is_ok(), "a missing value shows a dash");
+        assert!(ui.find("612 × 792 pt").is_ok(), "the page size reports");
+        // Every metadata row is present, and none of the /Info fixture's
+        // values leak in: without /Info, all eight are dashes.
+        for label in [
+            "Title", "Author", "Subject", "Keywords", "Creator", "Producer", "Created", "Modified",
+        ] {
+            assert!(ui.find(label).is_ok(), "the row for {label} is present");
+        }
+        for value in [
+            "Provoli Properties Fixture",
+            "Pablo Test",
+            "A two-page properties fixture",
+            "provoli; fixture; pdf",
+            "provoli-fixture-gen",
+            "2026-01-02 03:04:05 +02:00",
+            "2026-02-03 04:05:06 -05:30",
+        ] {
+            assert!(ui.find(value).is_err(), "no {value:?} without /Info");
+        }
+    }
+
     #[test]
     fn boot_with_error_keeps_app_usable() {
         let (app, _task) = boot_with(Path::new("/nonexistent/provoli-test-missing.pdf"));
@@ -605,6 +708,7 @@ mod tests {
         let _element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -631,6 +735,7 @@ mod tests {
         let _element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),

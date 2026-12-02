@@ -7,7 +7,7 @@
 //! covers the main pane's zoom; task 060 covers the jump-to-page field;
 //! task 061 covers the page numbers under the thumbnails; task 064
 //! covers the resizable pane divider; task 065 covers the three-dots
-//! file menu.
+//! file menu; task 066 covers the document-properties popup.
 
 mod harness;
 
@@ -1391,5 +1391,101 @@ fn file_menu_recent_opens_the_file() {
         harness.app.recents().first(),
         Some(&sample),
         "the press opened sample.pdf"
+    );
+}
+
+/// Task 066: the file menu's "Document properties…" entry (present only
+/// with a document open) opens the properties popup; a press outside
+/// the panel — the popup's backdrop — closes it, as does a re-press on
+/// the menu.
+#[test]
+fn properties_popup_opens_and_closes() {
+    // Without a document the entry is absent.
+    {
+        let app = App::new();
+        let mut sim = harness::view_simulator(&app);
+        sim.click("⋮").expect("the file menu's trigger");
+        assert!(
+            sim.find("Open file…").is_ok(),
+            "the file menu lists the open entry"
+        );
+        assert!(
+            sim.find("Document properties…").is_err(),
+            "no properties entry without a document"
+        );
+    }
+
+    let mut harness = harness::Harness::boot("with-info.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // With a document open, pressing the entry reports exactly the open
+    // message.
+    let messages: Vec<Message> = {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.click("⋮").expect("the file menu's trigger");
+        sim.click("Document properties…")
+            .expect("the properties entry");
+        sim.into_messages().collect()
+    };
+    let [Message::DocumentProperties] = messages.as_slice() else {
+        panic!(
+            "the press reports exactly the open message, got {} message(s)",
+            messages.len()
+        );
+    };
+
+    // The real `update` opens the popup: the panel is in the view.
+    let _task = app::update(&mut harness.app, Message::DocumentProperties);
+    assert!(
+        harness::view_simulator(&harness.app)
+            .find("Provoli Properties Fixture")
+            .is_ok(),
+        "the panel lists the document's title"
+    );
+
+    // A press outside the panel (the backdrop) reports exactly the
+    // close message, and the real `update` closes the popup.
+    let messages: Vec<Message> = {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.point_at(iced::Point::new(900.0, 650.0));
+        sim.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Left,
+        ))]);
+        sim.into_messages().collect()
+    };
+    let [Message::PropertiesClosed] = messages.as_slice() else {
+        panic!(
+            "the backdrop press reports exactly the close message, got {} message(s)",
+            messages.len()
+        );
+    };
+    let _task = app::update(&mut harness.app, Message::PropertiesClosed);
+    assert!(
+        harness::view_simulator(&harness.app)
+            .find("Provoli Properties Fixture")
+            .is_err(),
+        "the panel is gone"
+    );
+
+    // Re-pressing the menu with the popup open closes it the same way:
+    // the backdrop catches the press before the menu does.
+    let _task = app::update(&mut harness.app, Message::DocumentProperties);
+    let messages: Vec<Message> = {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.click("⋮").expect("the file menu's trigger");
+        sim.into_messages().collect()
+    };
+    let [Message::PropertiesClosed] = messages.as_slice() else {
+        panic!(
+            "the re-press reports exactly the close message, got {} message(s)",
+            messages.len()
+        );
+    };
+    let _task = app::update(&mut harness.app, Message::PropertiesClosed);
+    assert!(
+        harness::view_simulator(&harness.app)
+            .find("Provoli Properties Fixture")
+            .is_err(),
+        "the re-press closed the popup"
     );
 }

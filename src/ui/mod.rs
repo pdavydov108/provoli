@@ -3,6 +3,7 @@
 mod left_view;
 mod main_view;
 mod menu_bar;
+pub(crate) mod properties;
 
 pub use left_view::current_thumbnail_number_id;
 pub use menu_bar::{jump_field_id, search_field_id};
@@ -45,6 +46,10 @@ pub struct App {
     /// while none is loaded; the background render task holds the other
     /// `Arc`.
     document: Option<Arc<crate::core::open::Document>>,
+    /// The open document's properties, while the properties popup is
+    /// open (task 066); `None` while the popup is closed. `load` wipes
+    /// it with the rest of the state.
+    properties: Option<crate::core::properties::Properties>,
     /// The document's bookmarks, sorted by page; empty while no document
     /// is loaded or extraction failed.
     bookmarks: Vec<crate::core::bookmarks::Bookmark>,
@@ -361,6 +366,7 @@ impl App {
             left_mode: LeftMode::default(),
             viewport_height: None,
             document: None,
+            properties: None,
             bookmarks: Vec::new(),
             recents: Vec::new(),
             search: SearchState::default(),
@@ -484,6 +490,29 @@ impl App {
     /// `None` while none is loaded.
     pub(crate) fn document(&self) -> Option<Arc<crate::core::open::Document>> {
         self.document.clone()
+    }
+
+    /// The open document's properties, while the properties popup is
+    /// open (task 066).
+    pub fn properties(&self) -> Option<&crate::core::properties::Properties> {
+        self.properties.as_ref()
+    }
+
+    /// Compute the open document's properties for the popup (task 066).
+    /// A no-op while no document is loaded.
+    pub fn open_properties(&mut self) {
+        let Some(document) = self.document.as_ref() else {
+            return;
+        };
+        self.properties = Some(crate::core::properties::document_properties(
+            document,
+            self.document_path.as_deref(),
+        ));
+    }
+
+    /// Close the properties popup (task 066).
+    pub fn close_properties(&mut self) {
+        self.properties = None;
     }
 
     /// Open or close the search field.
@@ -1317,6 +1346,7 @@ impl App {
         &'a self,
         on_open: impl Fn() -> M + 'a,
         on_recent: impl Fn(PathBuf) -> M + 'a,
+        on_properties: impl Fn() -> M + 'a,
         on_left_scroll: impl Fn(f32, f32) -> M + 'a,
         on_left_click: impl Fn(usize) -> M + 'a,
         on_main_scroll: impl Fn(f32, f32) -> M + 'a,
@@ -1334,6 +1364,7 @@ impl App {
                 self,
                 on_open,
                 on_recent,
+                on_properties,
                 on_left_mode_toggle,
                 on_zoom.clone(),
                 on_search_toggle,
@@ -1636,6 +1667,7 @@ mod tests {
         let element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -1694,6 +1726,7 @@ mod tests {
         let element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -1736,13 +1769,15 @@ mod tests {
     #[test]
     fn file_menu_without_recents() {
         // With no recent files (task 065) — no document open — the file
-        // menu holds only "Open file…".
+        // menu holds only "Open file…": the "Document properties…"
+        // entry (task 066) appears only with a document open.
         use iced_test::simulator;
 
         let app = App::new();
         let element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -1766,6 +1801,10 @@ mod tests {
             ui.find("sample.pdf").is_err(),
             "no recent entries are listed"
         );
+        assert!(
+            ui.find("Document properties…").is_err(),
+            "no properties entry without a document"
+        );
     }
 
     #[test]
@@ -1780,6 +1819,7 @@ mod tests {
         let element = app.view(
             || "open",
             |_| "recent",
+            || "properties",
             |_, _| "scrolled_left",
             |_| "thumbnail",
             |_, _| "scrolled_main",
@@ -1823,6 +1863,7 @@ mod tests {
         let element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -1941,6 +1982,7 @@ mod tests {
         let _element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -1962,6 +2004,7 @@ mod tests {
         let _element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -1984,6 +2027,7 @@ mod tests {
         let _element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -2008,6 +2052,7 @@ mod tests {
         let _element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
@@ -2030,6 +2075,7 @@ mod tests {
         let _element = app.view(
             || (),
             |_| (),
+            || (),
             |_, _| (),
             |_| (),
             |_, _| (),

@@ -1,0 +1,47 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Info 8 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>
+endobj
+6 0 obj
+<< /Length 67 >>
+stream
+BT /F1 12 Tf 72 720 Td (Provoli fixture: properties page one) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Length 67 >>
+stream
+BT /F1 12 Tf 72 720 Td (Provoli fixture: properties page two) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Title (Provoli Properties Fixture) /Author (Pablo Test) /Subject (A two-page properties fixture) /Keywords (provoli; fixture; pdf) /Creator (provoli-fixture-gen) /Producer (provoli-fixture-gen) /CreationDate (D:20260102030405+02'00') /ModDate (D:20260203040506-05'30') >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000070 00000 n 
+0000000133 00000 n 
+0000000259 00000 n 
+0000000329 00000 n 
+0000000455 00000 n 
+0000000572 00000 n 
+0000000689 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R /Info 8 0 R >>
+startxref
+980
+%%EOF

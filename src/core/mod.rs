@@ -4,6 +4,7 @@
 
 pub mod bookmarks;
 pub mod open;
+pub mod properties;
 pub mod recents;
 pub mod render;
 pub mod search;

@@ -26,13 +26,15 @@ pub fn jump_field_id() -> iced::widget::Id {
 /// pane's mode toggle, the zoom buttons, the search controls, and —
 /// right-aligned — the jump-to-page field. `on_open` reports the file
 /// menu's "Open file…" entry; `on_recent` reports a pressed recent
-/// entry; `on_mode_toggle` reports the left pane's mode toggle button;
-/// `on_zoom` reports the main pane's `+`/`−`/`100%` buttons (task 059);
-/// `on_toggle` reports the search open and close buttons; `on_input`
-/// reports the field's text on every change; `on_step` reports the
-/// next/previous result buttons; `on_jump_input` reports the
-/// jump-to-page field's text on every change, and `on_jump_submit` its
-/// text when the user submits it (task 060).
+/// entry; `on_properties` reports the file menu's "Document
+/// properties…" entry (task 066); `on_mode_toggle` reports the left
+/// pane's mode toggle button; `on_zoom` reports the main pane's
+/// `+`/`−`/`100%` buttons (task 059); `on_toggle` reports the search
+/// open and close buttons; `on_input` reports the field's text on every
+/// change; `on_step` reports the next/previous result buttons;
+/// `on_jump_input` reports the jump-to-page field's text on every
+/// change, and `on_jump_submit` its text when the user submits it
+/// (task 060).
 // One closure per interactive widget; bundling them would hide the
 // wiring behind a struct the rest of the crate would not use.
 #[allow(
@@ -43,6 +45,7 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
+    on_properties: impl Fn() -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
@@ -56,6 +59,7 @@ pub fn menu_bar<'a, M: 'a + Clone>(
             app,
             on_open,
             on_recent,
+            on_properties,
             on_mode_toggle,
             on_zoom,
             on_toggle,
@@ -69,6 +73,7 @@ pub fn menu_bar<'a, M: 'a + Clone>(
             app,
             on_open,
             on_recent,
+            on_properties,
             on_mode_toggle,
             on_zoom,
             on_toggle,
@@ -78,21 +83,24 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     };
     Container::new(controls)
         .width(Length::Fill)
-        .padding(10)
+        .padding(BAR_PADDING)
         .style(|_| pane_style(BAR_COLOR))
 }
 
 /// The three-dots file menu (task 065): the ⋮ trigger in the top-left,
-/// whose dropdown holds "Open file…" plus the recent files, newest
-/// first. `on_open` reports "Open file…"; `on_recent` reports a pressed
-/// recent entry. The bar keeps its open/close state in the widget tree
-/// (iced_aw 0.14), so the app holds none; `close_on_item_click(true)` on
-/// both levels gives the standard behavior — a press on an entry closes
-/// the menu, and re-pressing the trigger toggles it.
+/// whose dropdown holds "Open file…", the recent files (newest first),
+/// and — while a document is open — "Document properties…" (task 066).
+/// `on_open` reports "Open file…"; `on_recent` reports a pressed recent
+/// entry; `on_properties` reports "Document properties…". The bar keeps
+/// its open/close state in the widget tree (iced_aw 0.14), so the app
+/// holds none; `close_on_item_click(true)` on both levels gives the
+/// standard behavior — a press on an entry closes the menu, and
+/// re-pressing the trigger toggles it.
 fn file_menu<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
+    on_properties: impl Fn() -> M + 'a,
 ) -> MenuBar<'a, M, iced::Theme, iced::Renderer> {
     let mut items = vec![Item::new(
         button(text(OPEN_FILE_TEXT))
@@ -105,6 +113,14 @@ fn file_menu<'a, M: 'a + Clone>(
         items.push(Item::new(
             button(text(file_name(path)))
                 .on_press(on_recent(path.clone()))
+                .width(Length::Fill),
+        ));
+    }
+    // Only with a document open: there is nothing to show otherwise.
+    if app.document().is_some() {
+        items.push(Item::new(
+            button(text(PROPERTIES_TEXT))
+                .on_press(on_properties())
                 .width(Length::Fill),
         ));
     }
@@ -163,6 +179,7 @@ fn closed_search<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
+    on_properties: impl Fn() -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
@@ -170,7 +187,7 @@ fn closed_search<'a, M: 'a + Clone>(
     on_jump_submit: impl Fn(String) -> M + 'a,
 ) -> Row<'a, M> {
     Row::new()
-        .push(file_menu(app, on_open, on_recent))
+        .push(file_menu(app, on_open, on_recent, on_properties))
         .push(button(text(mode_button_text(app))).on_press(on_mode_toggle()))
         .push(zoom_buttons(on_zoom))
         .push(button(text("Search")).on_press(on_toggle()))
@@ -179,7 +196,7 @@ fn closed_search<'a, M: 'a + Clone>(
         .push(jump_field(app, on_jump_input, on_jump_submit))
         .spacing(10)
         .align_y(Alignment::Center)
-        .height(MENU_BAR_HEIGHT)
+        .height(Length::Fixed(BAR_HEIGHT))
 }
 
 /// The bar while search is open: the three-dots file menu, the left
@@ -194,6 +211,7 @@ fn open_search<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
+    on_properties: impl Fn() -> M + 'a,
     on_mode_toggle: impl Fn() -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
@@ -203,7 +221,7 @@ fn open_search<'a, M: 'a + Clone>(
     on_jump_submit: impl Fn(String) -> M + 'a,
 ) -> Row<'a, M> {
     Row::new()
-        .push(file_menu(app, on_open, on_recent))
+        .push(file_menu(app, on_open, on_recent, on_properties))
         .push(button(text(mode_button_text(app))).on_press(on_mode_toggle()))
         .push(zoom_buttons(on_zoom))
         .push(
@@ -221,7 +239,7 @@ fn open_search<'a, M: 'a + Clone>(
         .push(jump_field(app, on_jump_input, on_jump_submit))
         .spacing(10)
         .align_y(Alignment::Center)
-        .height(MENU_BAR_HEIGHT)
+        .height(Length::Fixed(BAR_HEIGHT))
 }
 
 /// The file name of `path` (its last component), for the file menu's
@@ -253,7 +271,13 @@ fn result_text(app: &App) -> String {
     }
 }
 
-const MENU_BAR_HEIGHT: Length = Length::Fixed(40.0);
+/// The bar's controls' height.
+const BAR_HEIGHT: f32 = 40.0;
+/// The bar's padding.
+const BAR_PADDING: f32 = 10.0;
+/// The bar's total height: the controls plus the padding — the
+/// properties popup's panel (task 066) anchors below it.
+pub const MENU_BAR_TOTAL_HEIGHT: Length = Length::Fixed(BAR_HEIGHT + 2.0 * BAR_PADDING);
 const BAR_COLOR: Color = Color::from_rgb8(0x2e, 0x2e, 0x2e);
 /// The file menu's trigger glyph (task 065).
 const DOTS: &str = "⋮";
@@ -265,6 +289,8 @@ const DOTS_SIZE: f32 = 20.0;
 const DOTS_PADDING: [f32; 2] = [14.0, 6.0];
 /// The "Open file…" entry's text (task 065).
 const OPEN_FILE_TEXT: &str = "Open file…";
+/// The "Document properties…" entry's text (task 066).
+const PROPERTIES_TEXT: &str = "Document properties…";
 /// The file menu's dropdown width (task 065): the `Menu`'s default
 /// (`Length::Fill`) resolves against the viewport in a vertical menu,
 /// spanning nearly the whole window.

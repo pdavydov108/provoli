@@ -81,7 +81,7 @@ fn dpi_for_scale(scale: f32) -> u32 {
 /// The /CropBox∩/MediaBox box pdf_oxide renders: the crop box clamped to the
 /// media box, falling back to the media box when there is no crop box or the
 /// two do not overlap. Mirrors pdf_oxide's `page_render_box`.
-fn render_box(media: &Rect, crop: Option<&Rect>) -> Rect {
+pub(crate) fn render_box(media: &Rect, crop: Option<&Rect>) -> Rect {
     let Some(crop) = crop else {
         return *media;
     };
@@ -97,7 +97,7 @@ fn render_box(media: &Rect, crop: Option<&Rect>) -> Rect {
 
 /// The (width, height) of `rect` in points after its /Rotate turn: a 90° or
 /// 270° turn swaps the axes. Mirrors pdf_oxide's `rotated_page_extent`.
-fn rotated_extent(rect: &Rect, rotation: i32) -> (f32, f32) {
+pub(crate) fn rotated_extent(rect: &Rect, rotation: i32) -> (f32, f32) {
     match rotation.rem_euclid(360) {
         90 | 270 => (rect.height, rect.width),
         _ => (rect.width, rect.height),
