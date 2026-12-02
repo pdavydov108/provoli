@@ -7,6 +7,7 @@ mod menu_bar;
 pub use menu_bar::search_field_id;
 
 use std::clone::Clone;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -75,6 +76,13 @@ pub struct App {
     /// the offset (or is clamped at the range's end and reported
     /// nowhere).
     last_left_offset: f32,
+    /// The main pane's pages that are rendered or rendering (task 056):
+    /// a page is never requested twice, so a report or scroll naming an
+    /// already-requested page asks for nothing. Monotone while pages stay
+    /// loaded — off-screen eviction (task 057) removes entries.
+    requested_pages: BTreeSet<usize>,
+    /// The left pane's thumbnails that are rendered or rendering.
+    requested_thumbnails: BTreeSet<usize>,
 }
 
 /// Which direction to step through the search results.
@@ -233,6 +241,33 @@ impl Pane {
     }
 }
 
+/// What a scroll report means for the app (task 056): the sync command
+/// it may imply (the other pane to the same page's top), and the pages
+/// the reporting pane newly needs rendered.
+pub(crate) struct ScrollOutcome {
+    /// The other pane to command to the new page's top, or `None` while
+    /// the report names the page the panes are already synced on.
+    sync: Option<(Pane, f32)>,
+    /// The pages the reporting pane newly requested for rendering,
+    /// nearest first; empty while nothing in its viewport is still
+    /// unrequested.
+    render: Vec<usize>,
+}
+
+impl ScrollOutcome {
+    /// The sync command, if any.
+    #[cfg(test)]
+    pub(crate) fn sync(&self) -> Option<(Pane, f32)> {
+        self.sync
+    }
+
+    /// The sync command, if any, and the reporting pane's requested
+    /// pages, nearest first (empty while nothing new was requested).
+    pub(crate) fn into_parts(self) -> (Option<(Pane, f32)>, Vec<usize>) {
+        (self.sync, self.render)
+    }
+}
+
 /// A page in the main pane: its pixel size for the layout and the search
 /// highlights, and its rendered image once the background render finishes.
 pub struct PageState {
@@ -276,6 +311,8 @@ impl App {
             search: SearchState::default(),
             pending_left_scroll: None,
             last_left_offset: 0.0,
+            requested_pages: BTreeSet::new(),
+            requested_thumbnails: BTreeSet::new(),
         }
     }
 
@@ -307,6 +344,12 @@ impl App {
         self.prepare_pages(&page_sizes(&document, PAGE_SCALE));
         self.prepare_thumbnails(&page_sizes(&document, THUMBNAIL_SCALE));
         self.set_document(document);
+    }
+
+    /// The loaded document, shared with the background render tasks, or
+    /// `None` while none is loaded.
+    pub(crate) fn document(&self) -> Option<Arc<crate::core::open::Document>> {
+        self.document.clone()
     }
 
     /// Open or close the search field.
@@ -449,17 +492,9 @@ impl App {
     /// height — the geometry iced reports as the scrollable's
     /// `content_bounds`. Zero while the pane has no pages.
     pub(crate) fn content_height(&self, pane: Pane) -> f32 {
-        let tops = self.page_tops(pane);
-        let last = match pane {
-            Pane::Main => self.pages.last().map(|page| page.height as f32),
-            Pane::Left => self
-                .thumbnails
-                .last()
-                .map(|thumbnail| thumbnail.height as f32),
-        };
-        match (tops.last(), last) {
-            (Some(&top), Some(height)) => top + height,
-            _ => 0.0,
+        match self.pane_geometry(pane).last() {
+            Some((top, height)) => top + height,
+            None => 0.0,
         }
     }
 
@@ -496,7 +531,10 @@ impl App {
     }
 
     /// Prepare one slot per page with its pixel size, no images yet.
+    /// Fresh slots mean fresh requests: the previous document's
+    /// requested set is dropped with the slots it named.
     pub fn prepare_pages(&mut self, sizes: &[(u32, u32)]) {
+        self.requested_pages.clear();
         self.pages = sizes
             .iter()
             .map(|&(width, height)| PageState {
@@ -512,8 +550,10 @@ impl App {
     pub fn prepare_thumbnails(&mut self, sizes: &[(u32, u32)]) {
         // New left content invalidates an in-flight command's premise —
         // its confirmation would settle against the old geometry, never
-        // match the mark, and swallow user scrolls: drop the mark.
+        // match the mark, and swallow user scrolls: drop the mark. Fresh
+        // slots mean fresh requests, too (see `prepare_pages`).
         self.pending_left_scroll = None;
+        self.requested_thumbnails.clear();
         self.thumbnails = sizes
             .iter()
             .map(|&(width, height)| ThumbnailState {
@@ -541,13 +581,42 @@ impl App {
     /// The user scrolled `pane` to `offset` pixels from the top of its
     /// content, reporting the pane's viewport height while at it.
     ///
-    /// The height is remembered unconditionally: re-centering (task 019)
-    /// needs it and both panes share the same one. If the page at the top
-    /// of the viewport changed, remember it and return the other pane with
-    /// the offset that puts the same page's top in view, so the panes stay
-    /// in sync. The other pane's own scroll report then names the same
-    /// page and produces nothing, so the panes cannot scroll each other in
-    /// a loop.
+    /// The report names where the pane now is: the reporting pane's
+    /// viewport is requested for rendering (task 056), and if the page at
+    /// the top of the viewport changed, the other pane is commanded to the
+    /// same page's top so the panes stay in sync.
+    ///
+    /// Rendering is requested for every report that names pages: a left
+    /// report in `Bookmarks` mode is in the bookmark list's space, not the
+    /// previews', so it names no pages and requests nothing. A report the
+    /// sync logic ignores (a deduped programmatic-scroll confirmation, a
+    /// content/bounds change under a static pane) still names the pane's
+    /// viewport, so its pages are requested too — at worst they are
+    /// already requested and the dedupe asks for nothing.
+    pub(crate) fn on_scrolled(
+        &mut self,
+        pane: Pane,
+        offset: f32,
+        viewport_height: f32,
+    ) -> ScrollOutcome {
+        self.viewport_height = Some(viewport_height);
+        // The reporting pane's viewport, requested for rendering (task
+        // 056). A left report in `Bookmarks` mode is in the bookmark
+        // list's space, not the previews', so it names no pages.
+        let render = match (pane, self.left_mode) {
+            (Pane::Left, LeftMode::Bookmarks) => Vec::new(),
+            _ => self.request_rendering(pane, offset, Some(viewport_height)),
+        };
+        let sync = self.sync_from_report(pane, offset, viewport_height);
+        ScrollOutcome { sync, render }
+    }
+
+    /// The panes' sync implied by `pane` reporting at `offset`: if the
+    /// page at the top of the viewport changed, remember it and return the
+    /// other pane with the offset that puts the same page's top in view, so
+    /// the panes stay in sync. The other pane's own scroll report then
+    /// names the same page and produces nothing, so the panes cannot
+    /// scroll each other in a loop.
     ///
     /// In `Bookmarks` mode the left scrollable holds the bookmark list,
     /// whose offset has no page meaning: left-pane reports are ignored,
@@ -573,13 +642,12 @@ impl App {
     /// the geometry changed mid-flight, so the confirmation settles
     /// against a different clamp: drop the mark and process the report
     /// normally — at worst one self-healing resync.
-    pub fn on_scrolled(
+    fn sync_from_report(
         &mut self,
         pane: Pane,
         offset: f32,
         viewport_height: f32,
     ) -> Option<(Pane, f32)> {
-        self.viewport_height = Some(viewport_height);
         if pane == Pane::Left {
             // The pane's position, whatever the report's meaning: it is
             // what the next commanded scroll moves from.
@@ -656,11 +724,18 @@ impl App {
     /// The offset from the top of the content where the top of each page in
     /// `pane` lines up with the top of the viewport.
     pub fn page_tops(&self, pane: Pane) -> Vec<f32> {
+        self.pane_geometry(pane).map(|(top, _)| top).collect()
+    }
+
+    /// Each page of `pane` as `(its top offset, its height)` in pixels,
+    /// stacked from the top of the content with the pane's spacing — the
+    /// geometry behind the scroll math.
+    fn pane_geometry(&self, pane: Pane) -> impl Iterator<Item = (f32, f32)> + '_ {
         let spacing = match pane {
             Pane::Main => PAGE_SPACING as f32,
             Pane::Left => THUMBNAIL_SPACING as f32,
         };
-        let heights: Box<dyn Iterator<Item = f32>> = match pane {
+        let heights: Box<dyn Iterator<Item = f32> + '_> = match pane {
             Pane::Main => Box::new(self.pages.iter().map(|page| page.height as f32)),
             Pane::Left => Box::new(
                 self.thumbnails
@@ -668,23 +743,111 @@ impl App {
                     .map(|thumbnail| thumbnail.height as f32),
             ),
         };
-        let mut tops = Vec::new();
         let mut offset = 0.0;
-        for height in heights {
-            tops.push(offset);
+        heights.map(move |height| {
+            let top = offset;
             offset += height + spacing;
-        }
-        tops
+            (top, height)
+        })
     }
 
     /// The page whose top is at or just above `offset` in `pane`, or `None`
     /// while the pane has no pages. A page top within `OFFSET_TOLERANCE`
     /// below `offset` still counts: a commanded scroll can settle a pixel
     /// short of its target.
-    pub(crate) fn page_at_offset(&self, pane: Pane, offset: f32) -> Option<usize> {
+    pub fn page_at_offset(&self, pane: Pane, offset: f32) -> Option<usize> {
         self.page_tops(pane)
             .iter()
             .rposition(|&top| top <= offset + OFFSET_TOLERANCE)
+    }
+
+    /// The `(first, last)` pages that intersect `pane`'s viewport at
+    /// `offset` with `viewport_height` — the pages whose top is above the
+    /// viewport's bottom and whose bottom below its top. `None` while the
+    /// pane is empty or the offset runs past the content (nothing is
+    /// visible there; the scrollable clamps the offset back on layout,
+    /// and that report requests the pages it names).
+    ///
+    /// While `viewport_height` is unknown, the viewport is taken to hold
+    /// just the page at `offset` — the conservative start, refined by the
+    /// first report, which always carries the height.
+    pub(crate) fn visible_pages(
+        &self,
+        pane: Pane,
+        offset: f32,
+        viewport_height: Option<f32>,
+    ) -> Option<(usize, usize)> {
+        // Unknown height: the viewport holds the page at `offset`.
+        let viewport = match viewport_height {
+            Some(viewport) => viewport,
+            None => {
+                let page = self.page_at_offset(pane, offset)?;
+                return Some((page, page));
+            }
+        };
+        let (mut first, mut last) = (None, None);
+        for (index, (top, height)) in self.pane_geometry(pane).enumerate() {
+            // The tops grow: past the viewport's bottom, nothing
+            // intersects again.
+            if top >= offset + viewport {
+                break;
+            }
+            if top + height > offset {
+                first = Some(first.unwrap_or(index));
+                last = Some(index);
+            }
+        }
+        first.zip(last)
+    }
+
+    /// `pane`'s requested set.
+    fn requested(&mut self, pane: Pane) -> &mut BTreeSet<usize> {
+        match pane {
+            Pane::Main => &mut self.requested_pages,
+            Pane::Left => &mut self.requested_thumbnails,
+        }
+    }
+
+    /// The pages `pane` must render to cover its viewport at `offset`
+    /// with `viewport_height`, nearest first (task 056): the visible
+    /// pages plus `RENDER_BUFFER` on each side, minus what is rendered or
+    /// rendering. The returned pages are marked requested, so a repeated
+    /// report or scroll asks for nothing — the dedupe of in-flight
+    /// requests.
+    ///
+    /// Empty while the pane has no pages, while the offset runs past the
+    /// content, or while every page in range is already requested.
+    pub(crate) fn request_rendering(
+        &mut self,
+        pane: Pane,
+        offset: f32,
+        viewport_height: Option<f32>,
+    ) -> Vec<usize> {
+        let Some((first, last)) = self.visible_pages(pane, offset, viewport_height) else {
+            return Vec::new();
+        };
+        let buffer = RENDER_BUFFER;
+        let from = first.saturating_sub(buffer);
+        // The pane has pages (`visible_pages` found some).
+        let count = self.pane_geometry(pane).count();
+        let to = (last + buffer).min(count - 1);
+        let mut pages: Vec<usize> = (from..=to)
+            .filter(|index| !self.requested(pane).contains(index))
+            .collect();
+        // Nearest first: by distance to the visible range, ties in
+        // document order.
+        pages.sort_by_key(|index| {
+            let distance = if *index < first {
+                first - index
+            } else if *index > last {
+                index - last
+            } else {
+                0
+            };
+            (distance, *index)
+        });
+        self.requested(pane).extend(pages.iter().copied());
+        pages
     }
 
     /// How many main-pane pages have a rendered image.
@@ -842,6 +1005,10 @@ pub(crate) const BOOKMARK_SPACING: u32 = 4;
 /// How far below its top a page may be and still count as the page at the
 /// top of a viewport, when comparing scroll offsets.
 const OFFSET_TOLERANCE: f32 = 1.0;
+/// How many pages on each side of the viewport are requested for
+/// rendering along with the visible pages (task 056), so a scroll never
+/// shows a pending placeholder before the render it names.
+pub const RENDER_BUFFER: usize = 2;
 
 #[cfg(test)]
 mod tests {
@@ -1328,7 +1495,11 @@ mod tests {
         assert_eq!(left_top, 396.0 + THUMBNAIL_SPACING as f32);
         // The jump is remembered, so a scroll report naming the same
         // page produces no resync command.
-        assert!(app.on_scrolled(Pane::Main, main_top + 5.0, 500.0).is_none());
+        assert!(
+            app.on_scrolled(Pane::Main, main_top + 5.0, 500.0)
+                .sync()
+                .is_none()
+        );
         Ok(())
     }
 
@@ -1425,11 +1596,156 @@ mod tests {
         assert_eq!(app.page_at_offset(Pane::Main, 0.0), None);
     }
 
+    /// An app with the ten-page fixture loaded in both panes: main pages
+    /// 1224x1584, thumbnails 306x396, spacing 10 — page tops [0, 1594,
+    /// ...] in the main pane and [0, 406, ...] in the left pane.
+    fn ten_page_app() -> Result<App, crate::core::open::OpenError> {
+        let document = crate::core::open::open_document(&fixture_path("many-pages.pdf"))?;
+        let mut app = App::new();
+        app.load(Arc::new(document));
+        Ok(app)
+    }
+
+    #[test]
+    fn visible_pages_names_the_pages_crossing_the_viewport()
+    -> Result<(), crate::core::open::OpenError> {
+        let app = ten_page_app()?;
+        assert_eq!(
+            app.visible_pages(Pane::Main, 0.0, Some(100.0)),
+            Some((0, 0))
+        );
+        // A viewport crossing the fifth page's top names pages 4 and 5.
+        assert_eq!(
+            app.visible_pages(Pane::Main, 4.0 * 1594.0 + 1500.0, Some(100.0)),
+            Some((4, 5))
+        );
+        assert_eq!(
+            app.visible_pages(Pane::Main, 9.0 * 1594.0, Some(100.0)),
+            Some((9, 9))
+        );
+        // Past the content: nothing is visible there.
+        assert_eq!(
+            app.visible_pages(Pane::Main, 10.0 * 1594.0, Some(100.0)),
+            None
+        );
+        // The left pane's pages are 406 px tall, tops 406 px apart.
+        assert_eq!(
+            app.visible_pages(Pane::Left, 1.0 * 406.0, Some(100.0)),
+            Some((1, 1))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn request_rendering_at_the_top_requests_the_first_pages()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        // Page one is visible; the render buffer reaches two pages on
+        // each side, clamped at the document's start — and the two
+        // panes' requests are independent.
+        assert_eq!(
+            app.request_rendering(Pane::Main, 0.0, Some(100.0)),
+            vec![0, 1, 2]
+        );
+        assert_eq!(
+            app.request_rendering(Pane::Left, 0.0, Some(100.0)),
+            vec![0, 1, 2]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn request_rendering_clamps_at_the_document_end() -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        // Page ten is visible; the buffer reaches two pages up, but the
+        // document has no pages past the last.
+        assert_eq!(
+            app.request_rendering(Pane::Main, 9.0 * 1594.0, Some(100.0)),
+            vec![9, 8, 7]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn request_rendering_in_the_middle_nearest_first() -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        // Page five is visible; the buffer pages follow, nearest to the
+        // viewport first, ties in document order.
+        assert_eq!(
+            app.request_rendering(Pane::Main, 5.0 * 1594.0, Some(100.0)),
+            vec![5, 4, 6, 3, 7]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn request_rendering_spans_the_pages_the_viewport_crosses()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        // The viewport crosses page five's top: pages 4 and 5 are
+        // visible, the buffer reaches down to 2 and up to 7.
+        assert_eq!(
+            app.request_rendering(Pane::Main, 4.0 * 1594.0 + 1500.0, Some(100.0)),
+            vec![4, 5, 3, 6, 2, 7]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn request_rendering_without_viewport_height_names_just_the_page_at_offset()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        // The boot request: the height is unknown while the panes have
+        // not reported, so the viewport holds the page at the offset.
+        assert_eq!(
+            app.request_rendering(Pane::Main, 5.0 * 1594.0, None),
+            vec![5, 4, 6, 3, 7]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn request_rendering_dedupes_repeated_reports() -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        app.request_rendering(Pane::Main, 0.0, Some(100.0));
+        // The same report again names nothing new — the dedupe of
+        // in-flight requests.
+        assert!(
+            app.request_rendering(Pane::Main, 0.0, Some(100.0))
+                .is_empty()
+        );
+        // A viewport overlapping the requested range but adding page
+        // three asks for that page only.
+        assert_eq!(
+            app.request_rendering(Pane::Main, 1.0 * 1594.0, Some(100.0)),
+            vec![3]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn request_rendering_without_pages_or_past_the_content()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut empty = App::new();
+        assert!(
+            empty
+                .request_rendering(Pane::Main, 0.0, Some(100.0))
+                .is_empty()
+        );
+        let mut app = ten_page_app()?;
+        assert!(
+            app.request_rendering(Pane::Main, 10.0 * 1594.0, Some(100.0))
+                .is_empty()
+        );
+        Ok(())
+    }
+
     #[test]
     fn on_scrolled_main_to_left() {
         let mut app = two_page_app();
         let (pane, offset) = app
             .on_scrolled(Pane::Main, 150.0, 500.0)
+            .sync()
             .expect("page changed");
         assert_eq!(pane, Pane::Left);
         assert_eq!(offset, 40.0);
@@ -1441,6 +1757,7 @@ mod tests {
         let mut app = two_page_app();
         let (pane, offset) = app
             .on_scrolled(Pane::Left, 50.0, 500.0)
+            .sync()
             .expect("page changed");
         assert_eq!(pane, Pane::Main);
         assert_eq!(offset, 110.0);
@@ -1451,9 +1768,9 @@ mod tests {
     fn on_scrolled_same_page_does_not_rescroll() {
         let mut app = two_page_app();
         // The main pane moves to page 2; the left pane is commanded to its top.
-        assert!(app.on_scrolled(Pane::Main, 150.0, 500.0).is_some());
+        assert!(app.on_scrolled(Pane::Main, 150.0, 500.0).sync().is_some());
         // The left pane lands on page 2 and reports it: no further command.
-        assert!(app.on_scrolled(Pane::Left, 40.0, 500.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 40.0, 500.0).sync().is_none());
         assert_eq!(app.current_page, 1);
     }
 
@@ -1461,14 +1778,14 @@ mod tests {
     fn on_scrolled_same_page_at_top_does_not_rescroll() {
         let mut app = two_page_app();
         // Both panes start on page 1; scrolling the main pane within it is a no-op.
-        assert!(app.on_scrolled(Pane::Main, 50.0, 500.0).is_none());
+        assert!(app.on_scrolled(Pane::Main, 50.0, 500.0).sync().is_none());
         assert_eq!(app.current_page, 0);
     }
 
     #[test]
     fn on_scrolled_without_pages() {
         let mut app = App::new();
-        assert!(app.on_scrolled(Pane::Main, 0.0, 500.0).is_none());
+        assert!(app.on_scrolled(Pane::Main, 0.0, 500.0).sync().is_none());
         assert_eq!(app.current_page, 0);
     }
 
@@ -1479,11 +1796,11 @@ mod tests {
         // The bookmark list's offset is in bookmark-row units, so a
         // left-pane report must not move the main pane or update the
         // current page.
-        assert!(app.on_scrolled(Pane::Left, 50.0, 500.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 50.0, 500.0).sync().is_none());
         assert_eq!(app.current_page, 0);
         // The main pane still tracks its top page (task 019 recenters the
         // previews on it), without commanding the bookmark list.
-        assert!(app.on_scrolled(Pane::Main, 150.0, 500.0).is_none());
+        assert!(app.on_scrolled(Pane::Main, 150.0, 500.0).sync().is_none());
         assert_eq!(app.current_page, 1);
         // Switching back to previews centers the current page: its
         // thumbnail top is 40, its height 60, the viewport 500 — but the
@@ -1528,13 +1845,13 @@ mod tests {
     fn on_thumbnail_click_after_scroll_keeps_sync_loop_free() {
         let mut app = two_page_app();
         // The user scrolled the main pane to page 2; the left pane was commanded.
-        assert!(app.on_scrolled(Pane::Main, 150.0, 500.0).is_some());
+        assert!(app.on_scrolled(Pane::Main, 150.0, 500.0).sync().is_some());
         // Clicking the first thumbnail commands the main pane back to the top.
         let (pane, offset) = app.on_thumbnail_click(0).expect("page exists");
         assert_eq!((pane, offset), (Pane::Main, 0.0));
         assert_eq!(app.current_page, 0);
         // The main pane lands on page 1 and reports it: no further command.
-        assert!(app.on_scrolled(Pane::Main, 0.0, 500.0).is_none());
+        assert!(app.on_scrolled(Pane::Main, 0.0, 500.0).sync().is_none());
     }
 
     /// An app with three pages in both panes, each 60 px tall (spacing 10),
@@ -1551,7 +1868,7 @@ mod tests {
         let mut app = three_page_app();
         // The scroll report names the middle page and tells the app the
         // panes' shared viewport height.
-        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).is_some());
+        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
         assert_eq!(app.current_page, 1);
         let _ = app.toggle_left_mode(); // Pages -> Bookmarks
         let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
@@ -1597,7 +1914,7 @@ mod tests {
     fn recenter_confirmation_report_does_not_desync() {
         let mut app = three_page_app();
         // The user scrolled the main pane to the middle page.
-        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).is_some());
+        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
         assert_eq!(app.current_page, 1);
         let _ = app.toggle_left_mode(); // Pages -> Bookmarks
         let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
@@ -1606,11 +1923,12 @@ mod tests {
         // next redraw. The centered offset (50) names page 0 at the top,
         // but it is the recenter's own confirmation, not a user scroll:
         // no resync command, and the current page is kept.
-        assert!(app.on_scrolled(Pane::Left, offset, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, offset, 100.0).sync().is_none());
         assert_eq!(app.current_page, 1);
         // A real user scroll afterwards still syncs the panes.
         let (pane, offset) = app
             .on_scrolled(Pane::Left, 145.0, 100.0)
+            .sync()
             .expect("page 3 at the top");
         assert_eq!((pane, offset), (Pane::Main, 140.0));
         assert_eq!(app.current_page, 2);
@@ -1621,7 +1939,7 @@ mod tests {
         let mut app = three_page_app();
         // Scrolling the main pane within page 1: no page change, but the
         // viewport height is learned.
-        assert!(app.on_scrolled(Pane::Main, 5.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Main, 5.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 0);
         let _ = app.toggle_left_mode();
         let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
@@ -1631,7 +1949,7 @@ mod tests {
         assert_eq!((pane, offset), (Pane::Left, 0.0));
         // The pane's report of its position names the current page: no
         // resync.
-        assert!(app.on_scrolled(Pane::Left, 0.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 0.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 0);
     }
 
@@ -1640,8 +1958,8 @@ mod tests {
         let mut app = three_page_app();
         // The user scrolled the left pane to page 2 (top 70) and the
         // main pane to page 3.
-        assert!(app.on_scrolled(Pane::Left, 70.0, 100.0).is_some());
-        assert!(app.on_scrolled(Pane::Main, 145.0, 100.0).is_some());
+        assert!(app.on_scrolled(Pane::Left, 70.0, 100.0).sync().is_some());
+        assert!(app.on_scrolled(Pane::Main, 145.0, 100.0).sync().is_some());
         assert_eq!(app.current_page, 2);
         let _ = app.toggle_left_mode();
         let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
@@ -1651,10 +1969,10 @@ mod tests {
         assert_eq!((pane, offset), (Pane::Left, 100.0));
         // The confirmation matches the pre-clamped command: swallowed,
         // the current page kept, the mark dropped.
-        assert!(app.on_scrolled(Pane::Left, 100.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 100.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 2);
         // A real user scroll afterwards still syncs the panes.
-        assert!(app.on_scrolled(Pane::Left, 5.0, 100.0).is_some());
+        assert!(app.on_scrolled(Pane::Left, 5.0, 100.0).sync().is_some());
         assert_eq!(app.current_page, 0);
     }
 
@@ -1663,28 +1981,28 @@ mod tests {
         let mut app = three_page_app();
         // The user scrolled the main pane to the middle page; the left
         // pane was commanded to the page's top (70).
-        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).is_some());
+        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
         let _ = app.toggle_left_mode(); // Pages -> Bookmarks
         let (_, offset) = app.toggle_left_mode().expect("switches back to pages");
         assert_eq!(offset, 50.0);
         // A report of the pane's position from before the recenter
         // command landed: neither a user scroll nor the confirmation —
         // ignored, the mark kept, the page kept.
-        assert!(app.on_scrolled(Pane::Left, 70.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 70.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 1);
         // The confirmation arrives at the commanded offset: swallowed,
         // the mark dropped.
-        assert!(app.on_scrolled(Pane::Left, offset, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, offset, 100.0).sync().is_none());
         assert_eq!(app.current_page, 1);
         // A real user scroll afterwards still syncs the panes.
-        assert!(app.on_scrolled(Pane::Left, 145.0, 100.0).is_some());
+        assert!(app.on_scrolled(Pane::Left, 145.0, 100.0).sync().is_some());
         assert_eq!(app.current_page, 2);
     }
 
     #[test]
     fn main_scroll_supersedes_the_pending_recenter() {
         let mut app = three_page_app();
-        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).is_some()); // page 2
+        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some()); // page 2
         let _ = app.toggle_left_mode();
         let (_, recenter) = app.toggle_left_mode().expect("switches back to pages");
         assert_eq!(recenter, 50.0);
@@ -1694,16 +2012,18 @@ mod tests {
         // to content - viewport (200 - 100) and settles there.
         let (_, sync) = app
             .on_scrolled(Pane::Main, 145.0, 100.0)
+            .sync()
             .expect("page 3 in the main pane");
         assert_eq!(sync, 140.0);
         // The confirmation at the settled offset is the command's own
         // report: swallowed, the page kept, the mark dropped — the
         // superseded recenter cannot stick it.
-        assert!(app.on_scrolled(Pane::Left, 100.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 100.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 2);
         // A real user scroll afterwards still syncs the panes.
         let (_, offset) = app
             .on_scrolled(Pane::Left, 5.0, 100.0)
+            .sync()
             .expect("page 1 in the left pane");
         assert_eq!((offset, app.current_page), (0.0, 0));
     }
@@ -1717,8 +2037,8 @@ mod tests {
         app.prepare_thumbnails(&[(10, 60); 3]);
         // The panes settle on the middle page: the left pane reports its
         // sync target, which drops the sync's mark.
-        assert!(app.on_scrolled(Pane::Main, 75.0, 60.0).is_some());
-        assert!(app.on_scrolled(Pane::Left, 70.0, 60.0).is_none());
+        assert!(app.on_scrolled(Pane::Main, 75.0, 60.0).sync().is_some());
+        assert!(app.on_scrolled(Pane::Left, 70.0, 60.0).sync().is_none());
         assert_eq!(app.current_page, 1);
         let _ = app.toggle_left_mode();
         let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
@@ -1728,6 +2048,7 @@ mod tests {
         // The user's next scroll is still processed, not swallowed.
         let (_, offset) = app
             .on_scrolled(Pane::Left, 145.0, 60.0)
+            .sync()
             .expect("page 3 in the left pane");
         assert_eq!((offset, app.current_page), (140.0, 2));
     }
@@ -1741,16 +2062,18 @@ mod tests {
         // 200 - 100).
         let (_, sync) = app
             .on_scrolled(Pane::Main, 145.0, 100.0)
+            .sync()
             .expect("last page in the main pane");
         assert_eq!(sync, 140.0);
         // iced clamps the command to 100 and settles there. The mark
         // stores that settled offset, so the confirmation matches it:
         // swallowed, the page kept, the mark dropped.
-        assert!(app.on_scrolled(Pane::Left, 100.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 100.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 2);
         // The mark is gone: a real user scroll still syncs the panes.
         let (_, offset) = app
             .on_scrolled(Pane::Left, 5.0, 100.0)
+            .sync()
             .expect("page 1 in the left pane");
         assert_eq!((offset, app.current_page), (0.0, 0));
     }
@@ -1760,7 +2083,7 @@ mod tests {
         let mut app = three_page_app();
         // The user scrolls to the middle page: the left pane is
         // commanded to the page's top (70).
-        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).is_some());
+        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
         // A new document replaces the left content before the command
         // confirms: the mark's premise — the old geometry — is gone.
         app.prepare_pages(&[(100, 60); 2]);
@@ -1768,11 +2091,12 @@ mod tests {
         // The pane settles at the new range's end (content - viewport:
         // 140 - 100) and reports it: with the dropped mark it names the
         // current page and is a no-op.
-        assert!(app.on_scrolled(Pane::Left, 40.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 40.0, 100.0).sync().is_none());
         // A real user scroll still syncs the panes; a mark left behind
         // by the old document would have swallowed it.
         let (_, offset) = app
             .on_scrolled(Pane::Left, 75.0, 100.0)
+            .sync()
             .expect("page 2 in the left pane");
         assert_eq!((offset, app.current_page), (70.0, 1));
     }
@@ -1783,12 +2107,12 @@ mod tests {
         // The panes settle on the middle page, and switching back to
         // pages recenters the previews on it: the left pane settles at
         // the centered offset (50), which names the page above.
-        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).is_some());
-        assert!(app.on_scrolled(Pane::Left, 70.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
+        assert!(app.on_scrolled(Pane::Left, 70.0, 100.0).sync().is_none());
         let _ = app.toggle_left_mode();
         let (pane, offset) = app.toggle_left_mode().expect("back to pages");
         assert_eq!((pane, offset), (Pane::Left, 50.0));
-        assert!(app.on_scrolled(Pane::Left, 50.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 50.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 1);
         // The user toggles to bookmarks and back: the shared scrollable
         // keeps its position, and each content change makes it report
@@ -1797,14 +2121,15 @@ mod tests {
         // centered offset names the page above, so letting one through
         // would desync the panes.
         let _ = app.toggle_left_mode();
-        assert!(app.on_scrolled(Pane::Left, 50.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 50.0, 100.0).sync().is_none());
         let (pane, offset) = app.toggle_left_mode().expect("back to pages");
         assert_eq!((pane, offset), (Pane::Left, 50.0));
-        assert!(app.on_scrolled(Pane::Left, 50.0, 100.0).is_none());
+        assert!(app.on_scrolled(Pane::Left, 50.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 1);
         // A real user scroll is still processed, not swallowed.
         let (_, offset) = app
             .on_scrolled(Pane::Left, 5.0, 100.0)
+            .sync()
             .expect("page 1 in the left pane");
         assert_eq!((offset, app.current_page), (0.0, 0));
     }
@@ -1815,19 +2140,20 @@ mod tests {
         // The user scrolls the main pane to the middle page: the left
         // pane is commanded to the page's top (70), marked with the
         // current viewport (100).
-        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).is_some());
+        assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
         // The window grows taller before the command settles: the
         // scrollable's range shrinks (content - viewport: 200 - 150),
         // so the command settles at 50, not 70, and the report carries
         // the new viewport. The mark was computed with the old one:
         // drop it and process the report normally.
-        assert!(app.on_scrolled(Pane::Left, 50.0, 150.0).is_some());
+        assert!(app.on_scrolled(Pane::Left, 50.0, 150.0).sync().is_some());
         // The report names the page at the top (page 1): the main pane
         // is re-synced to it — one self-healing resync.
         assert_eq!(app.current_page, 0);
         // The mark is gone: the user's next scroll is still processed.
         let (_, offset) = app
             .on_scrolled(Pane::Left, 75.0, 150.0)
+            .sync()
             .expect("page 2 in the left pane");
         assert_eq!((offset, app.current_page), (70.0, 1));
     }

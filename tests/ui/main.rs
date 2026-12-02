@@ -1,15 +1,40 @@
 //! Headless UI tests: boot the real app with a fixture PDF and drive it
 //! through iced's test simulator. Task 023 covers opening a file (the
 //! pages render) and the panes' scroll sync; task 024 covers the search
-//! flow; task 025 covers bookmarks and recents.
+//! flow; task 025 covers bookmarks and recents; task 056 covers
+//! on-demand page rendering.
 
 mod harness;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use iced_test::{runtime, selector::Target};
 use provoli::app::{self, Message};
-use provoli::ui::{LeftMode, Pane, SearchStep, search_field_id};
+use provoli::ui::{LeftMode, Pane, RENDER_BUFFER, SearchStep, search_field_id};
+
+/// The main-pane page indices in `messages`, as a set: the renders land
+/// in completion order (task 056), never in document order.
+fn page_indices(messages: &[Message]) -> BTreeSet<usize> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::PageRendered { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The left-pane thumbnail indices in `messages`, as a set.
+fn thumbnail_indices(messages: &[Message]) -> BTreeSet<usize> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::ThumbnailRendered { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect()
+}
 
 /// The file names of `paths`, newest list order kept, for comparing
 /// recents lists without their directories.
@@ -31,19 +56,16 @@ fn file_names(paths: &[PathBuf]) -> Vec<String> {
 fn ui_open_renders_pages() {
     let mut harness = harness::Harness::boot("sample.pdf");
 
-    // The boot task renders the fixture's two pages, page-major and in
-    // document order (main image, then thumbnail, per page). Feed the
-    // messages to the real `update`, as iced's event loop would.
-    let rendered = harness::feed_boot(&mut harness.app, harness.boot_task);
+    // The boot request (task 056) names the top of the document in both
+    // panes — the viewport height is unknown while the panes have not
+    // reported — and the render buffer reaches the fixture's two pages
+    // in full. Feed the render messages to the real `update`, as iced's
+    // event loop would; they land in completion order, so the indices
+    // are compared as sets.
+    let rendered = harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(rendered.len(), 4, "two pages, image and thumbnail each");
-    assert!(matches!(
-        rendered[0],
-        Message::PageRendered { index: 0, .. }
-    ));
-    assert!(matches!(
-        rendered[1],
-        Message::ThumbnailRendered { index: 0, .. }
-    ));
+    assert_eq!(page_indices(&rendered), BTreeSet::from([0, 1]));
+    assert_eq!(thumbnail_indices(&rendered), BTreeSet::from([0, 1]));
     assert_eq!(harness.app.pages_rendered(), 2);
     assert_eq!(harness.app.thumbnails_rendered(), 2);
     assert_eq!(harness.app.page_tops(Pane::Main).len(), 2);
@@ -84,24 +106,9 @@ fn ui_scroll_sync() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
     assert_eq!(harness.app.page_tops(Pane::Main).len(), 2);
 
-    // Scroll the main view down, past page two's top (1584 + 10 = 1594):
-    // the wheel event reaches the real view, which reports its new
-    // offset as a single `Scrolled`.
-    let messages = harness::wheel(harness::view_simulator(&harness.app), Pane::Main, 2500.0);
-    let [
-        Message::Scrolled {
-            pane: Pane::Main,
-            offset,
-            viewport_height,
-        },
-    ] = messages.as_slice()
-    else {
-        panic!(
-            "the wheel produced exactly one main-pane scroll report, got {} message(s)",
-            messages.len()
-        );
-    };
-    assert!(*offset > 1594.0, "scrolled past page two's top: {offset}");
+    // Scroll the main view down, past page two's top (1584 + 10 = 1594).
+    let (offset, viewport_height) = harness::wheel_scrolled(&harness.app, Pane::Main, 2500.0);
+    assert!(offset > 1594.0, "scrolled past page two's top: {offset}");
 
     // The real `update` turns the report into a sync command for the
     // left pane, on the same page (index 1).
@@ -109,8 +116,8 @@ fn ui_scroll_sync() {
         &mut harness.app,
         Message::Scrolled {
             pane: Pane::Main,
-            offset: *offset,
-            viewport_height: *viewport_height,
+            offset,
+            viewport_height,
         },
     );
     assert!(
@@ -126,13 +133,13 @@ fn ui_scroll_sync() {
     let commanded = harness.app.page_tops(Pane::Left)[1];
     let confirmation_offset = harness
         .app
-        .settled_offset(Pane::Left, commanded, *viewport_height);
+        .settled_offset(Pane::Left, commanded, viewport_height);
     let confirmation = app::update(
         &mut harness.app,
         Message::Scrolled {
             pane: Pane::Left,
             offset: confirmation_offset,
-            viewport_height: *viewport_height,
+            viewport_height,
         },
     );
     assert!(
@@ -148,7 +155,7 @@ fn ui_scroll_sync() {
         Message::Scrolled {
             pane: Pane::Left,
             offset: 0.0,
-            viewport_height: *viewport_height,
+            viewport_height,
         },
     );
     assert!(
@@ -158,12 +165,124 @@ fn ui_scroll_sync() {
     assert_eq!(harness.app.current_page(), 0);
 }
 
+/// Task 056: after loading the ten-page fixture, only the viewport
+/// range (± the render buffer) is rendered, not every page.
+#[test]
+fn render_requests_only_the_viewport() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    assert_eq!(harness.app.page_tops(Pane::Main).len(), 10);
+
+    let rendered = harness::feed_task(&mut harness.app, harness.boot_task);
+    // The boot request names the top of the document in both panes
+    // (the viewport height is unknown while the panes have not
+    // reported), so the render buffer reaches a couple of pages past
+    // it — a few of the ten, not all of them.
+    let boot = (0..=RENDER_BUFFER).collect::<BTreeSet<usize>>();
+    assert_eq!(page_indices(&rendered), boot);
+    assert_eq!(thumbnail_indices(&rendered), boot);
+    assert_eq!(
+        harness.app.pages_rendered(),
+        boot.len(),
+        "few of the ten pages"
+    );
+    assert_eq!(
+        harness.app.thumbnails_rendered(),
+        boot.len(),
+        "few of the ten"
+    );
+}
+
+/// Task 056: scrolling the main pane to a far page requests and renders
+/// that viewport's pages (± the render buffer); the left pane's
+/// viewport did not move, so no thumbnails are requested.
+#[test]
+fn scroll_requests_the_new_viewport() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    assert_eq!(harness.app.pages_rendered(), 3);
+
+    // Wheel the main pane far down: the report names the new offset and
+    // the pane's viewport height.
+    let (offset, viewport_height) = harness::wheel_scrolled(&harness.app, Pane::Main, 5000.0);
+    let top = harness
+        .app
+        .page_at_offset(Pane::Main, offset)
+        .expect("a page is at the offset");
+    assert!(top > 2, "scrolled past the boot request's pages: {top}");
+
+    // The real `update` renders the viewport's range ± buffer (in
+    // addition to commanding the left pane to the new page).
+    let task = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Main,
+            offset,
+            viewport_height,
+        },
+    );
+    let rendered = harness::feed_task(&mut harness.app, task);
+    let pages = page_indices(&rendered);
+    assert!(!pages.is_empty(), "the new viewport's pages render");
+    assert!(pages.contains(&top), "the viewport's top page renders");
+    // Every render is within the viewport's range ± the render buffer,
+    // clamped at the document's end.
+    let last = harness.app.page_tops(Pane::Main).len() - 1;
+    let bottom = harness
+        .app
+        .page_at_offset(Pane::Main, offset + viewport_height - 1.0)
+        .expect("a page at the viewport's bottom");
+    let range = top.saturating_sub(RENDER_BUFFER)..=(bottom + RENDER_BUFFER).min(last);
+    for index in &pages {
+        assert!(range.contains(index), "page {index} is outside {range:?}");
+    }
+    assert_eq!(harness.app.current_page(), top);
+    assert_eq!(
+        thumbnail_indices(&rendered),
+        BTreeSet::new(),
+        "the left pane's viewport did not move"
+    );
+    assert_eq!(harness.app.thumbnails_rendered(), 3, "still only three");
+}
+
+/// Task 056: a report naming a viewport whose pages are already
+/// requested is a no-op — the dedupe of in-flight requests.
+#[test]
+fn duplicate_request_is_ignored() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // A report at the top of page four (index 3), its viewport not
+    // reaching page five.
+    fn report() -> Message {
+        Message::Scrolled {
+            pane: Pane::Main,
+            offset: 3.0 * 1594.0,
+            viewport_height: 400.0,
+        }
+    }
+
+    // The first report requests the viewport's range ± buffer, minus
+    // what the boot request already asked for.
+    let first = app::update(&mut harness.app, report());
+    let rendered = harness::feed_task(&mut harness.app, first);
+    assert_eq!(page_indices(&rendered), BTreeSet::from([3, 4, 5]));
+    assert_eq!(harness.app.current_page(), 3);
+
+    // The same report again names nothing new: no task at all — no
+    // render stream, no command.
+    let second = app::update(&mut harness.app, report());
+    assert!(
+        runtime::task::into_stream(second).is_none(),
+        "the duplicate report asks for nothing"
+    );
+}
+
 /// Query → results exist, and the next/previous buttons navigate between
 /// them (wrapping at the ends), commanding both panes to the result's page.
 #[test]
 fn ui_search_navigate() {
     let mut harness = harness::Harness::boot("sample.pdf");
-    let rendered = harness::feed_boot(&mut harness.app, harness.boot_task);
+    let rendered = harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(rendered.len(), 4, "both fixture pages render");
     assert_eq!(harness.app.page_tops(Pane::Main).len(), 2);
 
@@ -248,7 +367,7 @@ fn ui_search_navigate() {
 #[test]
 fn ui_search_highlights_clear() {
     let mut harness = harness::Harness::boot("sample.pdf");
-    harness::feed_boot(&mut harness.app, harness.boot_task);
+    harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(harness.app.pages_rendered(), 2);
 
     // An active search: the field is open, the query has two matches, and
@@ -299,7 +418,7 @@ fn ui_search_highlights_clear() {
 #[test]
 fn ui_search_empty() {
     let mut harness = harness::Harness::boot("sample.pdf");
-    harness::feed_boot(&mut harness.app, harness.boot_task);
+    harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(harness.app.pages_rendered(), 2);
 
     // Open the field and type a query the fixture has no match for.
@@ -350,7 +469,7 @@ fn ui_search_empty() {
 #[test]
 fn ui_bookmark_navigate() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
-    harness::feed_boot(&mut harness.app, harness.boot_task);
+    harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(harness.app.pages_rendered(), 2);
 
     // The fixture's outline resolves to three bookmarks, sorted by page
@@ -430,27 +549,14 @@ fn ui_preview_recenter() {
 
     // Scroll the main view onto page two: the panes sync there, and the
     // report's viewport height is what the recenter centers against.
-    let messages = harness::wheel(harness::view_simulator(&harness.app), Pane::Main, 2500.0);
-    let [
-        Message::Scrolled {
-            pane: Pane::Main,
-            offset,
-            viewport_height,
-        },
-    ] = messages.as_slice()
-    else {
-        panic!(
-            "the wheel produced exactly one main-pane scroll report, got {} message(s)",
-            messages.len()
-        );
-    };
-    assert!(*offset > 1594.0, "scrolled past page two's top: {offset}");
+    let (offset, viewport_height) = harness::wheel_scrolled(&harness.app, Pane::Main, 2500.0);
+    assert!(offset > 1594.0, "scrolled past page two's top: {offset}");
     let sync = app::update(
         &mut harness.app,
         Message::Scrolled {
             pane: Pane::Main,
-            offset: *offset,
-            viewport_height: *viewport_height,
+            offset,
+            viewport_height,
         },
     );
     assert!(
@@ -498,13 +604,13 @@ fn ui_preview_recenter() {
     let centered = top - (viewport_height - 396.0) / 2.0;
     let confirmation_offset = harness
         .app
-        .settled_offset(Pane::Left, centered, *viewport_height);
+        .settled_offset(Pane::Left, centered, viewport_height);
     let confirmation = app::update(
         &mut harness.app,
         Message::Scrolled {
             pane: Pane::Left,
             offset: confirmation_offset,
-            viewport_height: *viewport_height,
+            viewport_height,
         },
     );
     assert!(
@@ -575,7 +681,7 @@ fn ui_recents_roundtrip() {
     // The document actually reloaded: the render task renders sample's
     // two pages, and the bookmarks list is sample's — none, its outline
     // is empty.
-    let rendered = harness::feed_boot(&mut harness.app, reopen);
+    let rendered = harness::feed_task(&mut harness.app, reopen);
     assert_eq!(rendered.len(), 4, "two pages, image and thumbnail each");
     assert_eq!(harness.app.pages_rendered(), 2);
     assert!(harness.app.bookmarks().is_empty());

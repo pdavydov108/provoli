@@ -85,8 +85,9 @@ impl Drop for HomeGuard {
 /// guard.
 pub struct Harness {
     pub app: App,
-    /// The boot task: the document's pages and thumbnails, one message
-    /// each, in document order.
+    /// The boot task: the renders the boot request names (the document's
+    /// top in both panes, task 056), one message each, in completion
+    /// order.
     pub boot_task: iced::Task<Message>,
     _home: HomeGuard,
 }
@@ -162,11 +163,33 @@ pub fn wheel(sim: Simulator<'_, Message>, pane: Pane, pixels: f32) -> Vec<Messag
     sim.into_messages().collect()
 }
 
-/// Drain the boot task's render messages and feed each to the real
-/// `update`, in order, as iced's event loop would; return them (two per
-/// page: the main image, then the thumbnail). Consumes the boot task.
-pub fn feed_boot(app: &mut App, boot_task: iced::Task<Message>) -> Vec<Message> {
-    let rendered = task_messages(boot_task);
+/// Wheel `pixels` over `pane`'s center and return the report's
+/// `(offset, viewport_height)`: the wheel event reaches the real view,
+/// which reports its new offset as a single `Scrolled` naming `pane`.
+pub fn wheel_scrolled(app: &App, pane: Pane, pixels: f32) -> (f32, f32) {
+    let messages = wheel(view_simulator(app), pane, pixels);
+    let [
+        Message::Scrolled {
+            pane: reported,
+            offset,
+            viewport_height,
+        },
+    ] = messages.as_slice()
+    else {
+        panic!(
+            "the wheel produced exactly one scroll report, got {} message(s)",
+            messages.len()
+        )
+    };
+    assert_eq!(*reported, pane, "the report names the wheeled pane");
+    (*offset, *viewport_height)
+}
+
+/// Drain a task's messages and feed each to the real `update`, in
+/// order, as iced's event loop would; return them (one per rendered
+/// page or thumbnail, in completion order). Consumes the task.
+pub fn feed_task(app: &mut App, task: iced::Task<Message>) -> Vec<Message> {
+    let rendered = task_messages(task);
     for message in &rendered {
         // `update` takes the message by value; the clone lets the vector
         // be returned as well.

@@ -147,7 +147,9 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // new document. Commanding the top opens the document on
             // page one and settles the panes at the offset the fresh
             // state knows (0), so their confirmation reports dedupe.
-            Task::batch(vec![render_pages_task(document), scroll_panes_to(0.0, 0.0)])
+            // The first render request (task 056) covers the viewport
+            // the panes are commanded to.
+            Task::batch(vec![first_render(app, document), scroll_panes_to(0.0, 0.0)])
         }
         Err(e) => {
             tracing::error!(%e, "failed to open document");
@@ -208,13 +210,33 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             pane,
             offset,
             viewport_height,
-        } => match app.on_scrolled(pane, offset, viewport_height) {
-            // The visible page changed: scroll the other pane to it.
-            Some((target, offset)) => command_scroll(target, offset),
-            // Same page: no command, which keeps the panes from scrolling
-            // each other in a loop.
-            None => Task::none(),
-        },
+        } => {
+            // The report's two consequences (task 056): the panes'
+            // sync, and the pages the reporting pane newly needs
+            // rendered.
+            let (sync, pages) = app.on_scrolled(pane, offset, viewport_height).into_parts();
+            let sync_task = sync.map(|(target, offset)| {
+                // The visible page changed: command the other pane to
+                // it.
+                command_scroll(target, offset)
+            });
+            let render_task = if pages.is_empty() {
+                None
+            } else {
+                // The viewport the report names: one background render
+                // per new page, nearest first. A report cannot name
+                // pages while no document is loaded.
+                app.document().map(|doc| render_task(doc, pane, pages))
+            };
+            match (sync_task, render_task) {
+                // Neither — the panes' own confirmation, the same page
+                // again: no task, which keeps the panes from scrolling
+                // each other in a loop.
+                (None, None) => Task::none(),
+                (Some(task), None) | (None, Some(task)) => task,
+                (Some(first), Some(second)) => Task::batch([first, second]),
+            }
+        }
         Message::ThumbnailClicked { page } => match app.on_thumbnail_click(page) {
             // Command the main pane to the clicked page's top.
             Some((target, offset)) => command_scroll(target, offset),
@@ -280,57 +302,78 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
 }
 
 /// Prepare the app for `document` (already opened from `path`) and start
-/// background rendering of every page. The document is only shared, never
-/// opened: `App::load` stores one `Arc` for text search and bookmarks, the
-/// render task takes the other. The open is recorded in the recent-files
-/// list (task 022).
+/// background rendering of the pages both viewports name at the top of
+/// the document (task 056). The document is only shared, never opened:
+/// `App::load` stores one `Arc` for text search and bookmarks, the render
+/// tasks take the others. The open is recorded in the recent-files list
+/// (task 022).
 fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
     app.load(Arc::clone(&document));
     app.record_recent(&recents_file(), path);
-    (app, render_pages_task(document))
+    let task = first_render(&mut app, document);
+    (app, task)
 }
 
-/// Render every page of `doc` in the background, emitting one message per
-/// rendered page, in document order.
-fn render_pages_task(doc: Arc<core::open::Document>) -> Task<Message> {
+/// The background render for a document that just loaded (task 056):
+/// the viewport at the top of the document plus the render buffer on
+/// each side, one background render per page, in both panes. The
+/// viewport height is unknown while the panes have not reported, so the
+/// first report — which always carries it — refines the range.
+fn first_render(app: &mut ui::App, doc: Arc<core::open::Document>) -> Task<Message> {
+    let main_pages = app.request_rendering(ui::Pane::Main, 0.0, None);
+    let left_pages = app.request_rendering(ui::Pane::Left, 0.0, None);
+    Task::batch(vec![
+        render_task(Arc::clone(&doc), ui::Pane::Main, main_pages),
+        render_task(doc, ui::Pane::Left, left_pages),
+    ])
+}
+
+/// Render `pages` of `doc` for `pane` in the background (task 056), one
+/// background render per page, nearest first (the requested order): each
+/// page renders on its own future, so they run in parallel, and each
+/// lands as soon as its render finishes — not in document order. Pages
+/// that fail to render are logged and skipped (their placeholder stays
+/// pending).
+fn render_task(doc: Arc<core::open::Document>, pane: ui::Pane, pages: Vec<usize>) -> Task<Message> {
+    let scale = match pane {
+        ui::Pane::Main => PAGE_SCALE,
+        ui::Pane::Left => THUMBNAIL_SCALE,
+    };
     Task::stream(
-        stream::once(async move {
-            let started = std::time::Instant::now();
-            let messages = rendered_pages(&doc);
-            tracing::info!(
-                rendered = messages.len(),
-                elapsed_ms = started.elapsed().as_millis(),
-                "pages rendered"
-            );
-            messages
-        })
-        .flat_map(stream::iter),
+        stream::iter(pages)
+            .then(move |index| {
+                let doc = Arc::clone(&doc);
+                async move {
+                    match core::render::render_page(&doc, index, scale) {
+                        Ok(page) => Some(render_message(pane, index, page)),
+                        Err(e) => {
+                            match pane {
+                                ui::Pane::Main => {
+                                    tracing::error!(page = index, %e, "failed to render page")
+                                }
+                                ui::Pane::Left => tracing::error!(
+                                    page = index,
+                                    %e,
+                                    "failed to render thumbnail"
+                                ),
+                            }
+                            None
+                        }
+                    }
+                }
+            })
+            .filter_map(|page| async move { page }),
     )
 }
 
-/// Render every page of `doc`, in document order, one main-page message and
-/// one thumbnail message per page. Pages that fail to render are logged
-/// and skipped.
-fn rendered_pages(doc: &core::open::Document) -> Vec<Message> {
-    let mut messages = Vec::new();
-    for index in 0..doc.page_count().unwrap_or(0) {
-        match core::render::render_page(doc, index, PAGE_SCALE) {
-            Ok(page) => messages.push(Message::PageRendered {
-                index,
-                image: Handle::from_rgba(page.width, page.height, page.rgba),
-            }),
-            Err(e) => tracing::error!(page = index, %e, "failed to render page"),
-        }
-        match core::render::render_page(doc, index, THUMBNAIL_SCALE) {
-            Ok(page) => messages.push(Message::ThumbnailRendered {
-                index,
-                image: Handle::from_rgba(page.width, page.height, page.rgba),
-            }),
-            Err(e) => tracing::error!(page = index, %e, "failed to render thumbnail"),
-        }
+/// The message for `pane`'s render of `index`.
+fn render_message(pane: ui::Pane, index: usize, page: core::render::PageImage) -> Message {
+    let image = Handle::from_rgba(page.width, page.height, page.rgba);
+    match pane {
+        ui::Pane::Main => Message::PageRendered { index, image },
+        ui::Pane::Left => Message::ThumbnailRendered { index, image },
     }
-    messages
 }
 
 #[cfg(test)]
@@ -350,16 +393,7 @@ mod tests {
             .iter()
             .filter_map(|message| match message {
                 Message::PageRendered { index, .. } => Some(*index),
-                Message::ThumbnailRendered { .. }
-                | Message::Scrolled { .. }
-                | Message::ThumbnailClicked { .. }
-                | Message::SearchToggled
-                | Message::QueryChanged { .. }
-                | Message::SearchStep { .. }
-                | Message::LeftModeToggled
-                | Message::OpenFile
-                | Message::FileChosen { .. }
-                | Message::FilePickerCancelled => None,
+                _ => None,
             })
             .collect()
     }
@@ -369,16 +403,7 @@ mod tests {
             .iter()
             .filter_map(|message| match message {
                 Message::ThumbnailRendered { index, .. } => Some(*index),
-                Message::PageRendered { .. }
-                | Message::Scrolled { .. }
-                | Message::ThumbnailClicked { .. }
-                | Message::SearchToggled
-                | Message::QueryChanged { .. }
-                | Message::SearchStep { .. }
-                | Message::LeftModeToggled
-                | Message::OpenFile
-                | Message::FileChosen { .. }
-                | Message::FilePickerCancelled => None,
+                _ => None,
             })
             .collect()
     }
@@ -403,9 +428,9 @@ mod tests {
     #[test]
     fn load_document_render_error_keeps_app_usable() -> Result<(), core::open::OpenError> {
         // The fixture opens fine (once — `load_document` only shares the
-        // document); its zero-size MediaBox makes rendering fail. The
-        // render task does not run in tests, and the fixture would fail
-        // anyway (see `rendered_pages_all_fail`).
+        // document); its zero-size MediaBox makes every render fail, so
+        // no page ever lands: the app stays usable, the placeholders
+        // pending. The render task does not run in unit tests.
         let document = core::open::open_document(&fixture_path("render-error.pdf"))?;
         let (app, _task) = load_document(Arc::new(document), &fixture_path("render-error.pdf"));
         assert!(!app.has_page());
@@ -423,13 +448,24 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn rendered_pages_fixture_in_order() -> Result<(), core::open::OpenError> {
-        let doc = core::open::open_document(&fixture_path("sample.pdf"))?;
-        let messages = rendered_pages(&doc);
-        assert_eq!(page_indices_of(&messages), vec![0, 1]);
-        assert_eq!(thumbnail_indices_of(&messages), vec![0, 1]);
-        Ok(())
+    /// The messages a task produces, in order — the renders the task
+    /// starts, as their background futures complete. Widget-operation
+    /// actions (the panes' scroll commands) carry no message.
+    fn task_messages(task: Task<Message>) -> Vec<Message> {
+        let Some(stream) = iced_test::runtime::task::into_stream(task) else {
+            return Vec::new();
+        };
+        iced::futures::executor::block_on(async {
+            stream
+                .filter_map(|action| async {
+                    match action {
+                        iced_test::runtime::Action::Output(message) => Some(message),
+                        _ => None,
+                    }
+                })
+                .collect()
+                .await
+        })
     }
 
     #[test]
@@ -497,9 +533,79 @@ mod tests {
     }
 
     #[test]
-    fn rendered_pages_all_fail() -> Result<(), core::open::OpenError> {
-        let doc = core::open::open_document(&fixture_path("render-error.pdf"))?;
-        assert!(rendered_pages(&doc).is_empty());
+    fn render_task_all_fail_produces_no_messages() -> Result<(), core::open::OpenError> {
+        // The fixture's zero-size MediaBox fails every render: the task
+        // logs and skips each page, so it produces no messages.
+        let doc = Arc::new(core::open::open_document(&fixture_path(
+            "render-error.pdf",
+        ))?);
+        let pages: Vec<usize> = (0..doc.page_count().unwrap_or(0)).collect();
+        assert!(task_messages(render_task(doc, ui::Pane::Main, pages)).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn update_scrolled_requests_the_new_viewport() -> Result<(), core::open::OpenError> {
+        // The fixture opens on page 1: the boot request covers it and
+        // the render buffer on each side (0-based pages 0-2).
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("many-pages.pdf"))?),
+            &fixture_path("many-pages.pdf"),
+        );
+        // A report naming a far page (its top is the 5th of the
+        // 1594-px rows) requests that page's viewport plus buffer,
+        // main pane only — the left pane's viewport did not move.
+        let task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: 5.0 * 1594.0,
+                viewport_height: 100.0,
+            },
+        );
+        let messages = task_messages(task);
+        let pages: std::collections::BTreeSet<usize> =
+            page_indices_of(&messages).into_iter().collect();
+        assert_eq!(
+            pages,
+            std::collections::BTreeSet::from([3, 4, 5, 6, 7]),
+            "the report's viewport plus buffer"
+        );
+        assert!(
+            thumbnail_indices_of(&messages).is_empty(),
+            "the left pane's viewport did not move"
+        );
+        assert_eq!(app.current_page(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn update_scrolled_duplicate_report_is_ignored() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("many-pages.pdf"))?),
+            &fixture_path("many-pages.pdf"),
+        );
+        fn report() -> Message {
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: 5.0 * 1594.0,
+                viewport_height: 100.0,
+            }
+        }
+        // The first report requests the viewport's pages: the task
+        // carries a render stream.
+        let first = update(&mut app, report());
+        assert!(
+            iced_test::runtime::task::into_stream(first).is_some(),
+            "the new viewport's pages are requested"
+        );
+        // The same report again names nothing new: no task at all — the
+        // dedupe of in-flight requests.
+        let second = update(&mut app, report());
+        assert!(
+            iced_test::runtime::task::into_stream(second).is_none(),
+            "the duplicate report asks for nothing"
+        );
         Ok(())
     }
 
