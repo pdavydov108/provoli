@@ -4,11 +4,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use iced::Task;
 use iced::futures::{StreamExt, stream};
 use iced::widget::image::Handle;
 use iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
+use iced::{Point, Size, Subscription, Task};
 
 use crate::core;
 use crate::ui::{self, THUMBNAIL_SCALE};
@@ -78,7 +79,26 @@ pub enum Message {
     },
     /// The user cancelled the file picker.
     FilePickerCancelled,
+    /// The window reports its size (task 063): update the stored window
+    /// layout; the debounced save persists it.
+    WindowResized {
+        size: Size,
+    },
+    /// The window reports its position (task 063): update the stored window
+    /// layout; the debounced save persists it.
+    WindowMoved {
+        position: Point,
+    },
+    /// The debounced-save tick fired (task 063): persist the layout state if
+    /// it changed.
+    SaveDue,
 }
+
+/// How often the debounced save runs (task 063): a resize or a zoom marks the
+/// state dirty, and the next tick after that writes it — so a layout change
+/// is persisted within about half a second, and a drag's many resize events
+/// batch into one write.
+const SAVE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// App state at startup: the document named by the first command-line
 /// argument, with its images rendering in the background. With no
@@ -91,11 +111,12 @@ pub fn boot() -> (ui::App, Task<Message>) {
     }
 }
 
-/// The app with no document: the recent-files list loaded for display, and
-/// the menu bar's "Open" button the way in.
+/// The app with no document: the recent-files list loaded for display, the
+/// layout state loaded, and the menu bar's "Open" button the way in.
 fn empty_app() -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
     app.load_recents(&recents_file());
+    app.load_state(&state_file());
     (app, Task::none())
 }
 
@@ -120,6 +141,54 @@ fn recents_file() -> PathBuf {
     } else {
         core::recents::default_file()
     }
+}
+
+/// The layout-state store (task 063): the user's default file in production,
+/// a per-process temp file under test (tests must not touch the real
+/// `$HOME`). Startup loads it; layout changes are saved into it, debounced.
+fn state_file() -> PathBuf {
+    if cfg!(test) {
+        std::env::temp_dir().join(format!("provoli-state-{}.yaml", std::process::id()))
+    } else {
+        core::state::default_file()
+    }
+}
+
+/// The window's initial settings (task 063): the stored window layout, so
+/// the window opens at the right size and position. `main.rs` sets them
+/// before the window is created — a post-create resize or move would be lost
+/// to the compositor's initial size negotiation (Wayland), and the window's
+/// first size report would then clobber the stored layout.
+pub fn window_settings() -> iced::window::Settings {
+    window_settings_from(core::state::load(&state_file()).window)
+}
+
+/// The initial window settings that open the window at `layout` (task 063):
+/// its size and top-left position, with every other field at the iced
+/// default.
+fn window_settings_from(layout: core::state::WindowLayout) -> iced::window::Settings {
+    iced::window::Settings {
+        size: Size::new(layout.size.0 as f32, layout.size.1 as f32),
+        position: iced::window::Position::Specific(Point::new(
+            layout.position.0 as f32,
+            layout.position.1 as f32,
+        )),
+        ..iced::window::Settings::default()
+    }
+}
+
+/// The app's subscriptions (task 063): the window's resize and move events
+/// update the stored window layout, and a periodic tick drives the debounced
+/// save. `main.rs` wires it into the iced application.
+pub fn subscription(_app: &ui::App) -> Subscription<Message> {
+    Subscription::batch([
+        iced::window::events().filter_map(|(_id, event)| match event {
+            iced::window::Event::Resized(size) => Some(Message::WindowResized { size }),
+            iced::window::Event::Moved(position) => Some(Message::WindowMoved { position }),
+            _ => None,
+        }),
+        iced::time::every(SAVE_INTERVAL).map(|_| Message::SaveDue),
+    ])
 }
 
 /// Ask the user to pick a file, on a background thread: rfd's picker
@@ -148,8 +217,10 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
         Ok(document) => {
             let document = Arc::new(document);
             // Shared: `App` keeps one `Arc` for text search and
-            // bookmarks; the render task takes the other.
-            app.load(Arc::clone(&document));
+            // bookmarks; the render task takes the other. `load` also
+            // records the outgoing document's layout under its path and
+            // restores this document's stored zoom (task 063).
+            app.load(Arc::clone(&document), &path);
             // Record the open in the recent-files list (task 022): the core
             // moves it to the front, drops duplicates, keeps the top 5, and
             // persists it.
@@ -294,6 +365,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
                 // clamp, a 100% that is already at 100%).
                 return Task::none();
             };
+            // The scale moved: keep the current document's stored layout in
+            // step (task 063); the debounced save persists it.
+            app.mark_layout_dirty();
             // The pane's geometry changed: command it to the offset that
             // keeps the current page's top in view. The confirmation
             // report names that same page, so it dedupes (no sync loop);
@@ -344,6 +418,26 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         }
         Message::FileChosen { path } => open_chosen(app, path),
         Message::FilePickerCancelled => Task::none(),
+        Message::WindowResized { size } => {
+            // The window's real size is the stored truth (task 063); the
+            // debounced save persists it. The first report names the size
+            // the window opened at — the stored layout, set in the initial
+            // window settings — so it dedupes and marks nothing dirty.
+            app.note_window_resized((size.width as u32, size.height as u32));
+            Task::none()
+        }
+        Message::WindowMoved { position } => {
+            // The window's real position is the stored truth (task 063); the
+            // debounced save persists it.
+            app.note_window_moved((position.x as i32, position.y as i32));
+            Task::none()
+        }
+        Message::SaveDue => {
+            // The debounced tick (task 063): persist the layout state if it
+            // changed since the last save.
+            app.flush_state(&state_file());
+            Task::none()
+        }
     }
 }
 
@@ -387,10 +481,13 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
 /// (task 022).
 fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
-    app.load(Arc::clone(&document));
+    // Load the state before `load`, so its `documents` map is populated when
+    // `load` restores this document's stored zoom (task 063).
+    app.load_state(&state_file());
+    app.load(Arc::clone(&document), path);
     app.record_recent(&recents_file(), path);
-    let task = first_render(&mut app, document);
-    (app, task)
+    let render = first_render(&mut app, document);
+    (app, render)
 }
 
 /// The background render for a document that just loaded (task 056):
@@ -1017,5 +1114,233 @@ mod tests {
         );
         assert_eq!(app.search().current_position(), None);
         Ok(())
+    }
+
+    /// A state file in the system temp dir, unique to `test` (and this
+    /// process), never the shared test state file — removed first (a leftover
+    /// from a crashed run); the caller removes it after.
+    fn temp_state_file(test: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("provoli-state-{test}-{}.yaml", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn boot_loads_window_layout() {
+        // A stored window layout in the (test) state file boot reads.
+        let file = state_file();
+        let _ = std::fs::remove_file(&file);
+        let layout = core::state::WindowLayout {
+            size: (900, 700),
+            position: (12, 34),
+        };
+        core::state::save(
+            &file,
+            &core::state::WindowState {
+                window: layout,
+                ..Default::default()
+            },
+        );
+
+        // The window opens at the stored layout: the initial settings that
+        // `main.rs` applies carry it...
+        let settings = window_settings();
+        assert_eq!(
+            (settings.size.width, settings.size.height),
+            (900.0, 700.0),
+            "the initial settings carry the stored size"
+        );
+        assert!(
+            matches!(
+                settings.position,
+                iced::window::Position::Specific(point)
+                    if (point.x, point.y) == (12.0, 34.0)
+            ),
+            "the initial settings carry the stored position"
+        );
+
+        // ...and booting reads the same layout into the app: the baseline
+        // the window's resize and move events update, and the per-document
+        // layouts are available to `load`.
+        let (app, _boot) = empty_app();
+        assert_eq!(
+            app.window_layout(),
+            layout,
+            "boot loads the stored window layout"
+        );
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn window_settings_carry_the_stored_layout() {
+        // The initial window settings open the window at the stored layout,
+        // so no post-create resize is needed — which Wayland would drop.
+        let layout = core::state::WindowLayout {
+            size: (900, 700),
+            position: (12, 34),
+        };
+        let settings = window_settings_from(layout);
+        assert_eq!(
+            (settings.size.width, settings.size.height),
+            (900.0, 700.0),
+            "the window opens at the stored size"
+        );
+        assert!(
+            matches!(
+                settings.position,
+                iced::window::Position::Specific(point)
+                    if (point.x, point.y) == (12.0, 34.0)
+            ),
+            "the window opens at the stored position"
+        );
+    }
+
+    #[test]
+    fn open_applies_stored_zoom() -> Result<(), core::open::OpenError> {
+        // A stored zoom for the fixture in a temp state file.
+        let file = temp_state_file("open-zoom");
+        let fixture = fixture_path("sample.pdf");
+        core::state::set_document(
+            &file,
+            &fixture,
+            core::state::DocLayout {
+                left_width: 300.0,
+                zoom: 1.5,
+            },
+        );
+
+        // Opening the document with that state loaded restores its zoom.
+        let mut app = ui::App::new();
+        app.load_state(&file);
+        app.load(Arc::new(core::open::open_document(&fixture)?), &fixture);
+        assert_eq!(app.zoom(), 1.5, "the stored zoom is applied on open");
+        let _ = std::fs::remove_file(&file);
+        Ok(())
+    }
+
+    #[test]
+    fn closing_document_saves_layout() -> Result<(), core::open::OpenError> {
+        let file = temp_state_file("close-save");
+        let mut app = ui::App::new();
+        app.load_state(&file);
+
+        // Open the first document and change its zoom...
+        let first = fixture_path("sample.pdf");
+        app.load(Arc::new(core::open::open_document(&first)?), &first);
+        assert!(app.set_zoom(ui::Zoom::In).is_some(), "the scale moves");
+        app.mark_layout_dirty();
+
+        // ...then open a second (closing the first): the first document's
+        // layout is kept under its path.
+        let second = fixture_path("bookmarks.pdf");
+        app.load(Arc::new(core::open::open_document(&second)?), &second);
+
+        // The debounced save writes it to the state file.
+        app.flush_state(&file);
+        let state = core::state::load(&file);
+        assert_eq!(
+            state
+                .documents
+                .get(first.to_str().expect("the fixture path is UTF-8")),
+            Some(&core::state::DocLayout {
+                left_width: 300.0,
+                zoom: 2.25,
+            }),
+            "the closed document's layout is saved under its path"
+        );
+        let _ = std::fs::remove_file(&file);
+        Ok(())
+    }
+
+    #[test]
+    fn resize_updates_window_layout() {
+        let mut app = ui::App::new();
+        let before = app.window_layout();
+
+        // A resize updates the stored size (not the position).
+        let _task = update(
+            &mut app,
+            Message::WindowResized {
+                size: Size::new(1300.0, 800.0),
+            },
+        );
+        let after = app.window_layout();
+        assert_eq!(
+            after.size,
+            (1300, 800),
+            "the resize updates the stored size"
+        );
+        assert_eq!(
+            after.position, before.position,
+            "a resize does not touch the position"
+        );
+
+        // A move updates the stored position (not the size).
+        let _task = update(
+            &mut app,
+            Message::WindowMoved {
+                position: Point::new(-40.0, 55.0),
+            },
+        );
+        assert_eq!(
+            app.window_layout().position,
+            (-40, 55),
+            "the move updates the stored position"
+        );
+
+        // A repeat of the same size changes nothing new.
+        let _task = update(
+            &mut app,
+            Message::WindowResized {
+                size: Size::new(1300.0, 800.0),
+            },
+        );
+        assert_eq!(app.window_layout().size, (1300, 800));
+    }
+
+    #[test]
+    fn matching_report_writes_nothing() {
+        // A stored layout the app loads, and a fresh target file the debounced
+        // save would write to if anything were dirty.
+        let source = temp_state_file("dedupe-src");
+        let target = temp_state_file("dedupe-dst");
+        let layout = core::state::WindowLayout {
+            size: (900, 700),
+            position: (12, 34),
+        };
+        core::state::save(
+            &source,
+            &core::state::WindowState {
+                window: layout,
+                ..Default::default()
+            },
+        );
+        let mut app = ui::App::new();
+        app.load_state(&source);
+
+        // Reports that match the stored layout mark nothing dirty...
+        let _task = update(
+            &mut app,
+            Message::WindowResized {
+                size: Size::new(900.0, 700.0),
+            },
+        );
+        let _task = update(
+            &mut app,
+            Message::WindowMoved {
+                position: Point::new(12.0, 34.0),
+            },
+        );
+
+        // ...so the debounced save writes nothing: restoring the layout on a
+        // launch does not rewrite the state file.
+        app.flush_state(&target);
+        assert!(
+            !target.exists(),
+            "matching reports mark nothing dirty, so nothing is written"
+        );
+        let _ = std::fs::remove_file(&source);
+        let _ = std::fs::remove_file(&target);
     }
 }

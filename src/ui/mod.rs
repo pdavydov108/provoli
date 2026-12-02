@@ -8,7 +8,7 @@ pub use left_view::current_thumbnail_number_id;
 pub use menu_bar::{jump_field_id, search_field_id};
 
 use std::clone::Clone;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,9 +35,9 @@ pub struct App {
     viewport_height: Option<f32>,
     /// The main pane's render scale (task 059, 1.0 = 72 dpi): the user's
     /// zoom, clamped to `[MIN_ZOOM, MAX_ZOOM]` by `set_zoom`. The left
-    /// pane never zooms — its thumbnails stay at `THUMBNAIL_SCALE`.
-    /// Reset to `DEFAULT_ZOOM` by every `load` (persisting the zoom is
-    /// task 063).
+    /// pane never zooms — its thumbnails stay at `THUMBNAIL_SCALE`. Reset to
+    /// `DEFAULT_ZOOM` by `load`, unless the document has a stored zoom, which
+    /// `load` restores first (task 063).
     zoom: f32,
     /// The open document, kept for text search and bookmarks. `None`
     /// while none is loaded; the background render task holds the other
@@ -100,6 +100,25 @@ pub struct App {
     requested_pages: BTreeSet<usize>,
     /// The left pane's thumbnails that are rendered or rendering.
     requested_thumbnails: BTreeSet<usize>,
+    /// The open document's path (task 063): the key of its persisted
+    /// layout. `None` while no document is loaded.
+    document_path: Option<PathBuf>,
+    /// The persisted per-document layouts, keyed by the document's path as a
+    /// UTF-8 string (task 063): each document's left-pane width and main-pane
+    /// zoom. The current document's live layout is kept in step here, and the
+    /// debounced save persists the whole map.
+    documents: BTreeMap<String, crate::core::state::DocLayout>,
+    /// The persisted window layout (task 063): the size and position the
+    /// window opens at (set in the initial window settings) and the window's
+    /// resize and move events update.
+    window_layout: crate::core::state::WindowLayout,
+    /// Whether the persisted layout changed since the last save (task 063):
+    /// the debounced save writes it only when this is set.
+    dirty: bool,
+    /// The left pane's width in pixels (task 063): persisted with each
+    /// document's layout and restored on open, but the view applies it only
+    /// from task 064.
+    left_width: f32,
 }
 
 /// A change to the main pane's render scale (task 059), from the menu
@@ -345,6 +364,11 @@ impl App {
             zoom: DEFAULT_ZOOM,
             requested_pages: BTreeSet::new(),
             requested_thumbnails: BTreeSet::new(),
+            document_path: None,
+            documents: BTreeMap::new(),
+            window_layout: crate::core::state::WindowLayout::default(),
+            dirty: false,
+            left_width: LEFT_PANE_WIDTH,
         }
     }
 
@@ -365,17 +389,78 @@ impl App {
         self.search = SearchState::default();
     }
 
-    /// Load `document`, replacing whatever is loaded now: the state is
-    /// reset to fresh (no pages, thumbnails, scroll, search, bookmarks,
-    /// or in-flight scroll command — nothing may span two documents), the
-    /// panes are prepared for the document's pages, and it is stored for
-    /// text search and bookmarks. Shared by startup (main.rs opens the
-    /// CLI argument) and the menu's "Open" button.
-    pub fn load(&mut self, document: Arc<crate::core::open::Document>) {
+    /// Load `document` (opened from `path`), replacing whatever is loaded
+    /// now: the state is reset to fresh (no pages, thumbnails, scroll,
+    /// search, bookmarks, or in-flight scroll command — nothing may span two
+    /// documents), the panes are prepared for the document's pages, and it is
+    /// stored for text search and bookmarks. Shared by startup (main.rs opens
+    /// the CLI argument) and the menu's "Open" button.
+    ///
+    /// The persisted layout spans document swaps (task 063): the window
+    /// layout and the per-document layouts survive the reset, the outgoing
+    /// document's live layout is recorded under its path, and the incoming
+    /// document's stored zoom — and left-width, held for task 064 — is
+    /// restored before the panes are prepared.
+    pub fn load(&mut self, document: Arc<crate::core::open::Document>, path: &Path) {
+        // The persisted layout must survive the reset below (task 063);
+        // `dirty` need not — a new document is always recorded, so it is set
+        // unconditionally at the end of the load.
+        let window_layout = self.window_layout;
+        let documents = std::mem::take(&mut self.documents);
         *self = Self::new();
+        self.window_layout = window_layout;
+        self.documents = documents;
+
+        self.document_path = Some(path.to_path_buf());
+        // Restore the incoming document's stored layout, then record its live
+        // layout under its path: the debounced save persists it.
+        self.apply_stored_layout(path);
+        self.store_current_layout();
+        // The map changed (a new entry at least): persist on the next tick.
+        self.dirty = true;
+
         self.prepare_pages(&page_sizes(&document, self.zoom));
         self.prepare_thumbnails(&page_sizes(&document, THUMBNAIL_SCALE));
         self.set_document(document);
+    }
+
+    /// Restore the stored layout of the document at `path` (task 063): its
+    /// zoom is applied to the main pane (clamped to the zoom range, so a
+    /// hand-edited file cannot name an out-of-range scale), and its
+    /// left-width is held for task 064. A path that is not valid UTF-8, or a
+    /// document with no stored entry, leaves the defaults in place.
+    fn apply_stored_layout(&mut self, path: &Path) {
+        let Some(key) = path.to_str() else {
+            return;
+        };
+        let Some(layout) = self.documents.get(key) else {
+            return;
+        };
+        self.zoom = layout.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.left_width = layout.left_width;
+    }
+
+    /// The current document's live layout (task 063): the main pane's zoom
+    /// and the left pane's width.
+    fn current_doc_layout(&self) -> crate::core::state::DocLayout {
+        crate::core::state::DocLayout {
+            left_width: self.left_width,
+            zoom: self.zoom,
+        }
+    }
+
+    /// Record the current document's live layout under its path in the
+    /// in-memory map (task 063). A no-op while no document is loaded, or its
+    /// path is not valid UTF-8 (it cannot be a yaml key).
+    fn store_current_layout(&mut self) {
+        let Some(path) = self.document_path.as_ref() else {
+            return;
+        };
+        let Some(key) = path.to_str() else {
+            return;
+        };
+        self.documents
+            .insert(key.to_owned(), self.current_doc_layout());
     }
 
     /// The loaded document, shared with the background render tasks, or
@@ -473,6 +558,74 @@ impl App {
     pub fn record_recent(&mut self, file: &Path, path: &Path) {
         crate::core::recents::add(file, path);
         self.recents = crate::core::recents::load(file);
+    }
+
+    /// Load the persisted layout state from `file` (task 063): the window
+    /// layout and the per-document layouts. A missing or corrupt file loads
+    /// the defaults (the core logs it). Called once at startup.
+    pub fn load_state(&mut self, file: &Path) {
+        let state = crate::core::state::load(file);
+        self.window_layout = state.window;
+        self.documents = state.documents;
+    }
+
+    /// Write the persisted layout state to `file` (task 063): the window
+    /// layout and the per-document layouts. The parent directory is created
+    /// if needed, and errors are logged (the core). Called by the debounced
+    /// save.
+    pub fn save_state(&self, file: &Path) {
+        // `window_layout` is `Copy`; `documents` is cloned to build the owned
+        // `WindowState` the core's `save` takes by reference.
+        let state = crate::core::state::WindowState {
+            window: self.window_layout,
+            documents: self.documents.clone(),
+        };
+        crate::core::state::save(file, &state);
+    }
+
+    /// The persisted window layout (task 063): read to open the window at the
+    /// stored size and position, and updated by the window's resize and move
+    /// events.
+    pub fn window_layout(&self) -> crate::core::state::WindowLayout {
+        self.window_layout
+    }
+
+    /// Note the window was resized to `size` (task 063): update the stored
+    /// size, marking the state dirty only when it actually changed (a drag
+    /// fires many resize events, which the debounced save batches).
+    pub fn note_window_resized(&mut self, size: (u32, u32)) {
+        if self.window_layout.size != size {
+            self.window_layout.size = size;
+            self.dirty = true;
+        }
+    }
+
+    /// Note the window moved to `position` (task 063): update the stored
+    /// position, marking the state dirty only when it changed.
+    pub fn note_window_moved(&mut self, position: (i32, i32)) {
+        if self.window_layout.position != position {
+            self.window_layout.position = position;
+            self.dirty = true;
+        }
+    }
+
+    /// The debounced save (task 063): write the persisted state to `file` if
+    /// it changed since the last save, then clear the dirty flag. A no-op
+    /// while nothing changed.
+    pub fn flush_state(&mut self, file: &Path) {
+        if self.dirty {
+            self.save_state(file);
+            self.dirty = false;
+        }
+    }
+
+    /// Mark the persisted layout changed (task 063): refresh the current
+    /// document's live layout in the map so the debounced save persists it.
+    /// A no-op on the map while no document is loaded, but the flag is set
+    /// either way — called only after a change that must be saved.
+    pub fn mark_layout_dirty(&mut self) {
+        self.store_current_layout();
+        self.dirty = true;
     }
 
     /// What the left pane shows.
@@ -1234,6 +1387,10 @@ pub(crate) const ZOOM_RESET: f32 = 1.0;
 /// The render scale of the left pane's thumbnails (1.0 = 72 dpi); shared
 /// by main.rs's render task and `App::load`'s placeholders.
 pub(crate) const THUMBNAIL_SCALE: f32 = 0.5;
+/// The left pane's width in pixels (task 063): `App`'s default and the value
+/// persisted with each document's layout. The view applies the stored value
+/// only from task 064.
+pub(crate) const LEFT_PANE_WIDTH: f32 = 300.0;
 /// Vertical gap between pages in the main pane.
 pub(crate) const PAGE_SPACING: u32 = 10;
 /// Vertical gap between thumbnails in the left pane.
@@ -1882,9 +2039,10 @@ mod tests {
     /// entries are 412 px tall: the thumbnail plus the 16 px page-number
     /// line, task 061 — 422 px apart, spacing included).
     fn ten_page_app() -> Result<App, crate::core::open::OpenError> {
-        let document = crate::core::open::open_document(&fixture_path("many-pages.pdf"))?;
+        let path = fixture_path("many-pages.pdf");
+        let document = crate::core::open::open_document(&path)?;
         let mut app = App::new();
-        app.load(Arc::new(document));
+        app.load(Arc::new(document), &path);
         Ok(app)
     }
 
@@ -2557,7 +2715,7 @@ mod tests {
     fn many_pages_app() -> Result<App, crate::core::open::OpenError> {
         let path = fixture_path("many-pages.pdf");
         let mut app = App::new();
-        app.load(Arc::new(crate::core::open::open_document(&path)?));
+        app.load(Arc::new(crate::core::open::open_document(&path)?), &path);
         Ok(app)
     }
 
@@ -2652,11 +2810,11 @@ mod tests {
         assert_eq!(app.zoom(), 2.25);
 
         let path = fixture_path("sample.pdf");
-        app.load(Arc::new(crate::core::open::open_document(&path)?));
+        app.load(Arc::new(crate::core::open::open_document(&path)?), &path);
         assert_eq!(
             app.zoom(),
             DEFAULT_ZOOM,
-            "a new document starts at the default zoom"
+            "a new document without a stored layout starts at the default zoom"
         );
         Ok(())
     }
