@@ -3596,6 +3596,7 @@ dependencies = [
  "noyalib",
  "pdf_oxide",
  "rfd",
+ "serde",
  "tracing",
  "tracing-subscriber",
 ]

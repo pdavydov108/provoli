@@ -13,6 +13,9 @@ tracing-subscriber = "0.3"
 pdf_oxide = { version = "0.3.78", features = ["rendering"] }
 rfd = "0.18"
 noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
+# Direct dep for the `#[derive(Serialize, Deserialize)]` on the layout
+# state (task 062): already in the tree via noyalib — no new crates.
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 # The iced `tester` feature only wires the GUI record harness into

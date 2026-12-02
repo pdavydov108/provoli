@@ -7,6 +7,7 @@ pub mod open;
 pub mod recents;
 pub mod render;
 pub mod search;
+pub mod state;
 
 /// The test fixtures directory, resolved against the crate's manifest dir.
 /// Defined once so the test modules don't each carry a copy of the path

@@ -44,6 +44,9 @@
 - rejected: `serde_yml 0.0.13` (initial choice; this index marks it **deprecated** — a thin compat shim that forwards every call to `noyalib` and says "please migrate to noyalib"; depending on the shim was backwards); `serde_yaml_ng 0.10.0` (this index's build depends on `unsafe-libyaml`, a C libyaml binding — violates the pure-rust requirement); `serde_yaml 0.9.x` (unmaintained); `yaml-rust 0.4.x` (unmaintained, no serde)
 - the recents file is a plain yaml sequence of paths, so `Vec<PathBuf>` (de)serializes directly; non-UTF-8 paths are rejected by serde's `Path` serializer, so `recents::add` guards them up front (logged, file untouched)
 
+## serde (direct dependency)
+- 2026-12-02 (task 062): promoted to a direct dependency — `serde = { version = "1", features = ["derive"] }` — for the `#[derive(Serialize, Deserialize)]` on the layout-state structs in `src/core/state.rs`. Already in the tree via noyalib (which depends on serde 1.0.229 / serde_core / serde_derive), so the `Cargo.lock` diff adds **no new `[[package]]` entries** — only `"serde"` to provoli's own dependency list; "no new dependencies" (no new crates) still holds (the 059 `advanced`-feature precedent: a manifest-level change that pulls in no new crate).
+
 ## Dead-code convention (clippy)
 - 2026-11-30 (task 011): items deliberately unused until a later task get item-level `#[allow(dead_code, reason = "task NNN …")]`, NOT `#[expect(dead_code)]`. Reason: `just check` lints with `--all-targets`, and in this binary crate tests count as uses — an `expect` is unfulfilled in the test target (tests use the item) while dead_code fires in the non-test target, so `expect` fails one way or the other. Task 010's module-level `#![expect(dead_code)]` worked only by accident (a trait method was dead in both targets) and was replaced; the convention going forward is item-level `allow` with a reason naming the consuming task, removed when that task lands.
 
