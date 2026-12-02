@@ -3,7 +3,7 @@
 //! pages render) and the panes' scroll sync; task 024 covers the search
 //! flow; task 025 covers bookmarks and recents; task 056 covers
 //! on-demand page rendering; task 057 covers the eviction of off-screen
-//! images.
+//! images; task 058 covers the large-document acceptance.
 
 mod harness;
 
@@ -341,6 +341,69 @@ fn long_scroll_bounds_rendered() {
         harness.app.pages_rendered(),
         all
     );
+}
+
+/// Task 058: opening a genuinely large document renders only the
+/// viewport range at load — a handful of the fifty pages per pane, not
+/// the whole document.
+#[test]
+fn large_fixture_renders_incrementally() {
+    let mut harness = harness::Harness::boot("large.pdf");
+    let all = harness.app.page_tops(Pane::Main).len();
+    assert_eq!(all, 50, "the fixture is the large document");
+
+    // The boot request names the top of the document in both panes (the
+    // viewport height is unknown while the panes have not reported), so
+    // the render buffer reaches a couple of pages past it — a few of the
+    // fifty, not all of them.
+    let rendered = harness::feed_task(&mut harness.app, harness.boot_task);
+    let boot = (0..=RENDER_BUFFER).collect::<BTreeSet<usize>>();
+    assert_eq!(page_indices(&rendered), boot);
+    assert_eq!(thumbnail_indices(&rendered), boot);
+    assert_eq!(
+        harness.app.pages_rendered(),
+        boot.len(),
+        "few of the fifty pages, not the whole document"
+    );
+    assert_eq!(
+        harness.app.thumbnails_rendered(),
+        boot.len(),
+        "few of the fifty thumbnails"
+    );
+    assert!(
+        harness.app.pages_rendered() < all,
+        "incremental: {} of {} pages rendered at load",
+        harness.app.pages_rendered(),
+        all
+    );
+}
+
+/// Task 058: the pending placeholder names the page still loading (its
+/// 1-based number), in both panes — the bare "Loading…" note is gone.
+#[test]
+fn pending_page_shows_its_number() {
+    let mut harness = harness::Harness::boot("large.pdf");
+    let rendered = harness::feed_task(&mut harness.app, harness.boot_task);
+    // The boot request renders pages 1 to `RENDER_BUFFER + 1` (1-based);
+    // the first pending page is the next one, and the last page is
+    // pending too.
+    assert_eq!(
+        page_indices(&rendered).len(),
+        RENDER_BUFFER + 1,
+        "the boot request's pages are rendered"
+    );
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find("Page 4 — loading…").is_ok(),
+            "the first pending page names itself"
+        );
+        assert!(
+            sim.find("Page 50 — loading…").is_ok(),
+            "the last pending page names itself too"
+        );
+        assert!(sim.find("Loading…").is_err(), "the bare note is gone");
+    }
 }
 
 /// Query → results exist, and the next/previous buttons navigate between

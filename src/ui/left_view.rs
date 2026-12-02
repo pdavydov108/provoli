@@ -19,6 +19,10 @@ use super::{
 /// fill as the main pane's pending pages (main_view.rs), so the two panes
 /// read consistently while a document loads.
 const PENDING_THUMBNAIL_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
+/// The color of the pending thumbnail's loading note: the same muted
+/// gray as the main pane's note (main_view.rs's
+/// `PENDING_PAGE_TEXT_COLOR`), so the two panes read consistently.
+const PENDING_THUMBNAIL_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 0x8f);
 
 /// The left pane. In `Pages` mode: one thumbnail per page as a
 /// continuous scrollable column. In `Bookmarks` mode: one entry per
@@ -43,7 +47,7 @@ pub fn left_view<'a, M: 'a + Clone>(
             let thumbnails: Vec<iced::Element<'a, M>> = thumbnails
                 .iter()
                 .enumerate()
-                .map(|(index, thumbnail)| thumbnail_element(thumbnail, on_click(index)))
+                .map(|(index, thumbnail)| thumbnail_element(thumbnail, index + 1, on_click(index)))
                 .collect();
             Column::with_children(thumbnails)
                 .spacing(THUMBNAIL_SPACING)
@@ -98,11 +102,13 @@ fn bookmark_entry<'a, M: 'a + Clone>(
 }
 
 /// One thumbnail: its image at the rendered pixel size once rendered, or a
-/// subtle loading fill that reserves its space while the background render
-/// runs, so a not-yet-rendered thumbnail is distinguishable from an empty
-/// pane. The column centers it horizontally. Clicking it emits `on_press`.
+/// subtle loading fill with the page's 1-based number (task 058) that
+/// reserves its space while the background render runs, so a
+/// not-yet-rendered thumbnail is distinguishable from an empty pane. The
+/// column centers it horizontally. Clicking it emits `on_press`.
 fn thumbnail_element<'a, M: 'a + Clone>(
     thumbnail: &'a ThumbnailState,
+    page: usize,
     on_press: M,
 ) -> iced::Element<'a, M> {
     let width = Length::Fixed(thumbnail.width as f32);
@@ -113,11 +119,21 @@ fn thumbnail_element<'a, M: 'a + Clone>(
             let image: Image = Image::new(image.clone()).width(width).height(height);
             image.into()
         }
-        None => Container::new(space())
-            .width(width)
-            .height(height)
-            .style(|_| pane_style(PENDING_THUMBNAIL_COLOR))
-            .into(),
+        None => {
+            // The note is smaller than the main pane's (16 px): 16 would
+            // be ~4x larger relative to a 306-px thumbnail than to the
+            // 1224-px main page (the 052 proportion).
+            let note = text(format!("Page {page} — loading…"))
+                .size(12)
+                .color(PENDING_THUMBNAIL_TEXT_COLOR);
+            Container::new(note)
+                .width(width)
+                .height(height)
+                .center_x(width)
+                .center_y(height)
+                .style(|_| pane_style(PENDING_THUMBNAIL_COLOR))
+                .into()
+        }
     };
     MouseArea::new(content)
         .on_press(on_press)

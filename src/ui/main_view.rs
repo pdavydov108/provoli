@@ -20,7 +20,7 @@ const HIGHLIGHT_COLOR: iced::Color = iced::Color::from_rgba(1.0, 1.0, 0.0, 0.5);
 /// The fill of a pending page's loading indicator: slightly lighter than
 /// the pane, so the reserved area reads as "working", not empty.
 const PENDING_PAGE_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
-/// The color of the pending page's "Loading…" note: a muted gray, subtle
+/// The color of the pending page's loading note: a muted gray, subtle
 /// against the page fill.
 const PENDING_PAGE_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 0x8f);
 
@@ -65,7 +65,7 @@ fn page_element<'a, M: 'a>(
 ) -> iced::Element<'a, M> {
     let height = Length::Fixed(page.height as f32);
     let Some(image) = &page.image else {
-        return pending_page(height).into();
+        return pending_page(height, index + 1).into();
     };
     // Ref-counted clone: cheap, and the widget takes ownership.
     let image: Image = Image::new(image.clone()).width(Length::Fill).height(height);
@@ -86,15 +86,21 @@ fn page_element<'a, M: 'a>(
 }
 
 /// A pending page's loading indicator: a light fill with a centered
-/// "Loading…" note, at the reserved pixel size, so a not-yet-rendered
-/// page is distinguishable from an empty document.
-fn pending_page<'a, M: 'a>(height: Length) -> Container<'a, M> {
-    Container::new(text("Loading…").size(16).color(PENDING_PAGE_TEXT_COLOR))
-        .width(Length::Fill)
-        .height(height)
-        .center_x(Length::Fill)
-        .center_y(height)
-        .style(|_| pane_style(PENDING_PAGE_COLOR))
+/// "Page N — loading…" note (the page's 1-based number, so the user
+/// sees *which* page is still loading, task 058), at the reserved pixel
+/// size, so a not-yet-rendered page is distinguishable from an empty
+/// document.
+fn pending_page<'a, M: 'a>(height: Length, page: usize) -> Container<'a, M> {
+    Container::new(
+        text(format!("Page {page} — loading…"))
+            .size(16)
+            .color(PENDING_PAGE_TEXT_COLOR),
+    )
+    .width(Length::Fill)
+    .height(height)
+    .center_x(Length::Fill)
+    .center_y(height)
+    .style(|_| pane_style(PENDING_PAGE_COLOR))
 }
 
 /// The matches on `page` as highlight rectangles in page pixel space
