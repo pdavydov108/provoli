@@ -14,7 +14,7 @@ mod harness;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use iced_test::{runtime, selector::Target};
+use iced_test::{Simulator, runtime, selector::Target};
 use provoli::app::{self, Message};
 use provoli::ui::{
     App, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, current_thumbnail_number_id,
@@ -127,6 +127,24 @@ fn ui_scroll_sync() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
     assert_eq!(harness.app.page_tops(Pane::Main).len(), 2);
 
+    // The left report settles the left viewport the sync's mark clamps
+    // against (task 069: each pane's viewport comes from its own
+    // reports) — scrolling the previews within the first page, so the
+    // panes do not sync.
+    let (left_offset, left_viewport) = harness::wheel_scrolled(&harness.app, Pane::Left, 100.0);
+    let task = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Left,
+            offset: left_offset,
+            viewport_height: left_viewport,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_none(),
+        "the same page: no resync"
+    );
+
     // Scroll the main view down, past page two's top (1584 + 10 = 1594).
     let (offset, viewport_height) = harness::wheel_scrolled(&harness.app, Pane::Main, 2500.0);
     assert!(offset > 1594.0, "scrolled past page two's top: {offset}");
@@ -149,18 +167,18 @@ fn ui_scroll_sync() {
 
     // The command's confirmation — the left pane reporting at the offset
     // iced actually settles the command on (clamped to its own content),
-    // with the panes' shared viewport height — is deduped: no new
+    // with the left pane's own viewport height — is deduped: no new
     // command, so the panes cannot scroll each other in a loop.
     let commanded = harness.app.page_tops(Pane::Left)[1];
     let confirmation_offset = harness
         .app
-        .settled_offset(Pane::Left, commanded, viewport_height);
+        .settled_offset(Pane::Left, commanded, left_viewport);
     let confirmation = app::update(
         &mut harness.app,
         Message::Scrolled {
             pane: Pane::Left,
             offset: confirmation_offset,
-            viewport_height,
+            viewport_height: left_viewport,
         },
     );
     assert!(
@@ -176,7 +194,7 @@ fn ui_scroll_sync() {
         Message::Scrolled {
             pane: Pane::Left,
             offset: 0.0,
-            viewport_height,
+            viewport_height: left_viewport,
         },
     );
     assert!(
@@ -614,10 +632,11 @@ fn ui_search_empty() {
     }
 }
 
-/// Toggling to bookmarks lists the document's bookmarks sorted by page,
-/// and clicking an entry navigates the main view to that page.
+/// Switching the left pane to the outline lists the document's outline
+/// sorted by page, and clicking an entry navigates the main view to
+/// that page (task 069).
 #[test]
-fn ui_bookmark_navigate() {
+fn ui_outline_navigate() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(harness.app.pages_rendered(), 2);
@@ -639,15 +658,20 @@ fn ui_bookmark_navigate() {
         ]
     );
 
-    // Toggle to bookmarks: the shared scrollable keeps its position, so
-    // nothing is commanded; the entries replace the previews, and the
-    // mode button relabels to the mode a press will switch to.
-    let task = app::update(&mut harness.app, Message::LeftModeToggled);
-    assert!(
-        runtime::task::into_stream(task).is_none(),
-        "switching to bookmarks commands nothing"
+    // To the outline: its scrollable is commanded to its remembered
+    // position (the top, while it has not reported), and the entries
+    // replace the previews.
+    let task = app::update(
+        &mut harness.app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Outline,
+        },
     );
-    assert_eq!(harness.app.left_mode(), LeftMode::Bookmarks);
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "switching to the outline commands its scrollable"
+    );
+    assert_eq!(harness.app.left_mode(), LeftMode::Outline);
     {
         let mut sim = harness::view_simulator(&harness.app);
         assert!(
@@ -662,10 +686,6 @@ fn ui_bookmark_navigate() {
         assert!(
             sim.find("p. 2").is_ok(),
             "each entry shows its 1-based page"
-        );
-        assert!(
-            sim.find("Pages").is_ok(),
-            "the toggle now switches back to pages"
         );
     }
 
@@ -691,14 +711,32 @@ fn ui_bookmark_navigate() {
 }
 
 /// Switching the left pane back to previews re-centers the previews on
-/// the current page: the toggle commands the left pane, and that
-/// command's confirmation is deduped, not treated as a user scroll.
+/// the current page: the mode tab commands the left pane, and that
+/// command's confirmation is deduped, not treated as a user scroll
+/// (task 069).
 #[test]
 fn ui_preview_recenter() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
 
-    // Scroll the main view onto page two: the panes sync there, and the
-    // report's viewport height is what the recenter centers against.
+    // The left report settles the left viewport the recenter clamps
+    // against (task 069: each pane's viewport comes from its own
+    // reports) — scrolling the previews within the first page, so the
+    // panes do not sync.
+    let (left_offset, left_viewport) = harness::wheel_scrolled(&harness.app, Pane::Left, 100.0);
+    let task = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Left,
+            offset: left_offset,
+            viewport_height: left_viewport,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_none(),
+        "the same page: no resync"
+    );
+
+    // Scroll the main view onto page two: the panes sync there.
     let (offset, viewport_height) = harness::wheel_scrolled(&harness.app, Pane::Main, 2500.0);
     assert!(offset > 1594.0, "scrolled past page two's top: {offset}");
     let sync = app::update(
@@ -715,22 +753,47 @@ fn ui_preview_recenter() {
     );
     assert_eq!(harness.app.current_page(), 1);
 
-    // To bookmarks: nothing commanded (the scrollable keeps its
-    // position), and the entries replace the previews.
-    let to_bookmarks = app::update(&mut harness.app, Message::LeftModeToggled);
-    assert!(
-        runtime::task::into_stream(to_bookmarks).is_none(),
-        "switching to bookmarks commands nothing"
+    // To the outline: its scrollable is commanded to its remembered
+    // position, and the entries replace the previews.
+    let to_outline = app::update(
+        &mut harness.app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Outline,
+        },
     );
-    assert_eq!(harness.app.left_mode(), LeftMode::Bookmarks);
+    assert!(
+        runtime::task::into_stream(to_outline).is_some(),
+        "switching to the outline commands its scrollable"
+    );
+    assert_eq!(harness.app.left_mode(), LeftMode::Outline);
     {
         let mut sim = harness::view_simulator(&harness.app);
         assert!(sim.find("Provoli bookmark: two").is_ok());
     }
 
+    // The outline's scrollable enters the tree at the top and reports
+    // its position: the pane's own report, not a user scroll.
+    let report = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Left,
+            offset: 0.0,
+            viewport_height: left_viewport,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(report).is_none(),
+        "a content-change report syncs nothing"
+    );
+
     // Back to previews: a recenter is commanded, the current page is
     // kept, and the previews replace the entries.
-    let recenter = app::update(&mut harness.app, Message::LeftModeToggled);
+    let recenter = app::update(
+        &mut harness.app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Pages,
+        },
+    );
     assert_eq!(harness.app.left_mode(), LeftMode::Pages);
     assert_eq!(harness.app.current_page(), 1);
     assert!(
@@ -749,24 +812,195 @@ fn ui_preview_recenter() {
     // that centers the current page (index 1) in its viewport — is
     // deduped: if the command's mark were missing, the report would read
     // as a user scroll and command the main pane. The fixture's
-    // thumbnails are 396 px tall (792-pt pages at half scale).
+    // thumbnails are 396 px tall (792-pt pages at half scale), and the
+    // recenter clamps against the left viewport, from the left report.
     let top = harness.app.page_tops(Pane::Left)[1];
-    let centered = top - (viewport_height - 396.0) / 2.0;
+    let centered = top - (left_viewport - 396.0) / 2.0;
     let confirmation_offset = harness
         .app
-        .settled_offset(Pane::Left, centered, viewport_height);
+        .settled_offset(Pane::Left, centered, left_viewport);
     let confirmation = app::update(
         &mut harness.app,
         Message::Scrolled {
             pane: Pane::Left,
             offset: confirmation_offset,
-            viewport_height,
+            viewport_height: left_viewport,
         },
     );
     assert!(
         runtime::task::into_stream(confirmation).is_none(),
         "the recenter's confirmation is deduped"
     );
+}
+
+/// The outline mode lists the document's outline sorted by page — the
+/// entries' vertical order follows their pages — and shows the empty
+/// note on a document without an outline (task 069).
+#[test]
+fn outline_mode_shows_outline() {
+    // bookmarks.pdf's outline resolves to three entries, two of them on
+    // the first page. The harness (and its HOME guard, which holds
+    // HOME_LOCK) must drop before the sample.pdf boot below.
+    {
+        let mut harness = harness::Harness::boot("bookmarks.pdf");
+        harness::feed_task(&mut harness.app, harness.boot_task);
+        let task = app::update(
+            &mut harness.app,
+            Message::LeftModeChanged {
+                mode: LeftMode::Outline,
+            },
+        );
+        assert!(
+            runtime::task::into_stream(task).is_some(),
+            "the switch commands the outline's scrollable"
+        );
+        {
+            let mut sim = harness::view_simulator(&harness.app);
+            let top = |sim: &mut Simulator<'_, Message>, title: &str| {
+                sim.find(title).expect("the entry").bounds().y
+            };
+            // Sorted by page: the first page's two entries first, the second
+            // page's entry below them.
+            let one = top(&mut sim, "Provoli bookmark: one");
+            let intro = top(&mut sim, "Provoli bookmark: intro");
+            let two = top(&mut sim, "Provoli bookmark: two");
+            assert!(one < intro, "the first page's entries come first");
+            assert!(intro < two, "the second page's entry comes after them");
+        }
+    }
+
+    // sample.pdf has no outline: the empty note.
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    assert!(harness.app.bookmarks().is_empty());
+    let task = app::update(
+        &mut harness.app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Outline,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the switch commands the outline's scrollable"
+    );
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("No bookmarks").is_ok(), "the empty note is shown");
+    }
+}
+
+/// Each left-pane mode keeps its own scroll position in its own
+/// content's space (task 069): a switch to a mode commands its
+/// scrollable to the offset the mode last reported, and the other
+/// modes' reports never clobber it.
+#[test]
+fn modes_keep_their_scroll() {
+    let mut harness = harness::Harness::boot("bookmarks.pdf");
+
+    // The previews settle a little in; the report is the same page, so
+    // the panes do not sync.
+    let (pages_offset, viewport) = harness::wheel_scrolled(&harness.app, Pane::Left, 100.0);
+    let task = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Left,
+            offset: pages_offset,
+            viewport_height: viewport,
+        },
+    );
+    assert!(runtime::task::into_stream(task).is_none(), "the same page");
+
+    // The outline settles a little in; its report must not clobber the
+    // previews' remembered offset.
+    let task = app::update(
+        &mut harness.app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Outline,
+        },
+    );
+    assert!(runtime::task::into_stream(task).is_some(), "switches modes");
+    let report = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Left,
+            offset: 40.0,
+            viewport_height: viewport,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(report).is_none(),
+        "the outline's offset has no page meaning"
+    );
+    assert_eq!(harness.app.left_offset(LeftMode::Outline), 40.0);
+    assert_eq!(harness.app.left_offset(LeftMode::Pages), pages_offset);
+
+    // Back to the previews: the remembered offset, not the outline's —
+    // the switch's command is the point, the unit tests assert its
+    // exact target and offset.
+    let task = app::update(
+        &mut harness.app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Pages,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the switch commands the previews' scrollable"
+    );
+    // And to the outline: the outline's remembered offset, not the
+    // previews'.
+    let task = app::update(
+        &mut harness.app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Outline,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the switch commands the outline's scrollable"
+    );
+    assert_eq!(harness.app.left_offset(LeftMode::Outline), 40.0);
+    assert_eq!(harness.app.left_offset(LeftMode::Pages), pages_offset);
+}
+
+/// The left pane's mode tabs: pressing each tab emits its mode, and all
+/// three modes are reachable (task 069).
+#[test]
+fn ui_mode_tabs_switch_modes() {
+    let mut harness = harness::Harness::boot("bookmarks.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    for (glyph, mode) in [
+        ("▦", LeftMode::Pages),
+        ("★", LeftMode::Bookmarks),
+        ("☰", LeftMode::Outline),
+    ] {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.click(glyph).expect("the mode tab");
+        let messages = sim.into_messages().collect::<Vec<_>>();
+        let [Message::LeftModeChanged { mode: pressed }] = messages.as_slice() else {
+            panic!(
+                "the press emits the tab's mode, got {} message(s)",
+                messages.len()
+            );
+        };
+        assert_eq!(*pressed, mode, "the {glyph} tab names its mode");
+        // The real `update` switches the mode.
+        let _task = app::update(
+            &mut harness.app,
+            Message::LeftModeChanged { mode: *pressed },
+        );
+        assert_eq!(harness.app.left_mode(), mode);
+    }
+
+    // The menu bar no longer has the mode-toggle button (task 069).
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(
+        sim.find("Pages").is_err(),
+        "no mode-toggle button in the menu bar"
+    );
+    assert!(sim.find("Bookmarks").is_err(), "no mode-toggle button");
+    assert!(sim.find("Outline").is_err(), "no mode-toggle button");
 }
 
 /// Opening a file records it in the recents, the file menu lists the

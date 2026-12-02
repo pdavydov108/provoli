@@ -1,8 +1,8 @@
-//! The top menu bar: the three-dots file menu (task 065), left pane mode
-//! toggle, zoom buttons, search toggle, search field, next/previous
-//! result buttons, and the jump-to-page field. (The search's result
-//! indicator floats on the main pane while the search is open, task
-//! 067.)
+//! The top menu bar: the three-dots file menu (task 065), zoom buttons,
+//! search toggle, search field, next/previous result buttons, and the
+//! jump-to-page field. (The left pane's mode tabs sit at the top of the
+//! left pane, task 069; the search's result indicator floats on the main
+//! pane while the search is open, task 067.)
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use iced::widget::{Container, Row, Space, TextInput, button, container, text};
 use iced::{Alignment, Color, Length};
 use iced_aw::menu::{Item, Menu, MenuBar};
 
-use super::{App, LeftMode, SearchStep, Zoom, pane_style};
+use super::{App, SearchStep, Zoom, pane_style};
 
 /// The [`Id`](iced::widget::Id) of the search field, used to command a
 /// focus when the search opens.
@@ -24,19 +24,17 @@ pub fn jump_field_id() -> iced::widget::Id {
     iced::widget::Id::new("jump-field")
 }
 
-/// The top menu bar: the three-dots file menu (task 065), the left
-/// pane's mode toggle, the zoom buttons, the search controls, and —
-/// right-aligned — the jump-to-page field. `on_open` reports the file
-/// menu's "Open file…" entry; `on_recent` reports a pressed recent
-/// entry; `on_properties` reports the file menu's "Document
-/// properties…" entry (task 066); `on_mode_toggle` reports the left
-/// pane's mode toggle button; `on_zoom` reports the main pane's
-/// `+`/`−`/`100%` buttons (task 059); `on_toggle` reports the search
-/// open and close buttons; `on_input` reports the field's text on every
-/// change; `on_step` reports the next/previous result buttons;
-/// `on_jump_input` reports the jump-to-page field's text on every
-/// change, and `on_jump_submit` its text when the user submits it
-/// (task 060).
+/// The top menu bar: the three-dots file menu (task 065), the zoom
+/// buttons, the search controls, and — right-aligned — the
+/// jump-to-page field. `on_open` reports the file menu's "Open file…"
+/// entry; `on_recent` reports a pressed recent entry; `on_properties`
+/// reports the file menu's "Document properties…" entry (task 066);
+/// `on_zoom` reports the main pane's `+`/`−`/`100%` buttons (task
+/// 059); `on_toggle` reports the search open and close buttons;
+/// `on_input` reports the field's text on every change; `on_step`
+/// reports the next/previous result buttons; `on_jump_input` reports
+/// the jump-to-page field's text on every change, and `on_jump_submit`
+/// its text when the user submits it (task 060).
 // One closure per interactive widget; bundling them would hide the
 // wiring behind a struct the rest of the crate would not use.
 #[allow(
@@ -48,7 +46,6 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
-    on_mode_toggle: impl Fn() -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
@@ -62,7 +59,6 @@ pub fn menu_bar<'a, M: 'a + Clone>(
             on_open,
             on_recent,
             on_properties,
-            on_mode_toggle,
             on_zoom,
             on_toggle,
             on_input,
@@ -76,7 +72,6 @@ pub fn menu_bar<'a, M: 'a + Clone>(
             on_open,
             on_recent,
             on_properties,
-            on_mode_toggle,
             on_zoom,
             on_toggle,
             on_jump_input,
@@ -170,9 +165,9 @@ fn jump_field<'a, M: 'a + Clone>(
         .on_submit(on_jump_submit(value))
 }
 
-/// The bar while search is closed: the three-dots file menu, the left
-/// pane's mode toggle, the zoom buttons, the button that opens the
-/// search, and — right-aligned — the jump-to-page field.
+/// The bar while search is closed: the three-dots file menu, the zoom
+/// buttons, the button that opens the search, and — right-aligned — the
+/// jump-to-page field.
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
@@ -182,7 +177,6 @@ fn closed_search<'a, M: 'a + Clone>(
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
-    on_mode_toggle: impl Fn() -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
     on_jump_input: impl Fn(String) -> M + 'a,
@@ -190,7 +184,6 @@ fn closed_search<'a, M: 'a + Clone>(
 ) -> Row<'a, M> {
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties))
-        .push(button(text(mode_button_text(app))).on_press(on_mode_toggle()))
         .push(zoom_buttons(on_zoom))
         .push(button(text("Search")).on_press(on_toggle()))
         // Right-aligned: the fill space takes the remaining width.
@@ -201,11 +194,11 @@ fn closed_search<'a, M: 'a + Clone>(
         .height(Length::Fixed(BAR_HEIGHT))
 }
 
-/// The bar while search is open: the three-dots file menu, the left
-/// pane's mode toggle, the zoom buttons, the field, the next/previous
-/// buttons, the button that closes it, and — right-aligned — the
-/// jump-to-page field. (The result indicator floats on the main pane
-/// while the search is open, task 067.)
+/// The bar while search is open: the three-dots file menu, the zoom
+/// buttons, the field, the next/previous buttons, the button that
+/// closes it, and — right-aligned — the jump-to-page field. (The result
+/// indicator floats on the main pane while the search is open, task
+/// 067.)
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
@@ -215,7 +208,6 @@ fn open_search<'a, M: 'a + Clone>(
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
-    on_mode_toggle: impl Fn() -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
@@ -225,7 +217,6 @@ fn open_search<'a, M: 'a + Clone>(
 ) -> Row<'a, M> {
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties))
-        .push(button(text(mode_button_text(app))).on_press(on_mode_toggle()))
         .push(zoom_buttons(on_zoom))
         .push(
             TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
@@ -250,15 +241,6 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
-}
-
-/// The label of the left pane's mode button: the mode a press switches
-/// to.
-fn mode_button_text(app: &App) -> &str {
-    match app.left_mode() {
-        LeftMode::Pages => "Bookmarks",
-        LeftMode::Bookmarks => "Pages",
-    }
 }
 
 /// The bar's controls' height.
@@ -296,7 +278,7 @@ const JUMP_PLACEHOLDER: &str = "page / total";
 
 #[cfg(test)]
 mod tests {
-    use super::{App, file_name, jump_field_id, mode_button_text, search_field_id};
+    use super::{file_name, jump_field_id, search_field_id};
     use std::path::Path;
 
     #[test]
@@ -319,16 +301,5 @@ mod tests {
         // The tests find the field by this exact id: repeated calls must
         // return the same id.
         assert_eq!(jump_field_id(), jump_field_id());
-    }
-
-    #[test]
-    fn mode_button_text_is_the_mode_a_press_switches_to() {
-        // The label announces what a press will do, not the current
-        // mode. A fresh app starts in pages mode (LeftMode's default).
-        let mut app = App::new();
-        assert_eq!(mode_button_text(&app), "Bookmarks");
-
-        let _ = app.toggle_left_mode();
-        assert_eq!(mode_button_text(&app), "Pages");
     }
 }

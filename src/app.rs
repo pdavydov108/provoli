@@ -15,7 +15,7 @@ use crate::core;
 use crate::ui::{self, THUMBNAIL_SCALE};
 
 /// A page, a thumbnail, the user's scroll, a clicked thumbnail, the
-/// search field, the left pane's mode toggle, the file menu
+/// search field, the left pane's mode tab (task 069), the file menu
 /// (task 065), the properties popup (task 066), or the file
 /// picker's result.
 #[derive(Clone)]
@@ -53,8 +53,10 @@ pub enum Message {
     SearchStep {
         step: ui::SearchStep,
     },
-    /// The user pressed the left pane's mode toggle button.
-    LeftModeToggled,
+    /// The user pressed the left pane's mode tab for `mode` (task 069).
+    LeftModeChanged {
+        mode: ui::LeftMode,
+    },
     /// The user zoomed the main pane — the menu bar's `+`/`−`/`100%`
     /// buttons or Ctrl+wheel over it.
     Zoom {
@@ -248,7 +250,12 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // state knows (0), so their confirmation reports dedupe.
             // The first render request (task 056) covers the viewport
             // the panes are commanded to.
-            Task::batch(vec![first_render(app, document), scroll_panes_to(0.0, 0.0)])
+            // The document opened in `Pages` mode: the left command
+            // targets the previews' scrollable.
+            Task::batch(vec![
+                first_render(app, document),
+                scroll_main_and_left(0.0, Some(0.0)),
+            ])
         }
         Err(e) => {
             tracing::error!(%e, "failed to open document");
@@ -257,25 +264,29 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
     }
 }
 
-/// Command `pane` to scroll to an absolute top `offset`. Shared by the
-/// arms that scroll a single pane to a known page: a scroll that changed
-/// the visible page, a thumbnail click, and re-centering after a mode
-/// switch.
-fn command_scroll(pane: ui::Pane, offset: f32) -> Task<Message> {
-    scroll_to(pane.id(), AbsoluteOffset { x: 0.0, y: offset })
+/// Command the scrollable with `id` to scroll to an absolute top
+/// `offset`. Shared by the arms that scroll a pane to a known page: a
+/// scroll that changed the visible page, a thumbnail click, and the
+/// left pane's mode tabs' switches (task 069 — the id is the active
+/// mode's scrollable).
+fn command_scroll(id: iced::widget::Id, offset: f32) -> Task<Message> {
+    scroll_to(id, AbsoluteOffset { x: 0.0, y: offset })
 }
 
-/// Command both panes to absolute top offsets; used by the search-step
-/// arm (both land on the result's page) and by opening a new document
-/// (both land on page one). The commands' own confirmation reports
-/// (programmatic scrolls fire `on_scroll` on the next redraw) name the
-/// same page when they arrive, so the app dedupes them and the panes
-/// cannot sync-loop.
-fn scroll_panes_to(main_top: f32, left_top: f32) -> Task<Message> {
-    Task::batch(vec![
-        command_scroll(ui::Pane::Main, main_top),
-        command_scroll(ui::Pane::Left, left_top),
-    ])
+/// Command the main pane to a top offset and, when `left_top` is
+/// `Some`, the left pane to its own; used by the search-step and
+/// jump-to-page arms (both panes land on the page — the left command is
+/// absent while the left pane shows another mode, task 069) and by
+/// opening a new document (both land on page one). The commands' own
+/// confirmation reports (programmatic scrolls fire `on_scroll` on the
+/// next redraw) name the same page when they arrive, so the app dedupes
+/// them and the panes cannot sync-loop.
+fn scroll_main_and_left(main_top: f32, left_top: Option<f32>) -> Task<Message> {
+    let main = command_scroll(ui::Pane::Main.id(), main_top);
+    match left_top {
+        Some(left_top) => Task::batch(vec![main, command_scroll(ui::Pane::Left.id(), left_top)]),
+        None => main,
+    }
 }
 
 /// Focus the search field when it just opened; no command when it just
@@ -294,8 +305,8 @@ fn focus_search_if_open(open: bool) -> Task<Message> {
 /// page, update the search field's state (its query and stepping
 /// through the results, which scrolls both panes), switch the left
 /// pane's mode (re-centering the previews on the current page when
-/// switching back to them), or open a picked file (replacing the loaded
-/// document).
+/// switching to them, restoring the mode's own position otherwise,
+/// task 069), or open a picked file (replacing the loaded document).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => {
@@ -325,7 +336,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             let sync_task = sync.map(|(target, offset)| {
                 // The visible page changed: command the other pane to
                 // it.
-                command_scroll(target, offset)
+                command_scroll(target.id(), offset)
             });
             let render_task = if pages.is_empty() {
                 None
@@ -354,7 +365,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         }
         Message::ThumbnailClicked { page } => match app.on_thumbnail_click(page) {
             // Command the main pane to the clicked page's top.
-            Some((target, offset)) => command_scroll(target, offset),
+            Some((target, offset)) => command_scroll(target.id(), offset),
             // No such page (nothing loaded): nothing to do.
             None => Task::none(),
         },
@@ -367,7 +378,10 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SearchStep { step } => match app.on_search_step(step == ui::SearchStep::Next) {
-            Some((main_top, left_top)) => scroll_panes_to(main_top, left_top),
+            // Both panes land on the result's page (the left command is
+            // absent while the left pane shows another mode, task 069);
+            // their confirmation reports request the renders.
+            Some((main_top, left_top)) => scroll_main_and_left(main_top, left_top),
             // Nothing to step to: closed, no matches, or unprepared page.
             None => Task::none(),
         },
@@ -385,7 +399,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // report names that same page, so it dedupes (no sync loop);
             // a stale-geometry report that lands before the command is
             // the same self-healing race as a document change.
-            let scroll = command_scroll(ui::Pane::Main, offset);
+            let scroll = command_scroll(ui::Pane::Main.id(), offset);
             match app.document() {
                 // `set_zoom` returned, so a document is loaded; its
                 // viewport's pages re-render at the new scale.
@@ -406,22 +420,22 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // (new) current page again.
             app.clear_jump_field();
             match ui::parse_jump_page(&text).and_then(|page| app.jump_to_page(page)) {
-                Some(((_, main_top), (_, left_top))) => {
-                    // Both panes land on the page (top-aligned, deduped);
-                    // their confirmation reports request the renders, as in
-                    // the search-step arm.
-                    scroll_panes_to(main_top, left_top)
-                }
+                // Both panes land on the page (top-aligned, deduped);
+                // their confirmation reports request the renders, as in
+                // the search-step arm.
+                Some((main_top, left_top)) => scroll_main_and_left(main_top, left_top),
                 // No document, or the text named no page: nothing to do.
                 None => Task::none(),
             }
         }
-        Message::LeftModeToggled => match app.toggle_left_mode() {
-            // Switched back to pages: recenter the previews on the current
-            // page; the confirmation report is deduped, so no sync loop.
-            Some((target, offset)) => command_scroll(target, offset),
-            // Switched to bookmarks (or nothing loaded): the shared
-            // scrollable keeps its position, so nothing to command.
+        Message::LeftModeChanged { mode } => match app.set_left_mode(mode) {
+            // Switched to pages: recenter the previews on the current
+            // page; switched to bookmarks or outline: restore that
+            // mode's remembered position (task 069). The commands'
+            // confirmation reports are deduped, so no sync loop.
+            Some((id, offset)) => command_scroll(id, offset),
+            // The mode already shown (or nothing loaded): nothing to
+            // command.
             None => Task::none(),
         },
         Message::OpenFile => {
@@ -474,8 +488,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// Full window layout. The pane scrollables report the user's scrolling,
 /// the left pane reports clicked thumbnails, the file menu reports its
 /// "Open file…", recent and "Document properties…" entries, the search
-/// field, the left pane's mode toggle, the main pane's zoom buttons, and
-/// the jump-to-page field; the properties popup's backdrop (task 066)
+/// field, the left pane's mode tabs (task 069), the main pane's zoom
+/// buttons, and the jump-to-page field; the properties popup's backdrop
+/// (task 066)
 /// reports its close; all other messages come from the background
 /// render task.
 pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
@@ -499,7 +514,7 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
             || Message::SearchToggled,
             |query| Message::QueryChanged { query },
             |step| Message::SearchStep { step },
-            || Message::LeftModeToggled,
+            |mode| Message::LeftModeChanged { mode },
             |change| Message::Zoom { change },
             |text| Message::JumpField { text },
             |text| Message::JumpSubmitted { text },
@@ -716,7 +731,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -743,7 +758,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -1203,14 +1218,41 @@ mod tests {
     }
 
     #[test]
-    fn update_left_mode_toggle_flips_mode() {
+    fn update_left_mode_changed_switches_modes() {
         let mut app = ui::App::new();
         assert_eq!(app.left_mode(), ui::LeftMode::Pages);
 
-        let _task = update(&mut app, Message::LeftModeToggled);
+        let _task = update(
+            &mut app,
+            Message::LeftModeChanged {
+                mode: ui::LeftMode::Outline,
+            },
+        );
+        assert_eq!(app.left_mode(), ui::LeftMode::Outline);
+
+        let _task = update(
+            &mut app,
+            Message::LeftModeChanged {
+                mode: ui::LeftMode::Bookmarks,
+            },
+        );
         assert_eq!(app.left_mode(), ui::LeftMode::Bookmarks);
 
-        let _task = update(&mut app, Message::LeftModeToggled);
+        let _task = update(
+            &mut app,
+            Message::LeftModeChanged {
+                mode: ui::LeftMode::Pages,
+            },
+        );
+        assert_eq!(app.left_mode(), ui::LeftMode::Pages);
+
+        // Pressing the tab of the mode already shown is a no-op.
+        let _task = update(
+            &mut app,
+            Message::LeftModeChanged {
+                mode: ui::LeftMode::Pages,
+            },
+        );
         assert_eq!(app.left_mode(), ui::LeftMode::Pages);
     }
 

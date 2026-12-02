@@ -29,13 +29,20 @@ pub struct App {
     /// The page at the top of the panes' viewports. Scrolling either pane
     /// updates it and scrolls the other pane to keep this page in view.
     current_page: usize,
-    /// What the left pane shows: page previews or bookmarks.
+    /// What the left pane shows: page previews, the user's bookmarks
+    /// (task 070), or the document's outline.
     left_mode: LeftMode,
-    /// The panes' shared viewport height, from the last `on_scroll` report;
-    /// `None` until the first scroll. Both panes fill the same vertical
-    /// space, so either report names it, and re-centering (task 019) needs
-    /// it to place the current page in the middle of the left viewport.
-    viewport_height: Option<f32>,
+    /// The main pane's scrollable viewport height, from its last
+    /// `on_scroll` report; `None` until the main pane reports. The panes'
+    /// viewports are no longer equal (task 069): the left pane's tab row
+    /// (above its scrollable) shortens it, so each pane's height is
+    /// tracked from its own reports.
+    main_viewport: Option<f32>,
+    /// The left pane's scrollable viewport height, from its active
+    /// mode's scrollable's last report; `None` until the left pane
+    /// reports. Re-centering (task 019) needs it to place the current
+    /// page in the middle of the left viewport.
+    left_viewport: Option<f32>,
     /// The main pane's render scale (task 059, 1.0 = 72 dpi): the user's
     /// zoom, clamped to `[MIN_ZOOM, MAX_ZOOM]` by `set_zoom`. The left
     /// pane never zooms — its thumbnails stay at `THUMBNAIL_SCALE`. Reset to
@@ -84,17 +91,20 @@ pub struct App {
     /// superseded command, whose confirmation settles elsewhere, can
     /// never confirm a stale mark.
     pending_left_scroll: Option<(f32, f32)>,
-    /// The left pane's offset in its last report, or 0 while it has not
-    /// reported (the scrollable starts at the top of its content). Three
-    /// uses: it says whether a commanded scroll will move the pane at
-    /// all (iced reports nothing while it does not, and a mark left
-    /// behind would swallow the user's next scroll), it tells a report
-    /// that does not move the pane — the scrollable's content or bounds
+    /// Each left-pane mode's offset in its last report, or 0 while that
+    /// mode's scrollable has not reported (a scrollable starts at the
+    /// top of its content) (task 069): each mode keeps its own position
+    /// in its own content's space, and a switch to a mode commands that
+    /// mode's scrollable to its remembered offset. The `Pages` entry
+    /// additionally says whether a commanded scroll will move the pane
+    /// at all (iced reports nothing while it does not, and a mark left
+    /// behind would swallow the user's next scroll), tells a report that
+    /// does not move the pane — the scrollable's content or bounds
     /// changing under a static pane: a mode switch, a document change, a
     /// window resize — from a user scroll, which always moves the offset
-    /// (or is clamped at the range's end and reported nowhere), and it
+    /// (or is clamped at the range's end and reported nowhere), and
     /// anchors the left pane's eviction keep-window (task 057).
-    last_left_offset: f32,
+    left_offsets: BTreeMap<LeftMode, f32>,
     /// The main pane's offset in its last report, or 0 while it has not
     /// reported (the scrollable starts at the top of its content); it
     /// anchors the main pane's eviction keep-window (task 057).
@@ -263,14 +273,30 @@ impl SearchState {
     }
 }
 
-/// What the left pane shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What the left pane shows (task 069).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum LeftMode {
     /// Page previews (the default on startup).
     #[default]
     Pages,
-    /// The bookmark list.
+    /// The user's own bookmarks (task 070; a placeholder hint for now).
     Bookmarks,
+    /// The PDF's outline.
+    Outline,
+}
+
+impl LeftMode {
+    /// The [`Id`](iced::widget::Id) of this mode's scrollable in the
+    /// left pane, used to command its programmatic scrolls: a mode
+    /// switch's restore (task 069) and, for `Pages`, the recenter and
+    /// the sync commands.
+    pub fn id(self) -> iced::widget::Id {
+        match self {
+            LeftMode::Pages => iced::widget::Id::new("left-pages"),
+            LeftMode::Bookmarks => iced::widget::Id::new("left-bookmarks"),
+            LeftMode::Outline => iced::widget::Id::new("left-outline"),
+        }
+    }
 }
 
 /// Which pane the user scrolled.
@@ -292,10 +318,12 @@ impl Pane {
     }
 
     /// The [`Id`](iced::widget::Id) of this pane's scrollable, used to
-    /// command a programmatic scroll.
+    /// command a programmatic scroll. The left pane's is its `Pages`
+    /// mode's scrollable: a scroll command ever targets the left pane
+    /// only while it shows the previews (task 069).
     pub fn id(self) -> iced::widget::Id {
         match self {
-            Pane::Left => iced::widget::Id::new("left-pane"),
+            Pane::Left => LeftMode::Pages.id(),
             Pane::Main => iced::widget::Id::new("main-pane"),
         }
     }
@@ -364,7 +392,8 @@ impl App {
             thumbnails: Vec::new(),
             current_page: 0,
             left_mode: LeftMode::default(),
-            viewport_height: None,
+            main_viewport: None,
+            left_viewport: None,
             document: None,
             properties: None,
             bookmarks: Vec::new(),
@@ -372,7 +401,7 @@ impl App {
             search: SearchState::default(),
             jump_field: None,
             pending_left_scroll: None,
-            last_left_offset: 0.0,
+            left_offsets: BTreeMap::new(),
             last_main_offset: 0.0,
             zoom: DEFAULT_ZOOM,
             requested_pages: BTreeSet::new(),
@@ -528,13 +557,16 @@ impl App {
     /// The user stepped through the search results.
     ///
     /// Moves the current result with wrap-around and returns the offsets
-    /// that put the containing page's top in view in the main pane and in
-    /// the left pane, so both panes land on that page. The page is
-    /// remembered, so 008's scroll-sync dedupe continues from it. `None`
-    /// while the search is closed or holds no matches, and while the
-    /// result's page has no prepared top in the main pane or the left
-    /// pane (no `page_tops` entry for it).
-    pub fn on_search_step(&mut self, next: bool) -> Option<(f32, f32)> {
+    /// that put the containing page's top in view in the main pane and,
+    /// while the left pane shows previews, in the left pane, so both panes
+    /// land on that page. The left offset is `None` while the left pane
+    /// shows bookmarks or the outline — a page names no offset in that
+    /// content's space (task 069), and commanding those scrollables would
+    /// clobber the mode's remembered position. The page is remembered, so
+    /// 008's scroll-sync dedupe continues from it. `None` while the search
+    /// is closed or holds no matches, and while the result's page has no
+    /// prepared top in the main pane (no `page_tops` entry for it).
+    pub fn on_search_step(&mut self, next: bool) -> Option<(f32, Option<f32>)> {
         if !self.search.is_open() {
             return None;
         }
@@ -542,38 +574,52 @@ impl App {
         let match_ = self.search.current_match()?;
         let page = match_.page;
         let main_tops = self.page_tops(Pane::Main);
-        let left_tops = self.page_tops(Pane::Left);
         let main_top = main_tops.get(page)?;
-        let left_top = left_tops.get(page)?;
+        let left_top = self.left_top_for_page(page);
         self.current_page = page;
-        // The step commands the left pane too: it supersedes any
-        // in-flight recenter (see `mark_left_command`).
-        self.mark_left_command(*left_top);
-        Some((*main_top, *left_top))
+        if let Some(left_top) = left_top {
+            // The step commands the left pane too: it supersedes any
+            // in-flight recenter (see `mark_left_command`).
+            self.mark_left_command(left_top);
+        }
+        Some((*main_top, left_top))
+    }
+
+    /// The offset that puts the top of `page` in view in the left pane —
+    /// while it shows previews (task 069). `None` while the left pane
+    /// shows another mode, or while the page has no prepared top in the
+    /// previews.
+    fn left_top_for_page(&self, page: usize) -> Option<f32> {
+        (self.left_mode == LeftMode::Pages)
+            .then(|| self.page_tops(Pane::Left).get(page).copied())
+            .flatten()
     }
 
     /// The user submitted a page number to jump to (task 060).
     ///
     /// Clamps the 1-based `page` to `1..=total` (0 lands on the first
     /// page, above-total on the last) and returns the offsets that put
-    /// that page's top in view in the main pane and the left pane, so both
-    /// panes land on it — the same top-aligned, deduped scroll-command
-    /// pattern as `on_search_step`. Remembers the page, so 008's
-    /// scroll-sync dedupe continues from it. `None` while no pages are
-    /// prepared (no document): there is nothing to land on.
-    pub fn jump_to_page(&mut self, page: usize) -> Option<((Pane, f32), (Pane, f32))> {
+    /// that page's top in view in the main pane and, while the left pane
+    /// shows previews, in the left pane, so both panes land on it — the
+    /// same top-aligned, deduped scroll-command pattern as
+    /// `on_search_step`. Remembers the page, so 008's scroll-sync dedupe
+    /// continues from it. `None` while no pages are prepared (no
+    /// document): there is nothing to land on.
+    pub fn jump_to_page(&mut self, page: usize) -> Option<(f32, Option<f32>)> {
         let total = self.pages.len();
         if total == 0 {
             return None;
         }
         let index = page.clamp(1, total) - 1;
         let main_top = self.page_tops(Pane::Main)[index];
-        let left_top = self.page_tops(Pane::Left)[index];
+        let left_top = self.left_top_for_page(index);
         self.current_page = index;
-        // The jump commands the left pane too: it supersedes any in-flight
-        // recenter (see `mark_left_command`).
-        self.mark_left_command(left_top);
-        Some(((Pane::Main, main_top), (Pane::Left, left_top)))
+        if let Some(left_top) = left_top {
+            // The jump commands the left pane too: it supersedes any
+            // in-flight recenter (see `mark_left_command`).
+            self.mark_left_command(left_top);
+        }
+        Some((main_top, left_top))
     }
 
     /// The search state, for the menu bar's view and tests.
@@ -715,34 +761,64 @@ impl App {
         self.left_mode
     }
 
-    /// Switch the left pane between page previews and bookmarks.
+    /// Set what the left pane shows (task 069), from the pane's mode
+    /// tabs.
     ///
-    /// Switching back to previews returns the left pane with the offset
-    /// that centers the current page in it, so the previews land on the
-    /// page the main view is on. Switching to bookmarks returns `None`:
-    /// both modes share one scrollable, which keeps its position.
-    pub fn toggle_left_mode(&mut self) -> Option<(Pane, f32)> {
-        match self.left_mode {
+    /// Switching to previews returns the left pane with the offset that
+    /// centers the current page in it (task 019), so the previews land
+    /// on the page the main view is on. Switching to bookmarks or
+    /// outline restores that mode's own remembered position: the mode's
+    /// scrollable re-enters the tree at the offset the previous mode
+    /// left it at, and the command moves it to where the user left it.
+    /// A switch to the mode already shown is a no-op. Returns the
+    /// scroll command the switch implies — `None` while nothing loaded,
+    /// or while the switch is a no-op.
+    pub fn set_left_mode(&mut self, mode: LeftMode) -> Option<(iced::widget::Id, f32)> {
+        if mode == self.left_mode {
+            return None;
+        }
+        self.left_mode = mode;
+        match mode {
             LeftMode::Pages => {
-                self.left_mode = LeftMode::Bookmarks;
-                None
-            }
-            LeftMode::Bookmarks => {
-                self.left_mode = LeftMode::Pages;
                 let offset = self.center_on(Pane::Left, self.current_page)?;
                 // Remember the command so its confirmation report — the
                 // `on_scroll` iced fires on the next redraw — is not
                 // mistaken for a user scroll.
                 self.mark_left_command(offset);
-                Some((Pane::Left, offset))
+                Some((LeftMode::Pages.id(), offset))
             }
+            // No mark: a left report while the pane shows another mode
+            // is ignored by the sync logic, so its confirmation cannot
+            // desync the panes.
+            _ => Some((mode.id(), self.left_offset(mode))),
+        }
+    }
+
+    /// The last reported offset of `mode`'s scrollable, or 0 while it
+    /// has not reported (task 069).
+    pub fn left_offset(&self, mode: LeftMode) -> f32 {
+        self.left_offsets.get(&mode).copied().unwrap_or(0.0)
+    }
+
+    /// Record the offset `mode`'s scrollable last reported (task 069).
+    fn note_left_offset(&mut self, mode: LeftMode, offset: f32) {
+        self.left_offsets.insert(mode, offset);
+    }
+
+    /// The viewport height `pane` last reported, or `None` until it
+    /// reported (task 069).
+    fn viewport(&self, pane: Pane) -> Option<f32> {
+        match pane {
+            Pane::Main => self.main_viewport,
+            Pane::Left => self.left_viewport,
         }
     }
 
     /// The offset from the top of the content that centers `page` in
-    /// `pane`'s viewport, using the last reported viewport height. Falls
-    /// back to the page's top while the height is unknown (nothing scrolled
-    /// yet), and returns `None` while the pane has no page at `page`.
+    /// `pane`'s viewport, using the viewport height `pane` last reported.
+    /// Falls back to the page's top while the height is unknown (nothing
+    /// scrolled yet), and returns `None` while the pane has no page at
+    /// `page`.
     ///
     /// While the height is known, the offset is clamped to the
     /// scrollable's range with iced's own formula
@@ -760,7 +836,7 @@ impl App {
                 .get(page)
                 .map(|thumbnail| thumbnail.height as f32),
         }?;
-        let offset = match self.viewport_height {
+        let offset = match self.viewport(pane) {
             Some(viewport) => {
                 let centered = top - (viewport - height) / 2.0;
                 self.settled_offset(pane, centered, viewport)
@@ -804,7 +880,7 @@ impl App {
     /// without a coming confirmation cannot be left behind.
     fn mark_left_command(&mut self, offset: f32) {
         self.pending_left_scroll = None;
-        let Some(viewport) = self.viewport_height else {
+        let Some(viewport) = self.viewport(Pane::Left) else {
             // The clamp needs the viewport: while it is unknown, the
             // confirmation passes through the normal page handling.
             return;
@@ -816,7 +892,7 @@ impl App {
             return;
         }
         let settled = self.settled_offset(Pane::Left, offset, viewport);
-        if (settled - self.last_left_offset).abs() > f32::EPSILON {
+        if (settled - self.left_offset(LeftMode::Pages)).abs() > f32::EPSILON {
             self.pending_left_scroll = Some((settled, viewport));
         }
     }
@@ -878,8 +954,9 @@ impl App {
     /// same page's top so the panes stay in sync.
     ///
     /// Rendering is requested for every report that names pages: a left
-    /// report in `Bookmarks` mode is in the bookmark list's space, not the
-    /// previews', so it names no pages and requests nothing. A report the
+    /// report while the pane shows the bookmarks or the outline is in
+    /// that content's space, not the previews', so it names no pages and
+    /// requests nothing. A report the
     /// sync logic ignores (a deduped programmatic-scroll confirmation, a
     /// content/bounds change under a static pane) still names the pane's
     /// viewport, so its pages are requested too — at worst they are
@@ -894,7 +971,14 @@ impl App {
         // jump-to-page field mirrors the scroll state again, dropping any
         // unsubmitted typed text (task 060).
         self.clear_jump_field();
-        self.viewport_height = Some(viewport_height);
+        match pane {
+            // The reporting pane's viewport height (task 069): the left
+            // pane's tab row shortens its scrollable relative to the
+            // main pane's, so each pane's height comes from its own
+            // reports.
+            Pane::Main => self.main_viewport = Some(viewport_height),
+            Pane::Left => self.left_viewport = Some(viewport_height),
+        }
         if pane == Pane::Main {
             // The main pane's position, whatever the report's meaning:
             // it anchors the eviction keep-window (task 057). The left
@@ -902,11 +986,13 @@ impl App {
             self.last_main_offset = offset;
         }
         // The reporting pane's viewport, requested for rendering (task
-        // 056). A left report in `Bookmarks` mode is in the bookmark
-        // list's space, not the previews', so it names no pages.
-        let render = match (pane, self.left_mode) {
-            (Pane::Left, LeftMode::Bookmarks) => Vec::new(),
-            _ => self.request_rendering(pane, offset, Some(viewport_height)),
+        // 056). A left report while the pane shows bookmarks or the
+        // outline is in that content's space, not the previews', so it
+        // names no pages.
+        let render = if pane == Pane::Main || self.left_mode == LeftMode::Pages {
+            self.request_rendering(pane, offset, Some(viewport_height))
+        } else {
+            Vec::new()
         };
         let sync = self.sync_from_report(pane, offset, viewport_height);
         ScrollOutcome { sync, render }
@@ -919,10 +1005,11 @@ impl App {
     /// names the same page and produces nothing, so the panes cannot
     /// scroll each other in a loop.
     ///
-    /// In `Bookmarks` mode the left scrollable holds the bookmark list,
-    /// whose offset has no page meaning: left-pane reports are ignored,
-    /// and main-pane reports remember their top page (task 019 recenters
-    /// the previews on it) without commanding the left pane.
+    /// In the `Bookmarks` and `Outline` modes the left scrollable holds
+    /// content whose offset has no page meaning (task 069): left-pane
+    /// reports are ignored, and main-pane reports remember their top
+    /// page (task 019 recenters the previews on it) without commanding
+    /// the left pane.
     ///
     /// A programmatic scroll fires `on_scroll` on the next redraw (iced
     /// notifies whenever the viewport changed since the last
@@ -951,9 +1038,12 @@ impl App {
     ) -> Option<(Pane, f32)> {
         if pane == Pane::Left {
             // The pane's position, whatever the report's meaning: it is
-            // what the next commanded scroll moves from.
-            let moved = (offset - self.last_left_offset).abs() > f32::EPSILON;
-            self.last_left_offset = offset;
+            // what the next commanded scroll moves from. Recorded per
+            // mode (task 069) — the report comes from the active
+            // mode's scrollable.
+            let last = self.left_offset(self.left_mode);
+            let moved = (offset - last).abs() > f32::EPSILON;
+            self.note_left_offset(self.left_mode, offset);
             if !moved {
                 // The pane did not move: the scrollable's content or
                 // bounds changed under it (a mode switch, a document
@@ -987,7 +1077,7 @@ impl App {
                     return None;
                 }
             }
-            if self.left_mode == LeftMode::Bookmarks {
+            if self.left_mode != LeftMode::Pages {
                 return None;
             }
         }
@@ -996,7 +1086,7 @@ impl App {
             return None;
         }
         self.current_page = page;
-        if pane == Pane::Main && self.left_mode == LeftMode::Bookmarks {
+        if pane == Pane::Main && self.left_mode != LeftMode::Pages {
             return None;
         }
         let other = pane.other();
@@ -1159,11 +1249,11 @@ impl App {
     /// does not move while its images are dropped.
     pub(crate) fn evict_offscreen(&mut self) {
         self.evict(Pane::Main, self.last_main_offset);
-        // In `Bookmarks` mode the left viewport is the bookmark list's
-        // space, not the thumbnails': the list's offset must not evict
-        // the previews.
+        // In the `Bookmarks` and `Outline` modes the left viewport is
+        // that content's space, not the thumbnails': its offset must not
+        // evict the previews (task 069).
         if self.left_mode == LeftMode::Pages {
-            self.evict(Pane::Left, self.last_left_offset);
+            self.evict(Pane::Left, self.left_offset(LeftMode::Pages));
         }
     }
 
@@ -1179,11 +1269,12 @@ impl App {
     /// so the last report's offset can sit past where the pane actually
     /// is, naming a keep-window that excludes the pages on screen.
     fn evict(&mut self, pane: Pane, offset: f32) {
-        let offset = match self.viewport_height {
+        let viewport = self.viewport(pane);
+        let offset = match viewport {
             Some(viewport) => self.settled_offset(pane, offset, viewport),
             None => offset,
         };
-        let Some((first, last)) = self.visible_pages(pane, offset, self.viewport_height) else {
+        let Some((first, last)) = self.visible_pages(pane, offset, viewport) else {
             return;
         };
         let count = match pane {
@@ -1310,7 +1401,7 @@ impl App {
         // `prepare_pages` resets the synced page to the first.
         self.current_page = current;
         let offset = self.page_tops(Pane::Main)[current];
-        let pages = self.request_rendering(Pane::Main, offset, self.viewport_height);
+        let pages = self.request_rendering(Pane::Main, offset, self.viewport(Pane::Main));
         Some((pages, offset))
     }
 
@@ -1329,7 +1420,8 @@ impl App {
     /// `on_search_toggle` reports the search open/close buttons;
     /// `on_search_input` reports the search field's text on every change;
     /// `on_search_step` reports the search next/previous buttons;
-    /// `on_left_mode_toggle` reports the left pane's mode toggle button;
+    /// `on_left_mode_select` reports the left pane's pressed mode tab
+    /// (task 069);
     /// `on_zoom` reports the main pane's zoom changes — the menu bar's
     /// `+`/`−`/`100%` buttons and Ctrl+wheel over the main pane (both,
     /// so the closure is `Clone`);
@@ -1354,7 +1446,7 @@ impl App {
         on_search_toggle: impl Fn() -> M + 'a,
         on_search_input: impl Fn(String) -> M + 'a,
         on_search_step: impl Fn(SearchStep) -> M + 'a,
-        on_left_mode_toggle: impl Fn() -> M + 'a,
+        on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
         on_zoom: impl Fn(Zoom) -> M + 'a + Clone,
         on_jump_input: impl Fn(String) -> M + 'a,
         on_jump_submit: impl Fn(String) -> M + 'a,
@@ -1365,7 +1457,6 @@ impl App {
                 on_open,
                 on_recent,
                 on_properties,
-                on_left_mode_toggle,
                 on_zoom.clone(),
                 on_search_toggle,
                 on_search_input,
@@ -1385,6 +1476,7 @@ impl App {
                 self.current_page,
                 on_left_scroll,
                 on_left_click,
+                on_left_mode_select,
                 on_main_scroll,
                 on_zoom,
                 on_pane_resize
@@ -1420,12 +1512,12 @@ fn build_pane_state(ratio: f32) -> pane_grid::State<Pane> {
     })
 }
 
-/// Horizontal split: narrow left pane (page previews or the bookmark
-/// list, per `mode`), wider main pane, divided by the divider the user
-/// can drag to resize the left pane (task 064) — the drag reports
-/// through `on_pane_resize`. `matches` are the active search's results,
-/// highlighted in the main pane, whose top corner floats the search's
-/// result counter while `search` is open (task 067).
+/// Horizontal split: narrow left pane (the previews, the bookmarks, or
+/// the outline, per `mode`), wider main pane, divided by the divider
+/// the user can drag to resize the left pane (task 064): the drag
+/// reports through `on_pane_resize`. `matches` are the active search's
+/// results, highlighted in the main pane, whose top corner floats the
+/// search's result counter while `search` is open (task 067).
 // The pane split plus the panes' state slices, one closure per
 // interactive widget; a parameter struct would hide the wiring this
 // function exists to show.
@@ -1445,6 +1537,7 @@ fn panes_row<'a, M: 'a + Clone>(
     current_page: usize,
     on_left_scroll: impl Fn(f32, f32) -> M + 'a,
     on_left_click: impl Fn(usize) -> M + 'a,
+    on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
     on_main_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
@@ -1454,6 +1547,7 @@ fn panes_row<'a, M: 'a + Clone>(
     // closures themselves are called only to forward.
     let left_scroll = Rc::new(on_left_scroll);
     let left_click = Rc::new(on_left_click);
+    let left_mode_select = Rc::new(on_left_mode_select);
     let main_scroll = Rc::new(on_main_scroll);
     let zoom_change = Rc::new(on_zoom);
 
@@ -1463,6 +1557,7 @@ fn panes_row<'a, M: 'a + Clone>(
             // outlive this builder's body: the built pane keeps it.
             let scroll = Rc::clone(&left_scroll);
             let click = Rc::clone(&left_click);
+            let mode_select = Rc::clone(&left_mode_select);
             pane_grid::Content::new(left_view::left_view(
                 mode,
                 thumbnails,
@@ -1470,6 +1565,7 @@ fn panes_row<'a, M: 'a + Clone>(
                 current_page,
                 move |offset, viewport_height| scroll(offset, viewport_height),
                 move |page| click(page),
+                move |mode| mode_select(mode),
             ))
         }
         Pane::Main => {
@@ -1661,6 +1757,15 @@ mod tests {
     }
 
     #[test]
+    fn left_mode_ids_differ() {
+        // Each mode's restore command must reach its own scrollable; a
+        // shared Id would restore one mode's offset onto another's.
+        assert_ne!(LeftMode::Pages.id(), LeftMode::Bookmarks.id());
+        assert_ne!(LeftMode::Pages.id(), LeftMode::Outline.id());
+        assert_ne!(LeftMode::Bookmarks.id(), LeftMode::Outline.id());
+    }
+
+    #[test]
     fn view_builds_layout() {
         // A headless build of the real view: the menu bar's controls and
         // the two pane scrollables, each under its own stable id.
@@ -1679,21 +1784,24 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
         );
         let mut ui = simulator(element);
 
-        // The menu bar: the file menu's trigger (task 065), the left
-        // pane's mode toggle (labelled for the mode a press switches to),
-        // and the button that opens the search. The menu's entries are
-        // not in the tree while the menu is closed.
+        // The menu bar: the file menu's trigger (task 065) and the
+        // button that opens the search. The menu's entries are not in
+        // the tree while the menu is closed. The left pane's mode tabs
+        // (task 069) sit at the top of the left pane, not in the menu
+        // bar.
         assert!(ui.find("⋮").is_ok(), "file menu trigger");
         assert!(ui.find("Open file…").is_err(), "menu closed");
-        assert!(ui.find("Bookmarks").is_ok(), "mode toggle button");
         assert!(ui.find("Search").is_ok(), "search button");
+        assert!(ui.find("▦").is_ok(), "pages tab");
+        assert!(ui.find("★").is_ok(), "bookmarks tab");
+        assert!(ui.find("☰").is_ok(), "outline tab");
 
         // The two panes: scrollables, found by the ids the scroll
         // commands target.
@@ -1738,7 +1846,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -1789,7 +1897,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -1831,7 +1939,7 @@ mod tests {
             || "search_toggled",
             |_| "input",
             |_| "step",
-            || "mode_toggled",
+            |_| "mode",
             |_| "zoom",
             |_| "jump_input",
             |_| "jump_submit",
@@ -1875,7 +1983,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -1994,7 +2102,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2016,7 +2124,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2039,7 +2147,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2048,11 +2156,11 @@ mod tests {
     }
 
     #[test]
-    fn view_builds_layout_in_bookmark_mode() {
+    fn view_builds_layout_in_bookmarks_mode() {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
         app.prepare_thumbnails(&[(2, 2), (4, 4)]);
-        let _ = app.toggle_left_mode();
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
         let _element = app.view(
             || (),
             |_| (),
@@ -2064,7 +2172,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2072,10 +2180,10 @@ mod tests {
     }
 
     #[test]
-    fn view_builds_layout_in_bookmark_mode_with_bookmarks()
+    fn view_builds_layout_in_outline_mode_with_bookmarks()
     -> Result<(), crate::core::open::OpenError> {
         let mut app = bookmarks_app()?;
-        let _ = app.toggle_left_mode();
+        let _ = app.set_left_mode(LeftMode::Outline);
         let _element = app.view(
             || (),
             |_| (),
@@ -2087,7 +2195,7 @@ mod tests {
             || (),
             |_| (),
             |_| (),
-            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2166,12 +2274,26 @@ mod tests {
     }
 
     #[test]
-    fn toggle_left_mode_flips_between_modes() {
+    fn set_left_mode_switches_modes() {
         let mut app = App::new();
-        assert!(app.toggle_left_mode().is_none());
+        assert_eq!(app.left_mode(), LeftMode::Pages);
+        assert!(app.set_left_mode(LeftMode::Pages).is_none());
+        assert_eq!(app.left_mode(), LeftMode::Pages);
+
+        // Nothing loaded: no page to center, so no scroll command — but
+        // the mode still switches, and each switch names the mode's
+        // scrollable.
+        assert_eq!(
+            app.set_left_mode(LeftMode::Bookmarks),
+            Some((LeftMode::Bookmarks.id(), 0.0))
+        );
         assert_eq!(app.left_mode(), LeftMode::Bookmarks);
-        // Nothing loaded: no page to center, so no scroll command.
-        assert!(app.toggle_left_mode().is_none());
+        assert_eq!(
+            app.set_left_mode(LeftMode::Outline),
+            Some((LeftMode::Outline.id(), 0.0))
+        );
+        assert_eq!(app.left_mode(), LeftMode::Outline);
+        assert!(app.set_left_mode(LeftMode::Pages).is_none());
         assert_eq!(app.left_mode(), LeftMode::Pages);
     }
 
@@ -2344,12 +2466,13 @@ mod tests {
         app.toggle_search();
         app.on_query("Provoli fixture");
 
-        // Both matches are on distinct pages; step to the second.
+        // Both matches are on distinct pages; step to the second. The
+        // left pane shows the previews, so both panes land (task 069).
         let (main_top, left_top) = app.on_search_step(true).expect("steps to a match");
         assert_eq!(main_top, 1224.0 + PAGE_SPACING as f32);
         assert_eq!(
             left_top,
-            396.0 + THUMBNAIL_NUMBER_GAP + THUMBNAIL_NUMBER_HEIGHT + THUMBNAIL_SPACING as f32
+            Some(396.0 + THUMBNAIL_NUMBER_GAP + THUMBNAIL_NUMBER_HEIGHT + THUMBNAIL_SPACING as f32)
         );
         // The jump is remembered, so a scroll report naming the same
         // page produces no resync command.
@@ -2616,7 +2739,9 @@ mod tests {
         // visible page plus the eviction buffer on each side, clamped at
         // the document's end — pages 4 to 9 in both panes.
         app.on_scrolled(Pane::Main, 9.0 * 1594.0, 100.0);
-        app.last_left_offset = 9.0 * 422.0;
+        // The left report records the thumbnails' offset (task 069):
+        // the eviction's keep window is anchored there.
+        app.on_scrolled(Pane::Left, 9.0 * 422.0, 100.0);
         app.evict_offscreen();
         for index in 0..10 {
             // Pages 4 to 9: the last page (9) plus the eviction buffer
@@ -2677,7 +2802,7 @@ mod tests {
         // non-overflowing scrollable, so the offset stays stale. The
         // clamp must pull the keep window back over the on-screen
         // pages.
-        app.viewport_height = Some(20_000.0);
+        app.main_viewport = Some(20_000.0);
         app.evict_offscreen();
         assert_eq!(
             app.pages_rendered(),
@@ -2688,21 +2813,25 @@ mod tests {
     }
 
     #[test]
-    fn evict_skips_the_thumbnails_in_bookmarks_mode() -> Result<(), crate::core::open::OpenError> {
+    fn evict_skips_the_thumbnails_in_bookmarks_and_outline_modes()
+    -> Result<(), crate::core::open::OpenError> {
         let mut app = ten_page_app()?;
         for index in 0..10 {
             app.complete_thumbnail(index, dummy_page());
         }
-        // The bookmark list is tall: the left offset is in the list's
-        // space, far past the thumbnails — it must not evict them.
-        app.left_mode = LeftMode::Bookmarks;
-        app.last_left_offset = 100_000.0;
-        app.evict_offscreen();
-        assert_eq!(
-            app.thumbnails_rendered(),
-            10,
-            "no thumbnail is evicted in bookmark mode"
-        );
+        // The list is tall: the left offset is in the list's space, far
+        // past the thumbnails — it must not evict them (task 069:
+        // both non-preview modes keep the thumbnails).
+        for mode in [LeftMode::Bookmarks, LeftMode::Outline] {
+            app.left_mode = mode;
+            app.note_left_offset(mode, 100_000.0);
+            app.evict_offscreen();
+            assert_eq!(
+                app.thumbnails_rendered(),
+                10,
+                "no thumbnail is evicted in {mode:?} mode"
+            );
+        }
         Ok(())
     }
 
@@ -2756,24 +2885,29 @@ mod tests {
     }
 
     #[test]
-    fn on_scrolled_in_bookmark_mode_does_not_sync() {
-        let mut app = two_page_app();
-        let _ = app.toggle_left_mode(); // Pages -> Bookmarks
-        // The bookmark list's offset is in bookmark-row units, so a
-        // left-pane report must not move the main pane or update the
-        // current page.
-        assert!(app.on_scrolled(Pane::Left, 50.0, 500.0).sync().is_none());
-        assert_eq!(app.current_page, 0);
-        // The main pane still tracks its top page (task 019 recenters the
-        // previews on it), without commanding the bookmark list.
-        assert!(app.on_scrolled(Pane::Main, 150.0, 500.0).sync().is_none());
-        assert_eq!(app.current_page, 1);
-        // Switching back to previews centers the current page: its
-        // thumbnail top is 56, its height 60, the viewport 500 — but the
-        // whole list (132) is shorter than the viewport, so the centering
-        // clamps to the top of the content.
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
-        assert_eq!((pane, offset), (Pane::Left, 0.0));
+    fn on_scrolled_in_the_other_modes_does_not_sync() {
+        // In every non-preview mode the left scrollable holds content
+        // whose offset has no page meaning (task 069): left-pane reports
+        // must not move the main pane or update the current page, and
+        // main-pane reports remember their top page (task 019 recenters
+        // the previews on it) without commanding the left pane.
+        for mode in [LeftMode::Bookmarks, LeftMode::Outline] {
+            let mut app = two_page_app();
+            let _ = app.set_left_mode(mode);
+            assert!(app.on_scrolled(Pane::Left, 50.0, 500.0).sync().is_none());
+            assert_eq!(app.current_page, 0);
+            assert!(app.on_scrolled(Pane::Main, 150.0, 500.0).sync().is_none());
+            assert_eq!(app.current_page, 1);
+            // Switching back to previews centers the current page: its
+            // thumbnail top is 56, its height 60, the left viewport 500
+            // (the report above) — but the whole list (142) is shorter
+            // than the viewport, so the centering clamps to the top of
+            // the content.
+            let (id, offset) = app
+                .set_left_mode(LeftMode::Pages)
+                .expect("switches back to pages");
+            assert_eq!((id, offset), (LeftMode::Pages.id(), 0.0));
+        }
     }
 
     #[test]
@@ -2832,50 +2966,65 @@ mod tests {
     }
 
     #[test]
-    fn toggle_left_mode_back_to_pages_centers_the_middle_page() {
+    fn set_left_mode_back_to_pages_centers_the_middle_page() {
         let mut app = three_page_app();
-        // The scroll report names the middle page and tells the app the
-        // panes' shared viewport height.
+        // The main report names the middle page; the left report names
+        // the left viewport the recenter clamps against (task 069: each
+        // pane's viewport comes from its own reports).
         assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
         assert_eq!(app.current_page, 1);
-        let _ = app.toggle_left_mode(); // Pages -> Bookmarks
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
-        // Top 86, height 60, viewport 100: 86 - (100 - 60) / 2.
-        assert_eq!((pane, offset), (Pane::Left, 66.0));
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Bookmarks)
+            .expect("switches to bookmarks");
+        assert_eq!((id, offset), (LeftMode::Bookmarks.id(), 0.0));
+        app.on_scrolled(Pane::Left, 50.0, 100.0);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
+        // Top 86, height 60, left viewport 100: 86 - (100 - 60) / 2.
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 66.0));
     }
 
     #[test]
-    fn toggle_left_mode_back_to_pages_first_page_clamps_at_the_top() {
+    fn set_left_mode_back_to_pages_first_page_clamps_at_the_top() {
         let mut app = three_page_app();
         app.on_scrolled(Pane::Main, 5.0, 100.0);
-        let _ = app.toggle_left_mode();
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        app.on_scrolled(Pane::Left, 50.0, 100.0);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
         // 0 - (100 - 60) / 2 overscrolls: pre-clamped to 0, the very
         // offset iced would settle on, so the list lands at the top.
-        assert_eq!((pane, offset), (Pane::Left, 0.0));
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 0.0));
     }
 
     #[test]
-    fn toggle_left_mode_back_to_pages_last_page_clamps_at_the_end() {
+    fn set_left_mode_back_to_pages_last_page_clamps_at_the_end() {
         let mut app = three_page_app();
         app.on_scrolled(Pane::Main, 145.0, 100.0);
-        let _ = app.toggle_left_mode();
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        app.on_scrolled(Pane::Left, 50.0, 100.0);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
         // 172 - (100 - 60) / 2 overscrolls: pre-clamped to content -
         // viewport (3 * 76 + 2 * 10 - 100), the very offset iced would
         // settle on, so the list lands at the bottom.
-        assert_eq!((pane, offset), (Pane::Left, 148.0));
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 148.0));
     }
 
     #[test]
-    fn toggle_left_mode_back_to_pages_without_scroll_falls_back_to_the_page_top() {
+    fn set_left_mode_back_to_pages_without_scroll_falls_back_to_the_page_top() {
         let mut app = three_page_app();
-        // No scroll report, so the viewport height is unknown: centering
-        // falls back to the page's top.
+        // No left report, so the left viewport height is unknown:
+        // centering falls back to the page's top.
         app.on_thumbnail_click(2);
-        let _ = app.toggle_left_mode();
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
-        assert_eq!((pane, offset), (Pane::Left, 172.0));
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 172.0));
     }
 
     #[test]
@@ -2884,9 +3033,14 @@ mod tests {
         // The user scrolled the main pane to the middle page.
         assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
         assert_eq!(app.current_page, 1);
-        let _ = app.toggle_left_mode(); // Pages -> Bookmarks
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
-        assert_eq!((pane, offset), (Pane::Left, 66.0));
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        // The bookmarks scrollable reports its viewport (task 069: the
+        // recenter clamps against the left pane's own viewport).
+        app.on_scrolled(Pane::Left, 50.0, 100.0);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 66.0));
         // The command settles and iced reports the new viewport on the
         // next redraw. The centered offset (50) names page 0 at the top,
         // but it is the recenter's own confirmation, not a user scroll:
@@ -2909,12 +3063,16 @@ mod tests {
         // viewport height is learned.
         assert!(app.on_scrolled(Pane::Main, 5.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 0);
-        let _ = app.toggle_left_mode();
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        // The bookmarks scrollable reports the left viewport (task 069).
+        app.on_scrolled(Pane::Left, 50.0, 100.0);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
         // Centering page 0 overscrolls: 0 - (100 - 60) / 2, pre-clamped
         // to the top. The pane is already at the top, so the command
         // moves it nowhere, reports nothing, and marks nothing.
-        assert_eq!((pane, offset), (Pane::Left, 0.0));
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 0.0));
         // The pane's report of its position names the current page: no
         // resync.
         assert!(app.on_scrolled(Pane::Left, 0.0, 100.0).sync().is_none());
@@ -2929,12 +3087,16 @@ mod tests {
         assert!(app.on_scrolled(Pane::Left, 86.0, 100.0).sync().is_some());
         assert!(app.on_scrolled(Pane::Main, 145.0, 100.0).sync().is_some());
         assert_eq!(app.current_page, 2);
-        let _ = app.toggle_left_mode();
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        // The bookmarks scrollable reports the left viewport (task 069).
+        app.on_scrolled(Pane::Left, 50.0, 100.0);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
         // Centering page 3 overscrolls: 172 - (100 - 60) / 2 = 152,
         // pre-clamped to content - viewport (248 - 100): the pane
         // settles there and reports it.
-        assert_eq!((pane, offset), (Pane::Left, 148.0));
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 148.0));
         // The confirmation matches the pre-clamped command: swallowed,
         // the current page kept, the mark dropped.
         assert!(app.on_scrolled(Pane::Left, 148.0, 100.0).sync().is_none());
@@ -2950,8 +3112,12 @@ mod tests {
         // The user scrolled the main pane to the middle page; the left
         // pane was commanded to the page's top (86).
         assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
-        let _ = app.toggle_left_mode(); // Pages -> Bookmarks
-        let (_, offset) = app.toggle_left_mode().expect("switches back to pages");
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        // The bookmarks scrollable reports the left viewport (task 069).
+        app.on_scrolled(Pane::Left, 50.0, 100.0);
+        let (_, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
         assert_eq!(offset, 66.0);
         // A report of the pane's position from before the recenter
         // command landed: neither a user scroll nor the confirmation —
@@ -2971,8 +3137,12 @@ mod tests {
     fn main_scroll_supersedes_the_pending_recenter() {
         let mut app = three_page_app();
         assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some()); // page 2
-        let _ = app.toggle_left_mode();
-        let (_, recenter) = app.toggle_left_mode().expect("switches back to pages");
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        // The bookmarks scrollable reports the left viewport (task 069).
+        app.on_scrolled(Pane::Left, 50.0, 100.0);
+        let (_, recenter) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
         assert_eq!(recenter, 66.0);
         // Before the recenter lands, the user scrolls the main pane to
         // page 3: the sync command supersedes the recenter, and the pane
@@ -3008,11 +3178,14 @@ mod tests {
         assert!(app.on_scrolled(Pane::Main, 75.0, 60.0).sync().is_some());
         assert!(app.on_scrolled(Pane::Left, 86.0, 60.0).sync().is_none());
         assert_eq!(app.current_page, 1);
-        let _ = app.toggle_left_mode();
-        let (pane, offset) = app.toggle_left_mode().expect("switches back to pages");
-        // The command (86) leaves the pane where it is: no move, no
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Pages)
+            .expect("switches back to pages");
+        // The command (86) leaves the pane where it is (the left
+        // viewport, 60, came from the left report above): no move, no
         // confirmation, so no mark.
-        assert_eq!((pane, offset), (Pane::Left, 86.0));
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 86.0));
         // The user's next scroll is still processed, not swallowed.
         let (_, offset) = app
             .on_scrolled(Pane::Left, 175.0, 60.0)
@@ -3024,6 +3197,10 @@ mod tests {
     #[test]
     fn sync_command_past_the_end_confirms_at_the_settled_offset() {
         let mut app = three_page_app();
+        // The left report settles the left viewport the mark's clamp
+        // uses (task 069: each pane's viewport comes from its own
+        // reports).
+        app.on_scrolled(Pane::Left, 0.0, 100.0);
         // The user scrolls the main pane to the last page: the left
         // pane is commanded to the last thumbnail's top (172), which
         // overscrolls the scrollable's range (content - viewport:
@@ -3049,6 +3226,10 @@ mod tests {
     #[test]
     fn left_content_change_drops_the_pending_mark() {
         let mut app = three_page_app();
+        // The left report settles the left viewport the mark is computed
+        // with (task 069: each pane's viewport comes from its own
+        // reports).
+        app.on_scrolled(Pane::Left, 0.0, 100.0);
         // The user scrolls to the middle page: the left pane is
         // commanded to the page's top (86).
         assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
@@ -3072,26 +3253,29 @@ mod tests {
     #[test]
     fn content_change_report_at_a_static_pane_is_ignored() {
         let mut app = three_page_app();
-        // The panes settle on the middle page, and switching back to
-        // pages recenters the previews on it: the left pane settles at
-        // the centered offset (66), which names the page above.
+        // The panes settle on the middle page: the left pane is
+        // commanded to the page's top (86), and its confirmation is
+        // swallowed.
         assert!(app.on_scrolled(Pane::Main, 75.0, 100.0).sync().is_some());
         assert!(app.on_scrolled(Pane::Left, 86.0, 100.0).sync().is_none());
-        let _ = app.toggle_left_mode();
-        let (pane, offset) = app.toggle_left_mode().expect("back to pages");
-        assert_eq!((pane, offset), (Pane::Left, 66.0));
-        assert!(app.on_scrolled(Pane::Left, 66.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 1);
-        // The user toggles to bookmarks and back: the shared scrollable
-        // keeps its position, and each content change makes it report
-        // that position without moving the pane. Those reports are the
-        // pane's own, not user scrolls: ignored, the page kept — the
-        // centered offset names the page above, so letting one through
-        // would desync the panes.
-        let _ = app.toggle_left_mode();
-        assert!(app.on_scrolled(Pane::Left, 66.0, 100.0).sync().is_none());
-        let (pane, offset) = app.toggle_left_mode().expect("back to pages");
-        assert_eq!((pane, offset), (Pane::Left, 66.0));
+        // Switching to bookmarks commands its scrollable to its
+        // remembered offset (0 while it has not reported, task 069),
+        // and the bookmarks scrollable enters the tree at the top and
+        // reports its position: the pane's own report, not a user
+        // scroll: ignored, the page kept.
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Bookmarks)
+            .expect("to bookmarks");
+        assert_eq!((id, offset), (LeftMode::Bookmarks.id(), 0.0));
+        assert!(app.on_scrolled(Pane::Left, 0.0, 100.0).sync().is_none());
+        assert_eq!(app.current_page, 1);
+        // Switching back to pages recenters the previews on the middle
+        // page: the left pane settles at the centered offset (66),
+        // which names the page above it — the recenter's confirmation,
+        // swallowed, the page kept.
+        let (id, offset) = app.set_left_mode(LeftMode::Pages).expect("back to pages");
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 66.0));
         assert!(app.on_scrolled(Pane::Left, 66.0, 100.0).sync().is_none());
         assert_eq!(app.current_page, 1);
         // A real user scroll is still processed, not swallowed.
@@ -3105,6 +3289,10 @@ mod tests {
     #[test]
     fn viewport_change_drops_the_pending_mark() {
         let mut app = three_page_app();
+        // The left report settles the left viewport the mark is computed
+        // with (task 069: each pane's viewport comes from its own
+        // reports).
+        app.on_scrolled(Pane::Left, 0.0, 100.0);
         // The user scrolls the main pane to the middle page: the left
         // pane is commanded to the page's top (86), marked with the
         // current viewport (100).
@@ -3127,10 +3315,31 @@ mod tests {
     }
 
     #[test]
-    fn toggle_left_mode_to_bookmarks_does_not_command_a_scroll() {
+    fn set_left_mode_to_other_modes_restores_their_remembered_offsets() {
         let mut app = three_page_app();
-        assert!(app.toggle_left_mode().is_none());
-        assert_eq!(app.left_mode(), LeftMode::Bookmarks);
+        // Each mode keeps its own offset in its own content's space
+        // (task 069): the outline settles mid-list...
+        let _ = app.set_left_mode(LeftMode::Outline);
+        app.on_scrolled(Pane::Left, 300.0, 100.0);
+        // ...the previews settle on page 2...
+        let _ = app.set_left_mode(LeftMode::Pages);
+        assert!(app.on_scrolled(Pane::Left, 86.0, 100.0).sync().is_some());
+        // ...and the bookmarks settle a little in.
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        app.on_scrolled(Pane::Left, 40.0, 100.0);
+        // Back to the outline: its remembered offset, not the
+        // bookmarks' or the previews'.
+        let (id, offset) = app.set_left_mode(LeftMode::Outline).expect("to outline");
+        assert_eq!((id, offset), (LeftMode::Outline.id(), 300.0));
+        // Back to the bookmarks: their own, not the outline's.
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Bookmarks)
+            .expect("to bookmarks");
+        assert_eq!((id, offset), (LeftMode::Bookmarks.id(), 40.0));
+        // Back to the previews: the task-019 recenter on the current
+        // page (1), not a remembered position.
+        let (id, offset) = app.set_left_mode(LeftMode::Pages).expect("to pages");
+        assert_eq!((id, offset), (LeftMode::Pages.id(), 66.0));
     }
 
     /// An app with the many-pages fixture loaded, for the zoom tests.
@@ -3245,7 +3454,7 @@ mod tests {
     fn jump_to_page_clamps() {
         let mut app = three_page_app();
         // Below 1 lands on the first page...
-        let ((_, main_top), _) = app.jump_to_page(0).expect("a jump lands");
+        let (main_top, _) = app.jump_to_page(0).expect("a jump lands");
         assert_eq!(main_top, 0.0, "the first page's top");
         assert_eq!(app.current_page, 0);
         // ...and above the total on the last.
@@ -3266,14 +3475,33 @@ mod tests {
     #[test]
     fn jump_to_page_returns_both_pane_tops() {
         let mut app = three_page_app();
-        let ((main_pane, main_top), (left_pane, left_top)) =
-            app.jump_to_page(2).expect("the middle page");
+        let (main_top, left_top) = app.jump_to_page(2).expect("the middle page");
         // Page 2 (1-based): top 70 in the main pane, top 86 in the left
         // pane (its entries are 16 px taller: the page-number line), the
-        // sync convention.
-        assert_eq!((main_pane, main_top), (Pane::Main, 70.0));
-        assert_eq!((left_pane, left_top), (Pane::Left, 86.0));
+        // sync convention. The left pane shows the previews, so it
+        // lands too (task 069).
+        assert_eq!(main_top, 70.0);
+        assert_eq!(left_top, Some(86.0));
         assert_eq!(app.current_page, 1, "the panes stay synced on it");
+    }
+
+    #[test]
+    fn jump_to_page_without_the_previews_lands_only_the_main_pane() {
+        let mut app = three_page_app();
+        // The left pane shows the outline: a page names no offset in
+        // its space, so only the main pane lands (task 069).
+        let _ = app.set_left_mode(LeftMode::Outline);
+        let (main_top, left_top) = app.jump_to_page(2).expect("the middle page");
+        assert_eq!(main_top, 70.0);
+        assert_eq!(left_top, None);
+        // The outline's remembered position is untouched.
+        app.on_scrolled(Pane::Left, 300.0, 100.0);
+        let (id, offset) = app
+            .set_left_mode(LeftMode::Bookmarks)
+            .expect("to bookmarks");
+        assert_eq!((id, offset), (LeftMode::Bookmarks.id(), 0.0));
+        let (id, offset) = app.set_left_mode(LeftMode::Outline).expect("to outline");
+        assert_eq!((id, offset), (LeftMode::Outline.id(), 300.0));
     }
 
     #[test]
