@@ -12,16 +12,31 @@ permissions:
     resource: "git diff *"
     effect: allow
   - action: shell
+    resource: "rtk git diff *"
+    effect: allow
+  - action: shell
     resource: "git status *"
+    effect: allow
+  - action: shell
+    resource: "rtk git status *"
     effect: allow
   - action: shell
     resource: "git log *"
     effect: allow
   - action: shell
+    resource: "rtk git log *"
+    effect: allow
+  - action: shell
     resource: "just check"
     effect: allow
   - action: shell
+    resource: "rtk just check"
+    effect: allow
+  - action: shell
     resource: "just review-context"
+    effect: allow
+  - action: shell
+    resource: "rtk just review-context"
     effect: allow
 ---
 You are a code reviewer. You did not write this code. Do not fix anything.
