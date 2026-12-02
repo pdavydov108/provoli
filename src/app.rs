@@ -189,8 +189,9 @@ fn focus_search_if_open(open: bool) -> Task<Message> {
     }
 }
 
-/// Store a rendered page or thumbnail, resync the panes after the user
-/// scrolled one of them, scroll the main pane to a clicked thumbnail's
+/// Store a rendered page or thumbnail (evicting what the viewports left
+/// behind, task 057), resync the panes after the user scrolled one of
+/// them, scroll the main pane to a clicked thumbnail's
 /// page, update the search field's state (its query and stepping
 /// through the results, which scrolls both panes), switch the left
 /// pane's mode (re-centering the previews on the current page when
@@ -200,10 +201,14 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => {
             app.complete_page(index, image);
+            // The render can land after the user scrolled past its page
+            // (task 057): evict what the viewports left behind.
+            app.evict_offscreen();
             Task::none()
         }
         Message::ThumbnailRendered { index, image } => {
             app.complete_thumbnail(index, image);
+            app.evict_offscreen();
             Task::none()
         }
         Message::Scrolled {
@@ -215,6 +220,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // sync, and the pages the reporting pane newly needs
             // rendered.
             let (sync, pages) = app.on_scrolled(pane, offset, viewport_height).into_parts();
+            // The report settled the pane's position: what the viewports
+            // left behind is evicted (task 057).
+            app.evict_offscreen();
             let sync_task = sync.map(|(target, offset)| {
                 // The visible page changed: command the other pane to
                 // it.

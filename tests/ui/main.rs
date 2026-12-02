@@ -2,7 +2,8 @@
 //! through iced's test simulator. Task 023 covers opening a file (the
 //! pages render) and the panes' scroll sync; task 024 covers the search
 //! flow; task 025 covers bookmarks and recents; task 056 covers
-//! on-demand page rendering.
+//! on-demand page rendering; task 057 covers the eviction of off-screen
+//! images.
 
 mod harness;
 
@@ -274,6 +275,71 @@ fn duplicate_request_is_ignored() {
     assert!(
         runtime::task::into_stream(second).is_none(),
         "the duplicate report asks for nothing"
+    );
+}
+
+/// Task 057: scrolling through the document keeps the rendered set
+/// bounded — the pages the viewports leave behind are evicted back to
+/// the pending placeholder, and a scroll back there renders them again.
+#[test]
+fn long_scroll_bounds_rendered() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let all = harness.app.page_tops(Pane::Main).len();
+
+    // Scroll to the bottom in steps, feeding each report's render task.
+    // Each wheel starts a fresh simulation at the top of the content, so
+    // the pixel value is the offset the pane reports: 5000, 10000, and
+    // the clamped bottom.
+    let mut offset = 0.0;
+    for pixels in [5000.0, 10_000.0, 20_000.0] {
+        let (new_offset, viewport_height) =
+            harness::wheel_scrolled(&harness.app, Pane::Main, pixels);
+        offset = new_offset;
+        let task = app::update(
+            &mut harness.app,
+            Message::Scrolled {
+                pane: Pane::Main,
+                offset,
+                viewport_height,
+            },
+        );
+        harness::feed_task(&mut harness.app, task);
+    }
+    assert_eq!(
+        harness.app.page_at_offset(Pane::Main, offset),
+        Some(all - 1),
+        "scrolled to the bottom"
+    );
+    assert!(
+        harness.app.pages_rendered() < all,
+        "the rendered set is bounded, not the whole document: {} of {} pages",
+        harness.app.pages_rendered(),
+        all
+    );
+
+    // Scroll back to the top: the evicted top pages are requested again
+    // and render.
+    let (offset, viewport_height) = harness::wheel_scrolled(&harness.app, Pane::Main, -20_000.0);
+    assert_eq!(offset, 0.0, "back at the top");
+    let task = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Main,
+            offset,
+            viewport_height,
+        },
+    );
+    let rendered = harness::feed_task(&mut harness.app, task);
+    assert!(
+        page_indices(&rendered).contains(&0),
+        "the evicted top page renders again"
+    );
+    assert!(
+        harness.app.pages_rendered() < all,
+        "the bottom pages are evicted in turn: {} of {} pages",
+        harness.app.pages_rendered(),
+        all
     );
 }
 

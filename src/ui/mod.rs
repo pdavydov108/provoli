@@ -66,20 +66,25 @@ pub struct App {
     /// never confirm a stale mark.
     pending_left_scroll: Option<(f32, f32)>,
     /// The left pane's offset in its last report, or 0 while it has not
-    /// reported (the scrollable starts at the top of its content). Two
+    /// reported (the scrollable starts at the top of its content). Three
     /// uses: it says whether a commanded scroll will move the pane at
     /// all (iced reports nothing while it does not, and a mark left
-    /// behind would swallow the user's next scroll), and it tells a
-    /// report that does not move the pane — the scrollable's content or
-    /// bounds changing under a static pane: a mode switch, a document
-    /// change, a window resize — from a user scroll, which always moves
-    /// the offset (or is clamped at the range's end and reported
-    /// nowhere).
+    /// behind would swallow the user's next scroll), it tells a report
+    /// that does not move the pane — the scrollable's content or bounds
+    /// changing under a static pane: a mode switch, a document change, a
+    /// window resize — from a user scroll, which always moves the offset
+    /// (or is clamped at the range's end and reported nowhere), and it
+    /// anchors the left pane's eviction keep-window (task 057).
     last_left_offset: f32,
+    /// The main pane's offset in its last report, or 0 while it has not
+    /// reported (the scrollable starts at the top of its content); it
+    /// anchors the main pane's eviction keep-window (task 057).
+    last_main_offset: f32,
     /// The main pane's pages that are rendered or rendering (task 056):
     /// a page is never requested twice, so a report or scroll naming an
-    /// already-requested page asks for nothing. Monotone while pages stay
-    /// loaded — off-screen eviction (task 057) removes entries.
+    /// already-requested page asks for nothing. Off-screen eviction
+    /// (task 057) removes entries — with their image, so a scroll back
+    /// there requests the page again.
     requested_pages: BTreeSet<usize>,
     /// The left pane's thumbnails that are rendered or rendering.
     requested_thumbnails: BTreeSet<usize>,
@@ -311,6 +316,7 @@ impl App {
             search: SearchState::default(),
             pending_left_scroll: None,
             last_left_offset: 0.0,
+            last_main_offset: 0.0,
             requested_pages: BTreeSet::new(),
             requested_thumbnails: BTreeSet::new(),
         }
@@ -600,6 +606,12 @@ impl App {
         viewport_height: f32,
     ) -> ScrollOutcome {
         self.viewport_height = Some(viewport_height);
+        if pane == Pane::Main {
+            // The main pane's position, whatever the report's meaning:
+            // it anchors the eviction keep-window (task 057). The left
+            // pane's offset is recorded by the sync logic.
+            self.last_main_offset = offset;
+        }
         // The reporting pane's viewport, requested for rendering (task
         // 056). A left report in `Bookmarks` mode is in the bookmark
         // list's space, not the previews', so it names no pages.
@@ -850,6 +862,65 @@ impl App {
         pages
     }
 
+    /// Drop the rendered images the viewports no longer need (task 057):
+    /// each pane's pages and thumbnails more than `EVICTION_BUFFER` away
+    /// from its last viewport return to the pending placeholder, and are
+    /// un-requested, so a scroll back there requests them again. The
+    /// layout (the pages' pixel sizes) is untouched, so a pane's position
+    /// does not move while its images are dropped.
+    pub(crate) fn evict_offscreen(&mut self) {
+        self.evict(Pane::Main, self.last_main_offset);
+        // In `Bookmarks` mode the left viewport is the bookmark list's
+        // space, not the thumbnails': the list's offset must not evict
+        // the previews.
+        if self.left_mode == LeftMode::Pages {
+            self.evict(Pane::Left, self.last_left_offset);
+        }
+    }
+
+    /// Evict `pane`'s rendered images outside its keep-window at `offset`:
+    /// the visible pages there plus `EVICTION_BUFFER` on each side.
+    /// No-op while the offset names no visible page (the pane is empty,
+    /// or the offset runs past the content).
+    ///
+    /// The offset is clamped to the pane's scroll range with iced's own
+    /// formula first (`center_on` does the same): a resize that makes
+    /// the content fit the viewport clamps the pane to the top without a
+    /// report — iced reports nothing for a non-overflowing scrollable —
+    /// so the last report's offset can sit past where the pane actually
+    /// is, naming a keep-window that excludes the pages on screen.
+    fn evict(&mut self, pane: Pane, offset: f32) {
+        let offset = match self.viewport_height {
+            Some(viewport) => self.settled_offset(pane, offset, viewport),
+            None => offset,
+        };
+        let Some((first, last)) = self.visible_pages(pane, offset, self.viewport_height) else {
+            return;
+        };
+        let count = match pane {
+            Pane::Main => self.pages.len(),
+            Pane::Left => self.thumbnails.len(),
+        };
+        let keep = |index: usize| {
+            index >= first.saturating_sub(EVICTION_BUFFER)
+                && index <= last.saturating_add(EVICTION_BUFFER).min(count - 1)
+        };
+        let evicted: Vec<usize> = (0..count)
+            .filter(|index| !keep(*index))
+            .filter(|index| match pane {
+                Pane::Main => self.pages[*index].image.is_some(),
+                Pane::Left => self.thumbnails[*index].image.is_some(),
+            })
+            .collect();
+        for index in evicted {
+            match pane {
+                Pane::Main => self.pages[index].image = None,
+                Pane::Left => self.thumbnails[index].image = None,
+            }
+            self.requested(pane).remove(&index);
+        }
+    }
+
     /// How many main-pane pages have a rendered image.
     pub fn pages_rendered(&self) -> usize {
         self.pages
@@ -1009,10 +1080,17 @@ const OFFSET_TOLERANCE: f32 = 1.0;
 /// rendering along with the visible pages (task 056), so a scroll never
 /// shows a pending placeholder before the render it names.
 pub const RENDER_BUFFER: usize = 2;
+/// How many pages on each side of a pane's viewport are kept from
+/// eviction (task 057): rendered pages and thumbnails farther away are
+/// dropped back to the pending placeholder, so memory stays roughly
+/// constant while scrolling a large document.
+pub const EVICTION_BUFFER: usize = 5;
 
 #[cfg(test)]
 mod tests {
-    use super::{App, LeftMode, PAGE_SPACING, Pane, SearchState, THUMBNAIL_SPACING};
+    use super::{
+        App, EVICTION_BUFFER, LeftMode, PAGE_SPACING, Pane, SearchState, THUMBNAIL_SPACING,
+    };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -1736,6 +1814,109 @@ mod tests {
         assert!(
             app.request_rendering(Pane::Main, 10.0 * 1594.0, Some(100.0))
                 .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn evict_drops_offscreen_pages() -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        // The whole document has been through the viewports: every page
+        // and thumbnail of both panes is rendered.
+        for index in 0..10 {
+            app.complete_page(index, dummy_page());
+            app.complete_thumbnail(index, dummy_page());
+        }
+        // The viewports settle on the last page: the keep window is the
+        // visible page plus the eviction buffer on each side, clamped at
+        // the document's end — pages 4 to 9 in both panes.
+        app.on_scrolled(Pane::Main, 9.0 * 1594.0, 100.0);
+        app.last_left_offset = 9.0 * 406.0;
+        app.evict_offscreen();
+        for index in 0..10 {
+            // Pages 4 to 9: the last page (9) plus the eviction buffer
+            // on each side.
+            let kept = index >= 9 - EVICTION_BUFFER;
+            assert_eq!(app.pages[index].image.is_some(), kept, "main page {index}");
+            assert_eq!(
+                app.thumbnails[index].image.is_some(),
+                kept,
+                "thumbnail {index}"
+            );
+        }
+        // The evicted pages are un-requested: scrolling back to the top
+        // requests them again.
+        let (_, render) = app.on_scrolled(Pane::Main, 0.0, 100.0).into_parts();
+        assert_eq!(render, vec![0, 1, 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn evict_keeps_the_window() -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        // Every main-pane page is rendered...
+        for index in 0..10 {
+            app.complete_page(index, dummy_page());
+        }
+        // ...and the viewport settles on page four: the keep window
+        // reaches five pages on each side, so only the last page falls
+        // outside it.
+        app.on_scrolled(Pane::Main, 3.0 * 1594.0, 100.0);
+        app.evict_offscreen();
+        assert_eq!(
+            app.pages_rendered(),
+            9,
+            "the keep window (pages 0 to 8) is never evicted"
+        );
+        assert!(app.pages[9].image.is_none(), "the far page is evicted");
+        // The kept pages stay requested: the same report asks for
+        // nothing.
+        let (_, render) = app
+            .on_scrolled(Pane::Main, 3.0 * 1594.0, 100.0)
+            .into_parts();
+        assert!(render.is_empty(), "the keep window is already requested");
+        Ok(())
+    }
+
+    #[test]
+    fn evict_clamps_a_stale_offset_when_the_pane_stops_overflowing()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        for index in 0..10 {
+            app.complete_page(index, dummy_page());
+        }
+        // The viewport settled on the last page in a short window...
+        app.on_scrolled(Pane::Main, 9.0 * 1594.0, 100.0);
+        // ...then a resize made the content fit the viewport: iced
+        // clamps the pane to the top and reports nothing for a
+        // non-overflowing scrollable, so the offset stays stale. The
+        // clamp must pull the keep window back over the on-screen
+        // pages.
+        app.viewport_height = Some(20_000.0);
+        app.evict_offscreen();
+        assert_eq!(
+            app.pages_rendered(),
+            10,
+            "a stale offset must not evict the on-screen pages"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn evict_skips_the_thumbnails_in_bookmarks_mode() -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        for index in 0..10 {
+            app.complete_thumbnail(index, dummy_page());
+        }
+        // The bookmark list is tall: the left offset is in the list's
+        // space, far past the thumbnails — it must not evict them.
+        app.left_mode = LeftMode::Bookmarks;
+        app.last_left_offset = 100_000.0;
+        app.evict_offscreen();
+        assert_eq!(
+            app.thumbnails_rendered(),
+            10,
+            "no thumbnail is evicted in bookmark mode"
         );
         Ok(())
     }
