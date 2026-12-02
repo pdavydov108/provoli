@@ -30,20 +30,5 @@
       }
     }
   },
-  // "agents": {
-  //    "Reviewer": {
-  //      "description": "Review code without changing it",
-  //        "mode": "subagent",
-  //          "permissions": [
-  //  	         { "action": "edit", "resource": "*", "effect": "deny" },
-  //  	         { "action": "shell","resource": "*", "effect": "deny" },
-  //  	         { "action": "shell", "resource": "git diff *", "effect": "allow" },
-  //  	         { "action": "shell", "resource": "git status *", "effect": "allow" },
-  //  	         { "action": "shell", "resource": "git log *", "effect": "allow" },
-  //  	         { "action": "shell", "resource": "just check", "effect": "allow" },
-  //  	         { "action": "shell", "resource": "just review-context", "effect": "allow" },
-  //          ],
-  //    },
-  // },
   // "plugin": ["opencode-web-deepsearch"]
 }
