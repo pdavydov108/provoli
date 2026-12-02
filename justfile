@@ -55,3 +55,11 @@ visual:
 	@sleep 1
 	@just shot
 	@pid=$(cat /tmp/opencode/provoli.pid 2>/dev/null); if [ -n "$pid" ] && [ "$(cat /proc/$pid/comm 2>/dev/null)" = "provoli" ]; then kill "$pid" 2>/dev/null; fi; rm -f /tmp/opencode/provoli.pid
+
+review-context:
+    @echo "=== STATUS ==="
+    @git status --short
+    @echo "=== TASK ==="
+    @cat tasks/doing/*.md
+    @echo "=== DIFF ==="
+    @git diff HEAD
