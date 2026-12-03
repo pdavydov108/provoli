@@ -581,6 +581,91 @@ fn ui_search_highlights_clear() {
     }
 }
 
+/// The "Aa" toggle re-runs the current query with the new case
+/// sensitivity (task 071): an uppercase query goes from "no results" to
+/// two matches, and back.
+#[test]
+fn ui_search_case_toggle() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    assert_eq!(harness.app.pages_rendered(), 2);
+
+    // Open the field and type a query that only matches case-insensitively:
+    // the default search holds no results.
+    let _task = app::update(&mut harness.app, Message::SearchToggled);
+    let _task = app::update(
+        &mut harness.app,
+        Message::QueryChanged {
+            query: "PROVOLI".to_string(),
+        },
+    );
+    assert!(
+        harness.app.search().matches().is_empty(),
+        "the default search is case-sensitive"
+    );
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("Aa").is_ok(), "the match-case toggle is present");
+        assert!(
+            sim.find("no results").is_ok(),
+            "the uppercase query holds no results"
+        );
+    }
+
+    // The press emits exactly the toggle's new state, and the real
+    // `update` re-runs the query: the fixture line's uppercase prefix now
+    // matches both pages.
+    let _task = press_case_toggle(&mut harness.app, false);
+    assert!(!harness.app.search().case_sensitive());
+    assert_eq!(harness.app.search().matches().len(), 2);
+    assert_eq!(harness.app.search().current_position(), Some((1, 2)));
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find("1 of 2 results").is_ok(),
+            "the re-run found the two matches"
+        );
+    }
+
+    // Toggling back restores the case-sensitive miss.
+    let _task = press_case_toggle(&mut harness.app, true);
+    assert!(harness.app.search().case_sensitive());
+    assert!(harness.app.search().matches().is_empty());
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find("no results").is_ok(),
+            "case-sensitive again: no matches"
+        );
+    }
+}
+
+/// Press the open search's "Aa" toggle and feed its exact message through
+/// the real `update`. `expected` is the state the toggle must report —
+/// its new state — so a desync between the widget and the app state fails
+/// the test.
+fn press_case_toggle(app: &mut App, expected: bool) -> iced::Task<Message> {
+    let mut sim = harness::view_simulator(app);
+    sim.click("Aa").expect("the match-case toggle");
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::SearchCaseToggled { case_sensitive }] = messages.as_slice() else {
+        panic!(
+            "the press emits exactly the toggle message, got {} message(s)",
+            messages.len()
+        );
+    };
+    assert_eq!(
+        *case_sensitive, expected,
+        "the toggle reports its new state"
+    );
+    app::update(
+        app,
+        Message::SearchCaseToggled {
+            case_sensitive: *case_sensitive,
+        },
+    )
+}
+
 /// A zero-match query does not break the UI: it holds no results, the field
 /// and the "no results" indicator stay usable, and stepping is a no-op.
 #[test]

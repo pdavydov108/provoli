@@ -173,8 +173,8 @@ pub enum SearchStep {
 
 /// The search field's state: open or closed, the query, and its matches.
 ///
-/// The default is the field closed, with no query and no matches.
-#[derive(Default)]
+/// The default is the field closed, with no query and no matches, and
+/// case-sensitive matching (task 071).
 pub struct SearchState {
     /// Whether the search field is open.
     open: bool,
@@ -184,6 +184,22 @@ pub struct SearchState {
     matches: Vec<crate::core::search::Match>,
     /// Index into `matches` of the result the user is on.
     current: usize,
+    /// Whether matching distinguishes case (the default: it does, task
+    /// 071).
+    case_sensitive: bool,
+}
+
+impl Default for SearchState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            matches: Vec::new(),
+            current: 0,
+            // The default search is case-sensitive, as before the toggle.
+            case_sensitive: true,
+        }
+    }
 }
 
 impl SearchState {
@@ -216,15 +232,37 @@ impl SearchState {
             return;
         }
         self.query = query.to_string();
+        self.run(document);
+    }
+
+    /// Set the case-sensitivity flag (task 071) and re-run the current
+    /// query with it. A closed field is a no-op on the matches — it holds
+    /// no query — but the flag is set either way; an empty query or a
+    /// missing document holds no results, as `set_query` does.
+    pub fn set_case_sensitive(
+        &mut self,
+        case_sensitive: bool,
+        document: Option<&crate::core::open::Document>,
+    ) {
+        self.case_sensitive = case_sensitive;
+        self.run(document);
+    }
+
+    /// Re-run the core search over `document` with the stored `query`
+    /// and case-sensitivity flag: `set_query`'s and
+    /// `set_case_sensitive`'s shared tail. A missing document or an empty
+    /// query holds no results; a search error is logged and holds no
+    /// results.
+    fn run(&mut self, document: Option<&crate::core::open::Document>) {
         self.matches.clear();
         self.current = 0;
         let Some(document) = document else {
             return;
         };
-        if query.is_empty() {
+        if self.query.is_empty() {
             return;
         }
-        match crate::core::search::search(document, query) {
+        match crate::core::search::search(document, &self.query, self.case_sensitive) {
             Ok(matches) => self.matches = matches,
             Err(e) => tracing::error!(%e, "text search failed"),
         }
@@ -233,6 +271,11 @@ impl SearchState {
     /// Whether the field is open.
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Whether matching distinguishes case (the default: it does).
+    pub fn case_sensitive(&self) -> bool {
+        self.case_sensitive
     }
 
     /// The field's text.
@@ -560,6 +603,13 @@ impl App {
     /// The text the user typed into the search field; re-runs the search.
     pub fn on_query(&mut self, query: &str) {
         self.search.set_query(query, self.document.as_deref());
+    }
+
+    /// The user toggled the search's "Aa" match-case flag (task 071);
+    /// re-runs the current query with the new case sensitivity.
+    pub fn set_search_case_sensitivity(&mut self, case_sensitive: bool) {
+        self.search
+            .set_case_sensitive(case_sensitive, self.document.as_deref());
     }
 
     /// The user stepped through the search results.
@@ -1491,6 +1541,8 @@ impl App {
     /// `on_search_toggle` reports the search open/close buttons;
     /// `on_search_input` reports the search field's text on every change;
     /// `on_search_step` reports the search next/previous buttons;
+    /// `on_search_case_sensitive` reports the "Aa" match-case toggle's new
+    /// state (task 071);
     /// `on_left_mode_select` reports the left pane's pressed mode tab
     /// (task 069);
     /// `on_bookmark_add` and `on_bookmark_remove` report the Bookmarks
@@ -1520,6 +1572,7 @@ impl App {
         on_search_toggle: impl Fn() -> M + 'a,
         on_search_input: impl Fn(String) -> M + 'a,
         on_search_step: impl Fn(SearchStep) -> M + 'a,
+        on_search_case_sensitive: impl Fn(bool) -> M + 'a,
         on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
         on_bookmark_add: impl Fn() -> M + 'a,
         on_bookmark_remove: impl Fn(usize) -> M + 'a,
@@ -1537,6 +1590,7 @@ impl App {
                 on_search_toggle,
                 on_search_input,
                 on_search_step,
+                on_search_case_sensitive,
                 on_jump_input,
                 on_jump_submit
             ),
@@ -1874,6 +1928,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1938,6 +1993,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -1991,6 +2047,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -2034,6 +2091,7 @@ mod tests {
             || "search_toggled",
             |_| "input",
             |_| "step",
+            |_| "case_sensitive",
             |_| "mode",
             || "bookmark_added",
             |_| "bookmark_removed",
@@ -2078,6 +2136,7 @@ mod tests {
             |_, _| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2202,6 +2261,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -2223,6 +2283,7 @@ mod tests {
             |_, _| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2248,6 +2309,7 @@ mod tests {
             |_, _| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2278,6 +2340,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -2300,6 +2363,7 @@ mod tests {
             |_, _| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2522,6 +2586,44 @@ mod tests {
 
         assert_eq!(state.query(), "");
         assert!(state.matches().is_empty());
+        Ok(())
+    }
+
+    /// The default search distinguishes case (task 071): the "Aa" toggle
+    /// starts checked.
+    #[test]
+    fn search_defaults_to_sensitive() {
+        assert!(
+            SearchState::default().case_sensitive(),
+            "the default search is case-sensitive"
+        );
+    }
+
+    /// The "Aa" toggle re-runs the current query with the new flag
+    /// (task 071): an uppercase query goes from no match to two, and back.
+    /// The flag is a setting, not query state: closing the field keeps it.
+    #[test]
+    fn set_case_sensitive_re_runs_the_query() -> Result<(), crate::core::open::OpenError> {
+        let path = fixture_path("sample.pdf");
+        let document = crate::core::open::open_document(&path)?;
+        let mut state = SearchState::default();
+        state.toggle();
+        state.set_query("PROVOLI", Some(&document));
+        assert!(state.matches().is_empty(), "case-sensitive: no match");
+
+        // The toggle re-runs the stored query: the fixture line's
+        // uppercase prefix now matches both pages.
+        state.set_case_sensitive(false, Some(&document));
+        assert_eq!(state.matches().len(), 2);
+        assert_eq!(state.current_position(), Some((1, 2)));
+
+        // Back to sensitive: the results are gone again.
+        state.set_case_sensitive(true, Some(&document));
+        assert!(state.matches().is_empty());
+
+        // Closing keeps the flag: it is a setting, not query state.
+        state.toggle();
+        assert!(state.case_sensitive(), "the flag survives closing");
         Ok(())
     }
 

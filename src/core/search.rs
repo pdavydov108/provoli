@@ -41,15 +41,22 @@ impl std::error::Error for SearchError {
 
 /// Find all occurrences of `query` in `doc`'s text.
 ///
-/// Matching is a plain case-sensitive substring match: `query` is treated
-/// as literal text (not a regex), and "Provoli" does not match "PROVOLI".
-/// Returns an empty list when nothing matches; an error is only returned
-/// if extracting the document's text fails.
-pub fn search(doc: &Document, query: &str) -> Result<Vec<Match>, SearchError> {
+/// Matching is a plain substring match: `query` is treated as literal
+/// text (not a regex). Case-sensitive when `case_sensitive` is `true` —
+/// the default, "Provoli" does not match "PROVOLI"; when `false`, any
+/// casing matches. Returns an empty list when nothing matches; an error
+/// is only returned if extracting the document's text fails.
+pub fn search(
+    doc: &Document,
+    query: &str,
+    case_sensitive: bool,
+) -> Result<Vec<Match>, SearchError> {
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let options = SearchOptions::new().with_literal(true);
+    let options = SearchOptions::new()
+        .with_literal(true)
+        .with_case_insensitive(!case_sensitive);
     let results = TextSearcher::search(doc.pdf(), query, &options)?;
     Ok(results
         .into_iter()
@@ -94,7 +101,7 @@ mod tests {
 
     #[test]
     fn search_hit() {
-        let matches = search(&fixture(), "Provoli fixture").expect("search works");
+        let matches = search(&fixture(), "Provoli fixture", true).expect("search works");
 
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].page, 0);
@@ -106,21 +113,32 @@ mod tests {
 
     #[test]
     fn search_miss() {
-        let matches = search(&fixture(), "no such string").expect("search works");
+        let matches = search(&fixture(), "no such string", true).expect("search works");
 
         assert!(matches.is_empty());
     }
 
     #[test]
     fn search_is_case_sensitive() {
-        let matches = search(&fixture(), "PROVOLI").expect("search works");
+        let matches = search(&fixture(), "PROVOLI", true).expect("search works");
 
         assert!(matches.is_empty());
     }
 
+    /// With the flag off, the fixture line's uppercase prefix matches both
+    /// pages (task 071).
+    #[test]
+    fn search_case_insensitive_hits() {
+        let matches = search(&fixture(), "PROVOLI", false).expect("search works");
+
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].page, 0);
+        assert_eq!(matches[1].page, 1);
+    }
+
     #[test]
     fn search_matches_substring() {
-        let matches = search(&fixture(), "fixture").expect("search works");
+        let matches = search(&fixture(), "fixture", true).expect("search works");
 
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].page, 0);
@@ -129,7 +147,7 @@ mod tests {
 
     #[test]
     fn search_empty_query_returns_empty_list() {
-        let matches = search(&fixture(), "").expect("search works");
+        let matches = search(&fixture(), "", true).expect("search works");
 
         assert!(matches.is_empty());
     }

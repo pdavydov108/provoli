@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{Container, Row, Space, TextInput, button, container, text};
+use iced::widget::{Button, Container, Row, Space, TextInput, button, container, text};
 use iced::{Alignment, Color, Length};
 use iced_aw::menu::{Item, Menu, MenuBar};
 
@@ -32,9 +32,11 @@ pub fn jump_field_id() -> iced::widget::Id {
 /// `on_zoom` reports the main pane's `+`/`−`/`100%` buttons (task
 /// 059); `on_toggle` reports the search open and close buttons;
 /// `on_input` reports the field's text on every change; `on_step`
-/// reports the next/previous result buttons; `on_jump_input` reports
-/// the jump-to-page field's text on every change, and `on_jump_submit`
-/// its text when the user submits it (task 060).
+/// reports the next/previous result buttons; `on_case_sensitive`
+/// reports the "Aa" match-case toggle's new state (task 071);
+/// `on_jump_input` reports the jump-to-page field's text on every
+/// change, and `on_jump_submit` its text when the user submits it
+/// (task 060).
 // One closure per interactive widget; bundling them would hide the
 // wiring behind a struct the rest of the crate would not use.
 #[allow(
@@ -50,6 +52,7 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
     on_step: impl Fn(SearchStep) -> M + 'a,
+    on_case_sensitive: impl Fn(bool) -> M + 'a,
     on_jump_input: impl Fn(String) -> M + 'a,
     on_jump_submit: impl Fn(String) -> M + 'a,
 ) -> Container<'a, M> {
@@ -63,6 +66,7 @@ pub fn menu_bar<'a, M: 'a + Clone>(
             on_toggle,
             on_input,
             on_step,
+            on_case_sensitive,
             on_jump_input,
             on_jump_submit,
         )
@@ -134,6 +138,27 @@ fn file_menu<'a, M: 'a + Clone>(
     .close_on_item_click(true)
 }
 
+/// The search's "Aa" match-case toggle (task 071): pressed, it reports
+/// the flag's new state — case-insensitive while off. Highlighted while
+/// matching distinguishes case (the default, the bar's usual button
+/// style), neutral while off: iced's `Toggler` would show the state too,
+/// but its label is drawn, not a `Text` child, so the UI tests could not
+/// find or press it.
+fn case_toggle<'a, M: 'a + Clone>(
+    case_sensitive: bool,
+    on_case_sensitive: impl Fn(bool) -> M + 'a,
+) -> Button<'a, M> {
+    Button::new(text(CASE_TOGGLE_LABEL))
+        .on_press(on_case_sensitive(!case_sensitive))
+        .style(move |theme, status| {
+            if case_sensitive {
+                iced::widget::button::primary(theme, status)
+            } else {
+                iced::widget::button::secondary(theme, status)
+            }
+        })
+}
+
 /// The main pane's zoom buttons (task 059): `+` grows the scale by a
 /// step, `−` shrinks it, and `100%` resets it. The left pane never
 /// zooms.
@@ -195,10 +220,10 @@ fn closed_search<'a, M: 'a + Clone>(
 }
 
 /// The bar while search is open: the three-dots file menu, the zoom
-/// buttons, the field, the next/previous buttons, the button that
-/// closes it, and — right-aligned — the jump-to-page field. (The result
-/// indicator floats on the main pane while the search is open, task
-/// 067.)
+/// buttons, the field, the "Aa" match-case toggle (task 071), the
+/// next/previous buttons, the button that closes it, and —
+/// right-aligned — the jump-to-page field. (The result indicator floats
+/// on the main pane while the search is open, task 067.)
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
@@ -212,6 +237,7 @@ fn open_search<'a, M: 'a + Clone>(
     on_toggle: impl Fn() -> M + 'a,
     on_input: impl Fn(String) -> M + 'a,
     on_step: impl Fn(SearchStep) -> M + 'a,
+    on_case_sensitive: impl Fn(bool) -> M + 'a,
     on_jump_input: impl Fn(String) -> M + 'a,
     on_jump_submit: impl Fn(String) -> M + 'a,
 ) -> Row<'a, M> {
@@ -224,6 +250,10 @@ fn open_search<'a, M: 'a + Clone>(
                 .width(SEARCH_FIELD_WIDTH)
                 .on_input(on_input),
         )
+        .push(case_toggle(
+            app.search().case_sensitive(),
+            on_case_sensitive,
+        ))
         .push(button(text("‹")).on_press(on_step(SearchStep::Previous)))
         .push(button(text("›")).on_press(on_step(SearchStep::Next)))
         .push(button(text("×")).on_press(on_toggle()))
@@ -271,6 +301,9 @@ const FILE_MENU_WIDTH: f32 = 200.0;
 const FILE_MENU_SPACING: f32 = 5.0;
 const SEARCH_FIELD_WIDTH: Length = Length::Fixed(200.0);
 const SEARCH_PLACEHOLDER: &str = "Search…";
+/// The search's match-case toggle's label (task 071): highlighted while
+/// matching distinguishes case.
+const CASE_TOGGLE_LABEL: &str = "Aa";
 /// The jump-to-page field's width (task 060): wide enough for
 /// `"current / total"` at a realistic total.
 const JUMP_FIELD_WIDTH: Length = Length::Fixed(120.0);

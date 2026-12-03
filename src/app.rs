@@ -54,6 +54,11 @@ pub enum Message {
     SearchStep {
         step: ui::SearchStep,
     },
+    /// The user toggled the search's "Aa" match-case flag (task 071) to
+    /// `case_sensitive`: re-run the open query with it.
+    SearchCaseToggled {
+        case_sensitive: bool,
+    },
     /// The user pressed the left pane's mode tab for `mode` (task 069).
     LeftModeChanged {
         mode: ui::LeftMode,
@@ -411,6 +416,12 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // Nothing to step to: closed, no matches, or unprepared page.
             None => Task::none(),
         },
+        Message::SearchCaseToggled { case_sensitive } => {
+            // The "Aa" toggle re-runs the open query with the new
+            // case sensitivity; no pane is commanded (task 071).
+            app.set_search_case_sensitivity(case_sensitive);
+            Task::none()
+        }
         Message::Zoom { change } => {
             let Some((pages, offset)) = app.set_zoom(change) else {
                 // No document, or the scale did not move (a step at a
@@ -542,11 +553,10 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// its add button and the pressed row's × (task 070), the file menu
 /// reports its
 /// "Open file…", recent and "Document properties…" entries, the search
-/// field, the left pane's mode tabs (task 069), the main pane's zoom
-/// buttons, and the jump-to-page field; the properties popup's backdrop
-/// (task 066)
-/// reports its close; all other messages come from the background
-/// render task.
+/// field and its "Aa" match-case toggle (task 071), the left pane's mode
+/// tabs (task 069), the main pane's zoom buttons, and the jump-to-page
+/// field; the properties popup's backdrop (task 066) reports its close;
+/// all other messages come from the background render task.
 pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
     ui::properties::popup(
         app.view(
@@ -568,6 +578,7 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
             || Message::SearchToggled,
             |query| Message::QueryChanged { query },
             |step| Message::SearchStep { step },
+            |case_sensitive| Message::SearchCaseToggled { case_sensitive },
             |mode| Message::LeftModeChanged { mode },
             || Message::BookmarkAdded,
             |index| Message::BookmarkRemoved { index },
@@ -791,6 +802,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -817,6 +829,7 @@ mod tests {
             |_, _| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -1255,6 +1268,47 @@ mod tests {
             },
         );
         assert_eq!(app.search().current_position(), Some((1, 2)));
+        Ok(())
+    }
+
+    /// The "Aa" toggle re-runs the open query with the new case
+    /// sensitivity (task 071): an uppercase query goes from no match to
+    /// two, and back.
+    #[test]
+    fn update_search_case_toggle_re_runs_the_query() -> Result<(), core::open::OpenError> {
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        let (mut app, _task) = load_document(Arc::new(document), &fixture_path("sample.pdf"));
+
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "PROVOLI".to_string(),
+            },
+        );
+        assert!(
+            app.search().matches().is_empty(),
+            "case-sensitive by default: no match"
+        );
+
+        let _task = update(
+            &mut app,
+            Message::SearchCaseToggled {
+                case_sensitive: false,
+            },
+        );
+        assert!(!app.search().case_sensitive());
+        assert_eq!(app.search().matches().len(), 2);
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+
+        let _task = update(
+            &mut app,
+            Message::SearchCaseToggled {
+                case_sensitive: true,
+            },
+        );
+        assert!(app.search().case_sensitive());
+        assert!(app.search().matches().is_empty());
         Ok(())
     }
 
