@@ -10,9 +10,9 @@ use iced::widget::button::Style as ButtonStyle;
 use iced::widget::tooltip::Position;
 use iced::widget::{Button, Container, Row, Space, TextInput, button, container, text, tooltip};
 use iced::{Alignment, Background, Color, Length};
-use iced_aw::menu::{Item, Menu, MenuBar};
+use iced_aw::menu::{DrawPath, Item, Menu, MenuBar};
 
-use super::{App, SearchStep, Zoom, pane_style};
+use super::{App, HIGHLIGHT_COLOR, SearchStep, Zoom, pane_style};
 
 /// The [`Id`](iced::widget::Id) of the search field, used to command a
 /// focus when the search opens.
@@ -110,31 +110,34 @@ fn file_menu<'a, M: 'a + Clone>(
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
 ) -> MenuBar<'a, M, iced::Theme, iced::Renderer> {
-    let mut items = vec![Item::new(
-        button(text(OPEN_FILE_TEXT))
-            .on_press(on_open())
-            .width(Length::Fill),
-    )];
+    // The rows are fill-less (task 087): no accent chrome of their own,
+    // a neutral fill only while hovered or pressed (see
+    // `file_menu_row_style`).
+    let mut items = vec![Item::new(file_menu_row(text(OPEN_FILE_TEXT), on_open()))];
+    // A divider separates the groups (task 087): one after "Open file…"
+    // when recents exist, one after the recents when the properties row
+    // exists.
+    if !app.recents().is_empty() {
+        items.push(menu_divider());
+    }
     // The callback takes the path by value, so each entry's message is
     // pre-built with its own copy of the PathBuf.
     for path in app.recents() {
-        items.push(Item::new(
-            button(text(file_name(path)))
-                .on_press(on_recent(path.clone()))
-                .width(Length::Fill),
-        ));
+        items.push(Item::new(file_menu_row(
+            text(file_name(path)),
+            on_recent(path.clone()),
+        )));
     }
     // Only with a document open: there is nothing to show otherwise.
     if app.document().is_some() {
-        items.push(Item::new(
-            button(text(PROPERTIES_TEXT))
-                .on_press(on_properties())
-                .width(Length::Fill),
-        ));
+        items.push(menu_divider());
+        items.push(Item::new(file_menu_row(
+            text(PROPERTIES_TEXT),
+            on_properties(),
+        )));
     }
     // The trigger is plain text, not a button: a button without `on_press`
     // renders disabled, and the bar itself handles the trigger's press.
-    // The bar's background (its default style) is the trigger's chrome.
     // The trigger is icon-only, so its tooltip names it (task 085).
     MenuBar::new(vec![Item::with_menu(
         tooltip(
@@ -147,7 +150,77 @@ fn file_menu<'a, M: 'a + Clone>(
             .spacing(FILE_MENU_SPACING)
             .close_on_item_click(true),
     )])
+    .style(file_menu_style)
+    // `Backdrop` makes the menu paint the style's `path` fill over the
+    // ⋮ trigger while the menu is open (the default `FakeHovering` paints
+    // no trigger quad; for the plain rows the fill comes from their own
+    // style — the menu's `path` tracks the open submenu's path only).
+    .draw_path(DrawPath::Backdrop)
     .close_on_item_click(true)
+}
+
+/// One of the dropdown's rows (task 087): a button spanning the menu's
+/// width, fill-less at rest; the symmetric vertical padding gives the row
+/// its height with the label centered (the button lays its content
+/// top-left).
+fn file_menu_row<'a, M: 'a + Clone>(
+    label: text::Text<'a>,
+    on_press: M,
+) -> button::Button<'a, M, iced::Theme, iced::Renderer> {
+    button(label)
+        .on_press(on_press)
+        .style(file_menu_row_style)
+        .padding(FILE_MENU_ROW_PADDING)
+        .width(Length::Fill)
+}
+
+/// The dropdown rows' style (task 087): the bar's secondary button with
+/// its at-rest fill removed — fill-less rows, the neutral secondary
+/// hover and press fills on interaction. The menu's own `path` fill never
+/// covers plain rows (it tracks the open submenu's path only), so the
+/// row's hover fill comes from its own style. At rest the fill is gone,
+/// so the label drops back to the theme's text color (the secondary
+/// style's `text_color` is derived for readability on the secondary base
+/// fill — near-black, unreadable on the dark panel once that fill is
+/// removed); on hover/press the light secondary fill is back, so the
+/// style's Pair-derived dark text is kept there.
+fn file_menu_row_style(theme: &iced::Theme, status: iced::widget::button::Status) -> ButtonStyle {
+    let base = iced::widget::button::secondary(theme, status);
+    match status {
+        iced::widget::button::Status::Active => ButtonStyle {
+            background: None,
+            text_color: theme.extended_palette().background.base.text,
+            ..base
+        },
+        _ => base,
+    }
+}
+
+/// The dropdown's 1 px divider between groups (task 087): a plain item
+/// with no press handler, carrying a full-width muted line.
+fn menu_divider<'a, M: 'a + Clone>() -> Item<'a, M, iced::Theme, iced::Renderer> {
+    Item::new(
+        Container::new(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fixed(1.0))
+            .style(|_| pane_style(HIGHLIGHT_COLOR)),
+    )
+}
+
+/// The ⋮ dropdown's style (task 087): COSMIC-style — the panel is one
+/// step lighter than the bar it drops from (`MENU_PANEL_COLOR`), and the
+/// `path` fill — the quad the menu paints over the ⋮ trigger while the
+/// menu is open — is the pane's neutral highlight chip, not the accent
+/// tint the default class derives (the secondary hover gray the rows use
+/// would swallow the light ⋮ glyph). Everything else keeps the default
+/// class: the 8 px panel radius, the 10 px blur shadow, the 6 px hover
+/// radius, and the palette background as the bar (trigger) background.
+fn file_menu_style(theme: &iced::Theme, status: iced_aw::style::Status) -> iced_aw::menu::Style {
+    iced_aw::menu::Style {
+        menu_background: Background::Color(MENU_PANEL_COLOR),
+        path: Background::Color(HIGHLIGHT_COLOR),
+        ..iced_aw::menu::primary(theme, status)
+    }
 }
 
 /// The search's "Aa" match-case toggle (task 071): pressed, it reports
@@ -184,7 +257,7 @@ fn case_toggle_style(
     let base = iced::widget::button::secondary(theme, status);
     if case_sensitive {
         ButtonStyle {
-            background: Some(Background::Color(super::HIGHLIGHT_COLOR)),
+            background: Some(Background::Color(HIGHLIGHT_COLOR)),
             ..base
         }
     } else {
@@ -371,8 +444,9 @@ const DOTS: &str = "⋮";
 /// The trigger glyph's text size: larger than the bar's default so the
 /// dots read as a button.
 const DOTS_SIZE: f32 = 20.0;
-/// The trigger's padding: the clickable ⋮ zone; the bar's background (its
-/// default style) spans it as the trigger's button chrome.
+/// The trigger's padding: the clickable ⋮ zone; the bar's background
+/// (its default style) spans it as the trigger's chrome at rest, and the
+/// style's `path` chip covers it while the menu is open (task 087).
 const DOTS_PADDING: [f32; 2] = [14.0, 6.0];
 /// The trigger's tooltip (task 085): the dots are icon-only, so the
 /// tooltip names them.
@@ -387,6 +461,16 @@ const PROPERTIES_TEXT: &str = "Document properties…";
 const FILE_MENU_WIDTH: f32 = 200.0;
 /// The file menu's dropdown item spacing.
 const FILE_MENU_SPACING: f32 = 5.0;
+/// The dropdown's panel background (task 087): one step lighter than the
+/// bar it drops from — COSMIC's Files' panel is lighter than its window
+/// (see the task's Notes for the reference sampling), and the view's gray
+/// steps are pane (`#242424`) < bar (`BAR_COLOR`) < panel < chip
+/// (`HIGHLIGHT_COLOR`).
+const MENU_PANEL_COLOR: Color = Color::from_rgb8(0x33, 0x33, 0x33);
+/// The dropdown rows' padding (task 087): the default 16 px text line
+/// plus the symmetric vertical padding gives the row its ~38 px height,
+/// with the label centered.
+const FILE_MENU_ROW_PADDING: [f32; 2] = [9.0, 8.0];
 const SEARCH_FIELD_WIDTH: Length = Length::Fixed(200.0);
 const SEARCH_PLACEHOLDER: &str = "Search…";
 /// The search's match-case toggle's label (task 071): highlighted while

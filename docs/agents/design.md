@@ -26,17 +26,19 @@ All surfaces are neutral grays. Values and their defining constants:
 | `BAR_COLOR` | `#2e2e2e` | Menu bar background | `src/ui/menu_bar.rs` |
 | `PENDING_PAGE_COLOR` | `#2f2f2f` | Main pane loading placeholder fill | `src/ui/main_view.rs` |
 | `PENDING_THUMBNAIL_COLOR` | `#2f2f2f` | Thumbnail loading placeholder fill | `src/ui/left_view.rs` |
+| `MENU_PANEL_COLOR` | `#333333` | File-menu dropdown panel (task 087) | `src/ui/menu_bar.rs` |
 | `COUNTER_COLOR` | `#3a3a3a` | Search result counter chip | `src/ui/main_view.rs` |
 | `PANEL_COLOR` | `#3a3a3a` | Properties popup panel | `src/ui/properties.rs` |
 | `CURRENT_THUMBNAIL_CHIP_COLOR` | `#3a3a3a` | Chip behind the current page number | `src/ui/left_view.rs` |
 | `TAB_ACTIVE_COLOR` | `#3a3a3a` (alias of the above) | Active mode-tab fill | `src/ui/left_view.rs` |
+| `HIGHLIGHT_COLOR` (pane chip) | `#3a3a3a` | The pane's neutral gray chip (the `pub(crate)` const; a *different* const from the yellow search highlight below): current page-number chip, the `Aa` match-case chip, the file-menu dividers + open-trigger chip (task 087) | `src/ui/mod.rs` |
 | `PENDING_PAGE_TEXT_COLOR` | `#a3a3a3` | "Page N — loading…" note and the empty-state hint, main pane | `src/ui/main_view.rs` |
 | `PENDING_THUMBNAIL_TEXT_COLOR` | `#a3a3a3` | "Page N — loading…" note, thumbnails (intentional duplication) | `src/ui/left_view.rs` |
 | `THUMBNAIL_NUMBER_COLOR` | `#a3a3a3` | Page numbers under thumbnails (alias of the above) | `src/ui/left_view.rs` |
 | `"No bookmarks yet"` hint | `#a3a3a3` | Bookmarks empty-state hint (uses the above) | `src/ui/left_view.rs` |
 | `CURRENT_THUMBNAIL_NUMBER_COLOR` | `#e0e0e0` | Current page number | `src/ui/left_view.rs` |
 | `TAB_ACTIVE_TEXT_COLOR` | `#e0e0e0` (alias of the above) | Active mode-tab glyph | `src/ui/left_view.rs` |
-| `HIGHLIGHT_COLOR` | `rgba(255, 255, 0, 0.5)` | Search match highlights (main pane only) | `src/ui/main_view.rs` |
+| `HIGHLIGHT_COLOR` (search) | `rgba(255, 255, 0, 0.5)` | Search match highlights, main pane (a private const of the same name, distinct from the pane's gray chip above) | `src/ui/main_view.rs` |
 
 **Chrome — custom theme (task 080):** the app sets a custom iced `Theme`
 (`src/ui/theme.rs`, loaded once at boot), so the window background, all
@@ -120,7 +122,7 @@ scale-label button showing the current scale as a whole percentage
 button when closed;
 field + `Aa` case toggle + `‹` `›` step + `×` close when open · jump-to-page
 field, right-aligned, mirrors `current / total`, placeholder
-"Go to page…" (task 082). The bar's buttons are neutral (secondary) except the Search toggle, which keeps the accent (primary) — one accent action per view; the search's `Aa` carries a neutral `HIGHLIGHT_COLOR` chip while case-matching is on (task 086).
+"Go to page…" (task 082). The bar's buttons are neutral (secondary) except the Search toggle, which keeps the accent (primary) — one accent action per view; the search's `Aa` carries a neutral `HIGHLIGHT_COLOR` chip while case-matching is on (task 086). The ⋮ dropdown is COSMIC-style (task 087): the panel is `MENU_PANEL_COLOR` — one step lighter than the bar it drops from — with fill-less ~38 px rows (the theme's light text at rest; the Pair-derived dark text on the light hover/press fill), a 1 px `#3a3a3a` divider (the pane's `HIGHLIGHT_COLOR` chip, `src/ui/mod.rs`) between the "Open file…" / recents / "Document properties…" groups, and a neutral fill on the hovered row (`palette.secondary.strong`) and the pressed row (`secondary.base`) — both light gray, each with the Pair-derived dark text; while the menu is open the ⋮ trigger itself carries a neutral `HIGHLIGHT_COLOR` chip.
 
 **Left pane** (160 px default): mode-tabs row with three equal-width tabs —
 `▦` Pages, `★` Bookmarks, `☰` Outline; the active tab gets the `#3a3a3a`
@@ -167,7 +169,7 @@ per document.
 
 ## Known issues
 
-Tracked here until fixed by design tasks 080–084 (in `tasks/backlog/`);
+Tracked here until fixed by design tasks 080–088 (in `tasks/backlog/`);
 each lists its task. When a task lands, mark its entry fixed (strikethrough).
 
 1. ~~**Default-theme accent clashes with the palette.** All buttons and text
@@ -224,3 +226,17 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    the palette primary/accent; the zoom cluster, the search's `Aa`
    `‹` `›` `×`, and the close/remove `×` controls are neutral
    secondary — one accent action per view, see Colors → Chrome).
+10. **Icon glyphs are not centered.** The ⋮ trigger and the mode-tab
+    glyphs (▦ ★ ☰) sit low-left in their button zones: the glyph's ink
+    sits low/left within the font's line box and nothing centers it. —
+    task 088.
+11. ~~**The file-menu dropdown doesn't match COSMIC.** Under the custom
+    theme the iced_aw panel is already dark, rounded and shadowed, but
+    its rows are default accent-filled buttons with no group dividers,
+    so the dropdown reads as a stack of accent blocks. Reference:
+    COSMIC Files' menu (`/tmp/opencode/shots/files_dropdown.png`) —
+    neutral ~36 px rows, neutral hover fill, 1 px dividers between
+     groups.~~ — fixed by task 087 (the dropdown keeps the iced_aw
+    `MenuBar`; `src/ui/menu_bar.rs` styles the panel `MENU_PANEL_COLOR`,
+    the rows fill-less with the bar's secondary hover gray on hover, and
+    1 px dividers separate the groups).
