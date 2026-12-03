@@ -6,6 +6,8 @@ use std::clone::Clone;
 
 use iced::Background;
 use iced::Length;
+use iced::Padding;
+use iced::Pixels;
 use iced::alignment::Horizontal;
 use iced::mouse::Interaction;
 use iced::widget::Column;
@@ -51,6 +53,17 @@ const TAB_SPACING: f32 = 4.0;
 const TAB_CONTENT_SPACING: f32 = 8.0;
 /// The mode tabs' glyph size (task 069).
 const TAB_GLYPH_SIZE: f32 = 16.0;
+/// The mode tabs' glyph line height (task 088): fixed, and shorter than
+/// the tab button's content height (the row's `TAB_HEIGHT` less the
+/// button's default vertical padding, twice 5) minus twice the largest
+/// ink nudge (`Pages'` 1.5), so the line box always fits the padded
+/// content. The glyphs' natural line box (1.3× the glyph size, 20.8) is
+/// taller than the content (18); while it overflows, the text node's
+/// bounds clamp to the content's top edge and the ink cannot be moved at
+/// all. At this fixed height the line box fits the padded content, so the
+/// tabs' asymmetric padding (task 088) moves it — and with it the ink —
+/// to the tab's center.
+const TAB_LINE_HEIGHT: Pixels = Pixels(12.5);
 /// The fill behind the active mode tab (task 069): the same fill as the
 /// chip behind the current page's number (task 061), so the pane's
 /// highlights read consistently.
@@ -67,6 +80,16 @@ const TAB_INACTIVE_TEXT_COLOR: iced::Color = THUMBNAIL_NUMBER_COLOR;
 /// number (task 061), used to find the highlight in the tests.
 pub fn current_thumbnail_number_id() -> iced::widget::Id {
     iced::widget::Id::new("current-thumbnail-number")
+}
+
+/// The [`Id`](iced::widget::Id) of the `mode` tab's button (task 088),
+/// used to find it in the tests.
+pub fn tab_button_id(mode: LeftMode) -> iced::widget::Id {
+    match mode {
+        LeftMode::Pages => iced::widget::Id::new("tab-pages"),
+        LeftMode::Bookmarks => iced::widget::Id::new("tab-bookmarks"),
+        LeftMode::Outline => iced::widget::Id::new("tab-outline"),
+    }
 }
 
 /// The left pane: the mode tabs row (task 069), and the active mode's
@@ -197,12 +220,48 @@ fn mode_tab<'a, M: 'a + Clone>(
     active: bool,
     on_press: M,
 ) -> iced::widget::tooltip::Tooltip<'a, M, iced::Theme, iced::Renderer> {
-    let glyph = text(tab_glyph(mode)).size(TAB_GLYPH_SIZE);
-    let button = Button::new(glyph)
+    let glyph = text(tab_glyph(mode))
+        .size(TAB_GLYPH_SIZE)
+        .line_height(TAB_LINE_HEIGHT);
+    // task 088: the glyph's line box is centered in a fill-size container
+    // (the button's content) — and pushed by the mode's ink nudge, so
+    // the ink (which the providing fonts draw off-center in the line
+    // box) reads centered in the button. The `id` marks that zone for
+    // the bounds test (the button itself carries no id in iced 0.14).
+    let nudge = tab_ink_nudge(mode);
+    let padding = if nudge >= 0.0 {
+        // lift the line box: bottom padding shrinks the content from
+        // the bottom
+        Padding::new(0.0).bottom(2.0 * nudge)
+    } else {
+        // lower it: top padding
+        Padding::new(0.0).top(-2.0 * nudge)
+    };
+    let centered = Container::new(glyph)
+        .padding(padding)
+        .center(Length::Fill)
+        .id(tab_button_id(mode));
+    let button = Button::new(centered)
         .on_press(on_press)
         .width(Length::Fill)
+        .height(Length::Fill)
         .style(move |_, _| tab_style(active));
     tooltip(button, text(tab_tooltip(mode)), Position::Top)
+}
+
+/// The mode tab's ink nudge (task 088): the glyph's line box is pushed
+/// this many pixels from the tab's center (positive lifts it), so the
+/// ink — which the fallback fonts that provide the glyphs draw
+/// off-center in the line box (none of iced's bundled fonts have
+/// them) — reads centered in the tab. The nudges are the ink offsets
+/// measured on a rendered screenshot of the app's real fonts (see task
+/// 088's Notes).
+pub fn tab_ink_nudge(mode: LeftMode) -> f32 {
+    match mode {
+        LeftMode::Pages => 1.5,
+        LeftMode::Bookmarks => 0.0,
+        LeftMode::Outline => -0.5,
+    }
 }
 
 /// The glyph of the mode `tab` shows.

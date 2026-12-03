@@ -6,8 +6,8 @@ pub(crate) mod menu_bar;
 pub(crate) mod properties;
 pub mod theme;
 
-pub use left_view::current_thumbnail_number_id;
-pub use menu_bar::{jump_field_id, search_field_id};
+pub use left_view::{current_thumbnail_number_id, tab_button_id, tab_ink_nudge};
+pub use menu_bar::{DOTS_INK_NUDGE, dots_trigger_id, jump_field_id, search_field_id};
 
 use std::clone::Clone;
 use std::collections::{BTreeMap, BTreeSet};

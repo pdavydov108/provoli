@@ -95,11 +95,12 @@ the accent: case-matching on carries the pane's neutral
 | `TAB_HEIGHT` | 28 px | Mode-tabs row |
 | `TAB_SPACING` | 4 px | Between tabs |
 | `TAB_CONTENT_SPACING` | 8 px | Tabs row → pane content |
+| `TAB_LINE_HEIGHT` | 12.5 px | Mode-tab glyph line height (task 088) |
 | `BOOKMARK_SPACING` | 4 px | Bookmark/outline rows |
 | `COUNTER_PADDING` | 8 px | Search counter chip |
 | `PANEL_PADDING` | 12 px | Properties panel |
 | `ROW_SPACING` | 4 px | Properties rows |
-| `DOTS_PADDING` | [14, 6] px | File-menu trigger click zone |
+| `DOTS_PADDING_X` / `DOTS_PADDING_Y` | 6 px / 14 px | File-menu trigger click zone (task 088 splits the 14 px vertically as 6 / 22 around `DOTS_INK_NUDGE` 8 px — per-axis sums unchanged, zone unchanged) |
 | `FILE_MENU_WIDTH` / `FILE_MENU_SPACING` | 200 px / 5 px | Dropdown |
 
 Fixed element widths: search field 200 px, jump-to-page field 120 px,
@@ -226,10 +227,16 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    the palette primary/accent; the zoom cluster, the search's `Aa`
    `‹` `›` `×`, and the close/remove `×` controls are neutral
    secondary — one accent action per view, see Colors → Chrome).
-10. **Icon glyphs are not centered.** The ⋮ trigger and the mode-tab
-    glyphs (▦ ★ ☰) sit low-left in their button zones: the glyph's ink
-    sits low/left within the font's line box and nothing centers it. —
-    task 088.
+10. ~~**Icon glyphs are not centered.** The ⋮ trigger and the mode-tab
+    glyphs (▦ ★ ☰) sit low in their button zones: the glyph's ink sits
+    low within the font's line box and nothing centers it.~~ — fixed by
+    task 088 (the ⋮ trigger's vertical padding is split asymmetrically
+    by `DOTS_INK_NUDGE`, and the tab glyphs' line box is fixed to
+    `TAB_LINE_HEIGHT` and pushed by each mode's `tab_ink_nudge`, so the
+    ink reads centered in the button; the ink's centering is
+    font-specific — the fallback glyphs' offsets are calibrated on this
+    machine's fonts — and verified on the task's screenshot. The glyphs
+    sat low, not low-left: the horizontal ink offset is ≤ 0.2 px).
 11. ~~**The file-menu dropdown doesn't match COSMIC.** Under the custom
     theme the iced_aw panel is already dark, rounded and shadowed, but
     its rows are default accent-filled buttons with no group dividers,

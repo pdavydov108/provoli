@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::button::Style as ButtonStyle;
 use iced::widget::tooltip::Position;
 use iced::widget::{Button, Container, Row, Space, TextInput, button, container, text, tooltip};
-use iced::{Alignment, Background, Color, Length};
+use iced::{Alignment, Background, Color, Length, Padding};
 use iced_aw::menu::{DrawPath, Item, Menu, MenuBar};
 
 use super::{App, HIGHLIGHT_COLOR, SearchStep, Zoom, pane_style};
@@ -24,6 +24,12 @@ pub fn search_field_id() -> iced::widget::Id {
 /// to find it in the tests.
 pub fn jump_field_id() -> iced::widget::Id {
     iced::widget::Id::new("jump-field")
+}
+
+/// The [`Id`](iced::widget::Id) of the file-menu's ⋮ trigger (task 088),
+/// used to find it in the tests.
+pub fn dots_trigger_id() -> iced::widget::Id {
+    iced::widget::Id::new("file-menu-trigger")
 }
 
 /// The top menu bar: the three-dots file menu (task 065), the zoom
@@ -141,7 +147,16 @@ fn file_menu<'a, M: 'a + Clone>(
     // The trigger is icon-only, so its tooltip names it (task 085).
     MenuBar::new(vec![Item::with_menu(
         tooltip(
-            container(text(DOTS).size(DOTS_SIZE)).padding(DOTS_PADDING),
+            container(text(DOTS).size(DOTS_SIZE))
+                // task 088: the vertical padding is split asymmetrically,
+                // lifting the glyph's line box (and with it the ink) to
+                // the zone's center — see `DOTS_INK_NUDGE`.
+                .padding(
+                    Padding::new(DOTS_PADDING_X)
+                        .top(DOTS_PADDING_Y - DOTS_INK_NUDGE)
+                        .bottom(DOTS_PADDING_Y + DOTS_INK_NUDGE),
+                )
+                .id(dots_trigger_id()),
             text(DOTS_TOOLTIP),
             Position::Top,
         ),
@@ -444,10 +459,22 @@ const DOTS: &str = "⋮";
 /// The trigger glyph's text size: larger than the bar's default so the
 /// dots read as a button.
 const DOTS_SIZE: f32 = 20.0;
-/// The trigger's padding: the clickable ⋮ zone; the bar's background
-/// (its default style) spans it as the trigger's chrome at rest, and the
-/// style's `path` chip covers it while the menu is open (task 087).
-const DOTS_PADDING: [f32; 2] = [14.0, 6.0];
+/// The trigger's horizontal padding: the clickable ⋮ zone; the bar's
+/// background (its default style) spans it as the trigger's chrome at
+/// rest, and the style's `path` chip covers it while the menu is open
+/// (task 087).
+const DOTS_PADDING_X: f32 = 6.0;
+/// The trigger's base vertical padding (task 065): the zone's natural
+/// height is the glyph's line box plus both sides; task 088 splits it
+/// asymmetrically around it (see `DOTS_INK_NUDGE`), the sum unchanged.
+const DOTS_PADDING_Y: f32 = 14.0;
+/// The ⋮ trigger's ink nudge (task 088): the ⋮'s ink sits 8 px below
+/// the center of its line box (the fallback font that provides U+22EE
+/// draws the dots low in the line box — none of iced's bundled fonts
+/// have the glyph), so the line box — and with it the ink — is lifted
+/// this many pixels above the zone's center, which puts the ink in the
+/// zone's center.
+pub const DOTS_INK_NUDGE: f32 = 8.0;
 /// The trigger's tooltip (task 085): the dots are icon-only, so the
 /// tooltip names them.
 const DOTS_TOOLTIP: &str = "File menu";

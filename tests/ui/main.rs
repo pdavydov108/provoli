@@ -18,8 +18,9 @@ use std::path::PathBuf;
 use iced_test::{Simulator, runtime, selector::Target};
 use provoli::app::{self, Message};
 use provoli::ui::{
-    App, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom,
-    current_thumbnail_number_id, jump_field_id, search_field_id,
+    App, DOTS_INK_NUDGE, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom,
+    current_thumbnail_number_id, dots_trigger_id, jump_field_id, search_field_id, tab_button_id,
+    tab_ink_nudge,
 };
 
 /// The main-pane page indices in `messages`, as a set: the renders land
@@ -2406,4 +2407,62 @@ fn jump_field_placeholder_guides() {
         sim.find(PLACEHOLDER).is_err(),
         "the mirror replaces the placeholder"
     );
+}
+
+/// The ⋮ trigger's and the mode tabs' glyphs are centered in their
+/// buttons (task 088). The fallback fonts that provide the glyphs draw
+/// the ink off-center in the line box (none of iced's bundled fonts
+/// have them), so each line box sits its glyph's ink nudge
+/// (`DOTS_INK_NUDGE`, `tab_ink_nudge`) away from its zone's center
+/// rather than in it; the test asserts that offset. The ink's
+/// centering — font-specific — is verified on the task's screenshot
+/// (task 088's Notes).
+#[test]
+fn dots_and_tab_glyphs_center_in_their_buttons() {
+    const TOLERANCE: f32 = 2.0;
+
+    let app = App::new();
+    let mut sim = harness::view_simulator(&app);
+    let cases: [(&str, iced::widget::Id, f32); 4] = [
+        ("⋮", dots_trigger_id(), DOTS_INK_NUDGE),
+        (
+            "▦",
+            tab_button_id(LeftMode::Pages),
+            tab_ink_nudge(LeftMode::Pages),
+        ),
+        (
+            "★",
+            tab_button_id(LeftMode::Bookmarks),
+            tab_ink_nudge(LeftMode::Bookmarks),
+        ),
+        (
+            "☰",
+            tab_button_id(LeftMode::Outline),
+            tab_ink_nudge(LeftMode::Outline),
+        ),
+    ];
+    for (glyph, zone_id, nudge) in cases {
+        let text = sim
+            .find(glyph)
+            .expect("the glyph")
+            .visible_bounds()
+            .expect("the glyph is visible");
+        let zone = sim
+            .find(zone_id)
+            .expect("the zone")
+            .visible_bounds()
+            .expect("the zone is visible");
+        let (tx, ty) = (text.center().x, text.center().y);
+        let (zx, zy) = (zone.center().x, zone.center().y);
+        assert!(
+            (tx - zx).abs() <= TOLERANCE,
+            "{glyph}: the glyph's line box is not centered in its zone \
+             horizontally: text {tx}, zone {zx}"
+        );
+        assert!(
+            (ty - (zy - nudge)).abs() <= TOLERANCE,
+            "{glyph}: the glyph's line box is not lifted by its ink \
+             nudge: text {ty}, zone {zy}, nudge {nudge}"
+        );
+    }
 }
