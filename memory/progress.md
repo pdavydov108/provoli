@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-03 — task 075: task 070 review nits
+Closed the three code NITs from 070's review:
+- `load_user_bookmarks` doc (src/ui/mod.rs): the "a missing, corrupt, or non-UTF-8-keyed file loads an empty list (the core logs it)" claim is wrong for the non-UTF-8 case — this function's non-UTF-8 case is a non-UTF-8 document *path*, on which it returns before calling the core (nothing read, nothing logged; the core's non-UTF-8 *key* logging on load is never seen here). The doc now scopes the logging claim to what the core actually logs at `load` (corrupt file; NotFound silent) and states the non-UTF-8 path case explicitly.
+- `add_bookmark`: one-line "why" comment on the unavoidable clone ("cloned to store the entry and return it").
+- `BookmarkRemoved` arm (src/app.rs): the path is now bound by a `let Some(path) = … else` early return before `app.remove_bookmark(index)` runs, mirroring `BookmarkAdded` — the persist-before-mutate invariant holds by inspection (the `None` path was unreachable; bookmarks in state imply a loaded document).
+
 ## 2026-12-03 — task 074: 059 review finisher
 Closed all five items the 059 review deferred:
 - Zoom arm: the unreachable `None => scroll` branch is gone — with the old `set_zoom` return, dropping it would have needed an `expect` (hard rule), so `set_zoom` now returns the document's `Arc` with the pages and offset (`Option<(Vec<usize>, f32, Arc<Document>)>`), making the invariant explicit in the type; the arm is a plain `Task::batch`. The two `set_zoom` unit tests that destructure the result gained a `_` (the third call site uses `let _ =`).

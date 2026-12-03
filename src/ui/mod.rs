@@ -721,6 +721,7 @@ impl App {
             title: format!("Page {}", page + 1),
             page,
         };
+        // Cloned to store the entry and return it.
         self.user_bookmarks.push(bookmark.clone());
         Some(bookmark)
     }
@@ -761,9 +762,12 @@ impl App {
 
     /// Load the user bookmarks of the document at `path` from `file`
     /// (task 070): the core's map is keyed by the document's path, so the
-    /// other documents' bookmarks stay out. A missing, corrupt, or
-    /// non-UTF-8-keyed file loads an empty list (the core logs it).
-    /// Called on every open, after the load's reset.
+    /// other documents' bookmarks stay out. A missing or corrupt file
+    /// loads an empty list (the core logs the corrupt one; a missing
+    /// file is silent). A non-UTF-8 path cannot be the map's key, so
+    /// this function returns before reading the file — the list stays
+    /// as the open's reset left it (empty), nothing logged. Called on
+    /// every open, after the load's reset.
     pub fn load_user_bookmarks(&mut self, file: &Path, path: &Path) {
         let Some(key) = path.to_str() else {
             return;

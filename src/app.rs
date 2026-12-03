@@ -461,10 +461,13 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // The row's × (task 070): drop the entry from state and
             // persist it — the index is the storage file's, which the
             // state mirrors.
-            let path = app.document_path().map(Path::to_path_buf);
-            // Persist only if the removal happened (in range) and a
-            // document is open to persist under.
-            if let (Some(_), Some(path)) = (app.remove_bookmark(index), path) {
+            let Some(path) = app.document_path().map(Path::to_path_buf) else {
+                // No document open: nothing to persist under — and the
+                // rows, like the state, exist only with one.
+                return Task::none();
+            };
+            // Persist only if the removal happened (in range).
+            if app.remove_bookmark(index).is_some() {
                 core::user_bookmarks::remove(&user_bookmarks_file(), &path, index);
             }
             Task::none()
