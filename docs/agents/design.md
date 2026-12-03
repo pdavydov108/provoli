@@ -29,7 +29,7 @@ All surfaces are neutral grays. Values and their defining constants:
 | `PANEL_COLOR` | `#3a3a3a` | Properties popup panel | `src/ui/properties.rs` |
 | `CURRENT_THUMBNAIL_CHIP_COLOR` | `#3a3a3a` | Chip behind the current page number | `src/ui/left_view.rs` |
 | `TAB_ACTIVE_COLOR` | `#3a3a3a` (alias of the above) | Active mode-tab fill | `src/ui/left_view.rs` |
-| `PENDING_PAGE_TEXT_COLOR` | `#8f8f8f` | "Page N — loading…" note, main pane | `src/ui/main_view.rs` |
+| `PENDING_PAGE_TEXT_COLOR` | `#8f8f8f` | "Page N — loading…" note and the empty-state hint, main pane | `src/ui/main_view.rs` |
 | `PENDING_THUMBNAIL_TEXT_COLOR` | `#8f8f8f` | "Page N — loading…" note, thumbnails (intentional duplication) | `src/ui/left_view.rs` |
 | `THUMBNAIL_NUMBER_COLOR` | `#8f8f8f` | Page numbers under thumbnails | `src/ui/left_view.rs` |
 | `"No bookmarks yet"` hint | `#8f8f8f` | Bookmarks empty-state hint | `src/ui/left_view.rs` |
@@ -111,7 +111,9 @@ title / "p. N" rows, or the "No bookmarks" note.
 page reserves its exact pixel size with a `#2f2f2f` fill and centered
 "Page N — loading…" note; search matches get translucent yellow rectangles;
 while search is open, a `#3a3a3a` counter chip floats in the top-left corner
-("N of M results" / "no results").
+("N of M results" / "no results"). With no document open, a centered muted
+hint replaces the page column: "No document open — open a file from the ⋮
+menu" (`PENDING_PAGE_TEXT_COLOR`, task 081).
 
 **Properties popup**: invisible full-viewport backdrop (any press closes),
 panel anchored below the menu bar, left-aligned, 360 px wide, label/value
@@ -125,8 +127,9 @@ per document.
 - **Default / hover / focus**: iced defaults only (blue-purple accent,
   default focus ring).
 - **Loading**: pending page/thumbnail placeholders (see above).
-- **Empty**: with no document, both panes are blank — no hint, no
-  affordance; the only way in is the `⋮` menu. Jump field shows the
+- **Empty**: with no document, the main pane shows a centered muted
+  hint pointing at the `⋮` menu (task 081); the left pane is still
+  blank. Jump field shows the
   "page / total" placeholder and does nothing. Bookmarks mode shows "No
   bookmarks yet"; Outline mode shows "No bookmarks".
 - **Error**: no in-UI error state. Open/render/search failures are logged
@@ -151,8 +154,9 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    solid blue square.~~ — fixed by task 080 (inactive tabs are now
    fill-less with the muted glyph; the active tab's chip is the pane's only
    highlight).
-3. **No-document state has no affordance.** A blank window; nothing tells
-   the user to open a file. — task 081
+3. ~~**No-document state has no affordance.** A blank window;
+    nothing tells the user to open a file.~~ — fixed by task 081
+    (centered empty-state hint in the main pane, `src/ui/main_view.rs`).
 4. **Jump field placeholder is literal template text** ("page / total")
    rather than guidance, and the field is a dead control without a document. — task 082
 5. **Zoom state is invisible.** `+`/`−`/`100%` are fixed labels; the current

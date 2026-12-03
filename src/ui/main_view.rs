@@ -37,12 +37,17 @@ const PENDING_PAGE_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 
 /// highlighted in yellow on their pages, scaled by `zoom` — the pane's
 /// render scale (task 059). `on_zoom` reports a zoom change from the
 /// Ctrl+wheel wrapper. While `search` is open, its result counter
-/// floats in the pane's top corner (task 067).
+/// floats in the pane's top corner (task 067). While no document is
+/// open (`has_document` is false), a centered muted hint floats over
+/// the pane (task 081) — the condition is the App's document state,
+/// not the page list: a loading document's pending placeholders are
+/// pages, and they carry no hint.
 pub fn main_view<'a, M: 'a>(
     pages: &'a [PageState],
     matches: &'a [Match],
     zoom: f32,
     search: &'a SearchState,
+    has_document: bool,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
 ) -> Element<'a, M> {
@@ -66,22 +71,28 @@ pub fn main_view<'a, M: 'a>(
         .height(Length::Fill)
         .padding(10)
         .style(|_| pane_style(PANE_COLOR));
-    // The search's counter (task 067): stacked in the pane's top corner
-    // while the search is open. A plain stack, not an iced overlay —
-    // the counter is passive, it captures no events, so the wheel and
-    // presses still reach the scrollable below (iced dispatches events
-    // to the whole tree; a text captures nothing). The fill column
-    // carries the counter to the corner: 0.14 has no element
-    // alignment, so the layer does the positioning.
-    let Some(counter) = search_counter(search) else {
-        return pane.into();
-    };
-    let corner = Column::new()
-        .push(counter)
-        .align_x(Alignment::Start)
-        .width(Length::Fill)
-        .height(Length::Fill);
-    Stack::with_children([pane.into(), corner.into()]).into()
+    // The pane's passive layers: the empty-state hint while no document
+    // is open (task 081) and the search's counter in the top corner
+    // while the search is open (task 067). Plain stacks, not iced
+    // overlays — the layers capture no events, so the wheel and presses
+    // still reach the scrollable below (iced dispatches events to the
+    // whole tree; a text captures nothing). The fill layers do the
+    // positioning: 0.14 has no element alignment.
+    let hint = (!has_document).then(|| empty_hint().into());
+    let counter = search_counter(search).map(|counter| {
+        Column::new()
+            .push(counter)
+            .align_x(Alignment::Start)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    });
+    match (hint, counter) {
+        (None, None) => pane.into(),
+        (Some(hint), None) => Stack::with_children([pane.into(), hint]).into(),
+        (None, Some(counter)) => Stack::with_children([pane.into(), counter]).into(),
+        (Some(hint), Some(counter)) => Stack::with_children([pane.into(), hint, counter]).into(),
+    }
 }
 
 /// The search result's counter, floating in the main pane's top corner
@@ -111,6 +122,21 @@ const COUNTER_COLOR: iced::Color = iced::Color::from_rgb8(0x3a, 0x3a, 0x3a);
 const COUNTER_TEXT_SIZE: f32 = 14.0;
 /// The counter's padding.
 const COUNTER_PADDING: f32 = 8.0;
+
+/// The empty-state hint (task 081): the muted note centered in the main
+/// pane while no document is open — it must not read as louder than a
+/// loading placeholder. It is a layer over the pane, not scrollable
+/// content: a fill height inside the scrollable would not resolve to
+/// the viewport, and the hint would sit at the top.
+fn empty_hint<'a, M: 'a>() -> Container<'a, M> {
+    Container::new(
+        text("No document open — open a file from the ⋮ menu").color(PENDING_PAGE_TEXT_COLOR),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+}
 
 /// One page: its image once rendered (with the search highlights
 /// overlaid when the page has matches), or a subtle loading indicator
@@ -459,7 +485,15 @@ mod tests {
         let pages = [rendered(2, 2)];
         let matches: &[Match] = &[];
         let search = SearchState::default();
-        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, &search, |_, _| (), |_| ());
+        let _pane = main_view(
+            &pages,
+            matches,
+            DEFAULT_ZOOM,
+            &search,
+            true,
+            |_, _| (),
+            |_| (),
+        );
     }
 
     #[test]
@@ -467,15 +501,32 @@ mod tests {
         let pages = [pending(2, 2)];
         let matches: &[Match] = &[];
         let search = SearchState::default();
-        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, &search, |_, _| (), |_| ());
+        let _pane = main_view(
+            &pages,
+            matches,
+            DEFAULT_ZOOM,
+            &search,
+            true,
+            |_, _| (),
+            |_| (),
+        );
     }
 
     #[test]
     fn main_view_without_pages() {
+        // No document: the pane's content is the empty-state hint.
         let pages: [PageState; 0] = [];
         let matches: &[Match] = &[];
         let search = SearchState::default();
-        let _pane = main_view(&pages, matches, DEFAULT_ZOOM, &search, |_, _| (), |_| ());
+        let _pane = main_view(
+            &pages,
+            matches,
+            DEFAULT_ZOOM,
+            &search,
+            false,
+            |_, _| (),
+            |_| (),
+        );
     }
 
     #[test]
@@ -483,7 +534,15 @@ mod tests {
         let pages = [rendered(1224, 1584), rendered(1224, 1584)];
         let matches = [match_on(0, 129.4), match_on(1, 128.1)];
         let search = SearchState::default();
-        let _pane = main_view(&pages, &matches, DEFAULT_ZOOM, &search, |_, _| (), |_| ());
+        let _pane = main_view(
+            &pages,
+            &matches,
+            DEFAULT_ZOOM,
+            &search,
+            true,
+            |_, _| (),
+            |_| (),
+        );
     }
 
     #[test]

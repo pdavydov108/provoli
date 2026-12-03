@@ -2141,3 +2141,25 @@ fn properties_popup_opens_and_closes() {
         "the re-press closed the popup"
     );
 }
+
+/// Task 081: with no document open, the main pane shows a centered
+/// muted hint pointing at the file menu; it is gone once a document
+/// opens.
+#[test]
+fn empty_state_hint() {
+    const HINT: &str = "No document open — open a file from the ⋮ menu";
+
+    // The empty app: the hint is in the main pane.
+    let app = App::new();
+    let mut sim = harness::view_simulator(&app);
+    assert!(sim.find(HINT).is_ok(), "the empty-state hint is shown");
+
+    // After a document opens, it is gone.
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(
+        sim.find(HINT).is_err(),
+        "the hint is gone with the document"
+    );
+}

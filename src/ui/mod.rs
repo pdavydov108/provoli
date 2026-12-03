@@ -1620,6 +1620,7 @@ impl App {
                 &self.pages,
                 self.search.matches(),
                 &self.search,
+                self.document().is_some(),
                 self.zoom,
                 self.current_page,
                 on_left_scroll,
@@ -1684,6 +1685,7 @@ fn panes_row<'a, M: 'a + Clone>(
     pages: &'a [PageState],
     matches: &'a [crate::core::search::Match],
     search: &'a SearchState,
+    has_document: bool,
     zoom: f32,
     current_page: usize,
     on_left_scroll: impl Fn(f32, f32) -> M + 'a,
@@ -1736,6 +1738,7 @@ fn panes_row<'a, M: 'a + Clone>(
                 matches,
                 zoom,
                 search,
+                has_document,
                 move |offset, viewport_height| scroll(offset, viewport_height),
                 move |change| zoom_change(change),
             ))
