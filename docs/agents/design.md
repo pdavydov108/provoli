@@ -1,0 +1,174 @@
+# Provoli Design
+
+Source of truth for Provoli's visual design: colors, type, spacing, and
+components. As-built reference (generated 2026-12-03) — when code and this
+file disagree, the code wins until a design task updates this file.
+
+## Principles
+
+- Dark, flat, minimal. No gradients, no shadows, no iconography library —
+  plain text glyphs are the icons.
+- Two-surface hierarchy: dark panes sit on a slightly lighter bar; floating
+  elements (chips, panels) are one more step lighter.
+- Neutral gray palette; the only chromatic color is the yellow search
+  highlight.
+- Compatible with COSMIC DE dark: neutral surfaces, no loud accents
+  (see Issue 1 — the default iced accent currently breaks this).
+
+## Colors
+
+All surfaces are neutral grays. Values and their defining constants:
+
+| Token / constant | Value | Role | Defined in |
+|---|---|---|---|
+| `PANE_COLOR` | `#242424` | Left and main pane background | `src/ui/mod.rs` |
+| `BAR_COLOR` | `#2e2e2e` | Menu bar background | `src/ui/menu_bar.rs` |
+| `PENDING_PAGE_COLOR` | `#2f2f2f` | Main pane loading placeholder fill | `src/ui/main_view.rs` |
+| `PENDING_THUMBNAIL_COLOR` | `#2f2f2f` | Thumbnail loading placeholder fill | `src/ui/left_view.rs` |
+| `COUNTER_COLOR` | `#3a3a3a` | Search result counter chip | `src/ui/main_view.rs` |
+| `PANEL_COLOR` | `#3a3a3a` | Properties popup panel | `src/ui/properties.rs` |
+| `CURRENT_THUMBNAIL_CHIP_COLOR` | `#3a3a3a` | Chip behind the current page number | `src/ui/left_view.rs` |
+| `TAB_ACTIVE_COLOR` | `#3a3a3a` (alias of the above) | Active mode-tab fill | `src/ui/left_view.rs` |
+| `PENDING_PAGE_TEXT_COLOR` | `#8f8f8f` | "Page N — loading…" note, main pane | `src/ui/main_view.rs` |
+| `PENDING_THUMBNAIL_TEXT_COLOR` | `#8f8f8f` | "Page N — loading…" note, thumbnails (intentional duplication) | `src/ui/left_view.rs` |
+| `THUMBNAIL_NUMBER_COLOR` | `#8f8f8f` | Page numbers under thumbnails | `src/ui/left_view.rs` |
+| `"No bookmarks yet"` hint | `#8f8f8f` | Bookmarks empty-state hint | `src/ui/left_view.rs` |
+| `CURRENT_THUMBNAIL_NUMBER_COLOR` | `#e0e0e0` | Current page number | `src/ui/left_view.rs` |
+| `TAB_ACTIVE_TEXT_COLOR` | `#e0e0e0` (alias of the above) | Active mode-tab glyph | `src/ui/left_view.rs` |
+| `HIGHLIGHT_COLOR` | `rgba(255, 255, 0, 0.5)` | Search match highlights (main pane only) | `src/ui/main_view.rs` |
+
+**Chrome — custom theme (task 080):** the app sets a custom iced `Theme`
+(`src/ui/theme.rs`, loaded once at boot), so the window background, all
+buttons, both text inputs, scrollbars, and the iced_aw menu dropdown
+render from a flat gray palette: background `#242424` (`PANE_COLOR`),
+text `#e0e0e0`, a neutral gray primary (`#4a4a4a`) for button fills, and
+the muted `#8f8f8f` for the unused state colors. When the system runs
+COSMIC DE in dark mode, its `background` and `accent` colors (parsed
+from `~/.config/cosmic/…` by `src/core/cosmic.rs`) substitute for the
+built-in background and primary; a light system, or missing and
+unparseable files, keep the built-in palette (Provoli stays dark).
+
+## Type
+
+- Font: iced default (system fonts via fontdb).
+- Base text size: iced default 16 px.
+- Fixed sizes in use:
+
+| Size | Used for |
+|---|---|
+| 11 px | Page numbers under thumbnails |
+| 12 px | Thumbnail loading note |
+| 14 px | Search counter; properties labels |
+| 16 px | Everything default; main-pane loading note; properties values |
+| 16 px | Mode-tab glyphs (`TAB_GLYPH_SIZE`) |
+| 20 px | File-menu trigger glyph `⋮` |
+
+## Spacing & geometry
+
+| Constant | Value | Role |
+|---|---|---|
+| `BAR_HEIGHT` | 40 px | Menu bar controls height |
+| `BAR_PADDING` | 10 px | Menu bar padding |
+| `PANE_ROW_SPACING` | 10 px | Gap between the two panes |
+| `PANE_DIVIDER_LEEWAY` | 8 px | Divider hit area, each side |
+| `PAGE_SPACING` | 10 px | Between pages, main pane |
+| `THUMBNAIL_SPACING` | 10 px | Between thumbnail entries, left pane |
+| `THUMBNAIL_NUMBER_GAP` | 2 px | Thumbnail → page number |
+| `THUMBNAIL_NUMBER_HEIGHT` | 14 px | Fixed height of the number line |
+| `TAB_HEIGHT` | 28 px | Mode-tabs row |
+| `TAB_SPACING` | 4 px | Between tabs |
+| `TAB_CONTENT_SPACING` | 8 px | Tabs row → pane content |
+| `BOOKMARK_SPACING` | 4 px | Bookmark/outline rows |
+| `COUNTER_PADDING` | 8 px | Search counter chip |
+| `PANEL_PADDING` | 12 px | Properties panel |
+| `ROW_SPACING` | 4 px | Properties rows |
+| `DOTS_PADDING` | [14, 6] px | File-menu trigger click zone |
+| `FILE_MENU_WIDTH` / `FILE_MENU_SPACING` | 200 px / 5 px | Dropdown |
+
+Fixed element widths: search field 200 px, jump-to-page field 120 px,
+properties panel 360 px (labels 90 px). Left pane: default 160 px, minimum
+80 px, width stored per document (ratio measured against a 1280 px
+reference window).
+
+## Components
+
+**Menu bar** (40 px + 10 px padding): file menu trigger `⋮` (plain text, not
+a button) with a 200 px dropdown ("Open file…", up to 5 recents, "Document
+properties…" while a document is open) · zoom cluster `+` `−` `100%` (fixed
+labels, current zoom not shown) · search: toggle button when closed;
+field + `Aa` case toggle + `‹` `›` step + `×` close when open · jump-to-page
+field, right-aligned, mirrors `current / total`.
+
+**Left pane** (160 px default): mode-tabs row with three equal-width tabs —
+`▦` Pages, `★` Bookmarks, `☰` Outline; the active tab gets the `#3a3a3a`
+fill and bright glyph, inactive tabs are unstyled iced default buttons.
+Content per mode: page thumbnails with 11 px page numbers (current page
+bright on a chip) · Bookmarks: fill-width "+ Add current page" button, rows
+of title / "p. N" / `×` remove, or the "No bookmarks yet" hint · Outline:
+title / "p. N" rows, or the "No bookmarks" note.
+
+**Main pane**: pages as a continuous vertical column (10 px gaps); a pending
+page reserves its exact pixel size with a `#2f2f2f` fill and centered
+"Page N — loading…" note; search matches get translucent yellow rectangles;
+while search is open, a `#3a3a3a` counter chip floats in the top-left corner
+("N of M results" / "no results").
+
+**Properties popup**: invisible full-viewport backdrop (any press closes),
+panel anchored below the menu bar, left-aligned, 360 px wide, label/value
+rows, missing values shown as `—`. No title, no close button.
+
+**Divider**: iced `pane_grid` split, 10 px gap, draggable, width persisted
+per document.
+
+## States
+
+- **Default / hover / focus**: iced defaults only (blue-purple accent,
+  default focus ring).
+- **Loading**: pending page/thumbnail placeholders (see above).
+- **Empty**: with no document, both panes are blank — no hint, no
+  affordance; the only way in is the `⋮` menu. Jump field shows the
+  "page / total" placeholder and does nothing. Bookmarks mode shows "No
+  bookmarks yet"; Outline mode shows "No bookmarks".
+- **Error**: no in-UI error state. Open/render/search failures are logged
+  (`tracing`) and the app stays in the previous/empty state.
+- **Disabled**: no control ever renders a disabled state; zoom, search and
+  jump controls are pressable (silent no-ops) before a document is open.
+
+## Known issues
+
+Tracked here until fixed by design tasks 080–084 (in `tasks/backlog/`);
+each lists its task. When a task lands, mark its entry fixed (strikethrough).
+
+1. ~~**Default-theme accent clashes with the palette.** All buttons and text
+   inputs render with iced's default blue-purple chrome while every custom
+   surface is flat gray (screenshot: menu-bar buttons; left-pane inactive
+   tabs). No custom `Theme` is set.~~ — fixed by task 080 (custom theme,
+   `src/ui/theme.rs`).
+2. ~~**Mode-tab emphasis is inverted.** The active tab is a muted `#3a3a3a`
+   gray while inactive tabs render as the default blue buttons — inactive
+   tabs stand out more than the active one. The Bookmarks tab's `★` glyph
+   is not visible in the screenshot (possible missing font glyph), leaving a
+   solid blue square.~~ — fixed by task 080 (inactive tabs are now
+   fill-less with the muted glyph; the active tab's chip is the pane's only
+   highlight).
+3. **No-document state has no affordance.** A blank window; nothing tells
+   the user to open a file. — task 081
+4. **Jump field placeholder is literal template text** ("page / total")
+   rather than guidance, and the field is a dead control without a document. — task 082
+5. **Zoom state is invisible.** `+`/`−`/`100%` are fixed labels; the current
+   scale (default 200 %) is shown nowhere. — task 083
+6. **Contrast below 4.5:1 for the loading notes.** `#8f8f8f` on the
+   `#2f2f2f` placeholder fill measures ≈ 4.1:1 (both the 12 px thumbnail
+   note and the 16 px main-pane note). `#8f8f8f` on the `#242424` pane
+   (numbers, hints) measures ≈ 4.8:1 and passes. — task 082
+7. **Properties popup has no title or close affordance.** The invisible
+   backdrop means users must guess that a click anywhere closes it; the
+   panel content is also un-titled. — task 082
+8. **The open document's name appears nowhere.** The window title stays
+   "Provoli"; nothing in the UI labels the current file. — task 084
+9. ~~**Icon-only controls carry ambiguous accessible names.** `⋮`, `+`, `−`,
+   `‹`, `›`, `×`, the tab glyphs, and the row `×` are single glyphs with no
+   tooltip or label; meaning rests on position.~~ — theme side fixed by
+   task 080 (no chromatic chrome behind the glyphs; the tab glyphs now
+   render in the muted gray and read as icons); the tooltip side stays
+   deferred.

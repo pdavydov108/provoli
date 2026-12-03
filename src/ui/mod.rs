@@ -4,6 +4,7 @@ mod left_view;
 mod main_view;
 pub(crate) mod menu_bar;
 pub(crate) mod properties;
+pub mod theme;
 
 pub use left_view::current_thumbnail_number_id;
 pub use menu_bar::{jump_field_id, search_field_id};

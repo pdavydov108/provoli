@@ -54,6 +54,10 @@ const TAB_ACTIVE_COLOR: iced::Color = CURRENT_THUMBNAIL_CHIP_COLOR;
 /// The active mode tab's glyph color (task 069): the same bright color
 /// as the current page's number.
 const TAB_ACTIVE_TEXT_COLOR: iced::Color = CURRENT_THUMBNAIL_NUMBER_COLOR;
+/// The inactive mode tab's glyph color (task 080): the muted gray, so an
+/// inactive tab reads neutral — never louder than the active tab's chip
+/// and bright glyph.
+const TAB_INACTIVE_TEXT_COLOR: iced::Color = THUMBNAIL_NUMBER_COLOR;
 
 /// The [`Id`](iced::widget::Id) of the chip behind the current page's
 /// number (task 061), used to find the highlight in the tests.
@@ -200,8 +204,10 @@ fn tab_glyph(tab: LeftMode) -> &'static str {
     }
 }
 
-/// A mode tab's style: the active tab's highlight, else the button's
-/// default.
+/// A mode tab's style: the active tab's highlight, else a neutral
+/// style — no fill, the muted glyph (task 080): the default style's
+/// black text is invisible on the dark pane, and the default theme's
+/// accent would read louder than the active tab.
 fn tab_style(active: bool) -> ButtonStyle {
     if active {
         ButtonStyle {
@@ -210,7 +216,10 @@ fn tab_style(active: bool) -> ButtonStyle {
             ..ButtonStyle::default()
         }
     } else {
-        ButtonStyle::default()
+        ButtonStyle {
+            text_color: TAB_INACTIVE_TEXT_COLOR,
+            ..ButtonStyle::default()
+        }
     }
 }
 

@@ -4,8 +4,13 @@ fn main() -> iced::Result {
         .init();
     tracing::info!("provoli started");
 
+    // The theme is static (task 080): the COSMIC files are read once,
+    // before the window exists.
+    let theme = provoli::ui::theme::app_theme();
+
     iced::application(provoli::app::boot, provoli::app::update, provoli::app::view)
         .title("Provoli")
+        .theme(move |_: &provoli::ui::App| theme.clone())
         // The window opens at the stored layout (task 063): its size and
         // position are set in the initial window settings, before the window
         // exists — a post-create resize or move would be lost to the

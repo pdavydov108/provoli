@@ -3,6 +3,7 @@
 //! The core never references UI types; the UI calls core functions.
 
 pub mod bookmarks;
+pub mod cosmic;
 pub mod open;
 pub mod properties;
 pub mod recents;
