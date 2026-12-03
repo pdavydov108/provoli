@@ -324,34 +324,39 @@ fn duplicate_request_is_ignored() {
     );
 }
 
-/// Task 057: scrolling through the document keeps the rendered set
-/// bounded — the pages the viewports leave behind are evicted back to
-/// the pending placeholder, and a scroll back there renders them again.
-#[test]
-fn long_scroll_bounds_rendered() {
-    let mut harness = harness::Harness::boot("many-pages.pdf");
-    harness::feed_task(&mut harness.app, harness.boot_task);
-    let all = harness.app.page_tops(Pane::Main).len();
-
-    // Scroll to the bottom in steps, feeding each report's render task.
-    // Each wheel starts a fresh simulation at the top of the content, so
-    // the pixel value is the offset the pane reports: 5000, 10000, and
-    // the clamped bottom.
+/// Scroll to the bottom of the document in steps, feeding each
+/// report's render task: the descent setup for the keep-window bound
+/// tests. Each wheel starts a fresh simulation at the top of the
+/// content, so the pixel value is the offset the pane reports: 5000,
+/// 10000, and the clamped bottom. Returns the final offset.
+fn descend_to_bottom(app: &mut App) -> f32 {
     let mut offset = 0.0;
     for pixels in [5000.0, 10_000.0, 20_000.0] {
-        let (new_offset, viewport_height) =
-            harness::wheel_scrolled(&harness.app, Pane::Main, pixels);
+        let (new_offset, viewport_height) = harness::wheel_scrolled(app, Pane::Main, pixels);
         offset = new_offset;
         let task = app::update(
-            &mut harness.app,
+            app,
             Message::Scrolled {
                 pane: Pane::Main,
                 offset,
                 viewport_height,
             },
         );
-        harness::feed_task(&mut harness.app, task);
+        harness::feed_task(app, task);
     }
+    offset
+}
+
+/// Task 057: scrolling to the bottom of the document keeps the
+/// rendered set bounded — the pages the viewports leave behind are
+/// evicted back to the pending placeholder.
+#[test]
+fn descent_to_bottom_bounds_rendered() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let all = harness.app.page_tops(Pane::Main).len();
+
+    let offset = descend_to_bottom(&mut harness.app);
     let top = harness
         .app
         .page_at_offset(Pane::Main, offset)
@@ -368,6 +373,16 @@ fn long_scroll_bounds_rendered() {
         harness.app.pages_rendered(),
         bottom_bound
     );
+}
+
+/// Task 057: scrolling back to the top after a descent renders the
+/// evicted pages again, bounding the rendered set from the top.
+#[test]
+fn return_scroll_bounds_rendered() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let all = harness.app.page_tops(Pane::Main).len();
+    descend_to_bottom(&mut harness.app);
 
     // Scroll back to the top: the evicted top pages are requested again
     // and render.
