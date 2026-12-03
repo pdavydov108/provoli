@@ -1457,7 +1457,9 @@ impl App {
         self.current_page
     }
 
-    /// The main pane's render scale (task 059).
+    /// The main pane's render scale (task 059). `pub` (not the Plan's
+    /// `pub(crate)`, task 059) because the UI integration tests read it
+    /// from outside the crate, as the other state accessors they use.
     pub fn zoom(&self) -> f32 {
         self.zoom
     }
@@ -1498,15 +1500,19 @@ impl App {
     /// so the old-scale images and requested set go with the old
     /// geometry — re-requests the renders the pane's viewport names at
     /// the new scale, and returns them with the offset that puts the
-    /// current page's top in view. Top-aligned, the panes' sync
-    /// convention: a centered offset's confirmation report would name the
-    /// page above and desync the panes (see `center_on`). The left pane
-    /// is untouched — it never zooms.
+    /// current page's top in view and the document itself, so the
+    /// caller's render task needs no second lookup. Top-aligned, the
+    /// panes' sync convention: a centered offset's confirmation report
+    /// would name the page above and desync the panes (see `center_on`).
+    /// The left pane is untouched — it never zooms.
     ///
     /// `None` while no document is loaded, or while the change leaves the
     /// scale where it is (a step at a clamp, a 100% that is already at
     /// 100%): nothing changed, nothing to re-render or re-position.
-    pub fn set_zoom(&mut self, change: Zoom) -> Option<(Vec<usize>, f32)> {
+    pub fn set_zoom(
+        &mut self,
+        change: Zoom,
+    ) -> Option<(Vec<usize>, f32, Arc<crate::core::open::Document>)> {
         let target = match change {
             Zoom::In => (self.zoom + ZOOM_STEP).min(MAX_ZOOM),
             Zoom::Out => (self.zoom - ZOOM_STEP).max(MIN_ZOOM),
@@ -1523,7 +1529,7 @@ impl App {
         self.current_page = current;
         let offset = self.page_tops(Pane::Main)[current];
         let pages = self.request_rendering(Pane::Main, offset, self.viewport(Pane::Main));
-        Some((pages, offset))
+        Some((pages, offset, document))
     }
 
     /// Full window layout: menu bar on top, left and main panes below,
@@ -3650,7 +3656,7 @@ mod tests {
         let _ = app.on_scrolled(Pane::Main, tops[5], 800.0);
         assert_eq!(app.current_page(), 5);
 
-        let (pages, offset) = app.set_zoom(Zoom::Out).expect("the scale moves");
+        let (pages, offset, _) = app.set_zoom(Zoom::Out).expect("the scale moves");
 
         // The main pages are re-prepared at 1.75: the page height
         // scales, the spacing does not, and the offset names the
@@ -3684,7 +3690,7 @@ mod tests {
         // names just the page at the offset — still re-requested, since
         // the re-prepare cleared the requested set.
         let mut app = many_pages_app()?;
-        let (pages, offset) = app.set_zoom(Zoom::In).expect("the scale moves");
+        let (pages, offset, _) = app.set_zoom(Zoom::In).expect("the scale moves");
         assert_eq!(offset, 0.0, "the current page is still the first");
         assert_eq!(pages, vec![0, 1, 2], "the first page plus the buffer");
         Ok(())

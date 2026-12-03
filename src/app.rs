@@ -395,7 +395,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Zoom { change } => {
-            let Some((pages, offset)) = app.set_zoom(change) else {
+            let Some((pages, offset, doc)) = app.set_zoom(change) else {
                 // No document, or the scale did not move (a step at a
                 // clamp, a 100% that is already at 100%).
                 return Task::none();
@@ -408,15 +408,11 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // report names that same page, so it dedupes (no sync loop);
             // a stale-geometry report that lands before the command is
             // the same self-healing race as a document change.
+            // The viewport's pages re-render at the new scale (the
+            // document is part of `set_zoom`'s result — it cannot be
+            // absent here).
             let scroll = command_scroll(ui::Pane::Main.id(), offset);
-            match app.document() {
-                // `set_zoom` returned, so a document is loaded; its
-                // viewport's pages re-render at the new scale.
-                Some(doc) => {
-                    Task::batch([scroll, render_task(doc, ui::Pane::Main, app.zoom(), pages)])
-                }
-                None => scroll,
-            }
+            Task::batch([scroll, render_task(doc, ui::Pane::Main, app.zoom(), pages)])
         }
         Message::JumpField { text } => {
             // The field shows the typed text until a submit or a scroll

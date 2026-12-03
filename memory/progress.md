@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-03 — task 074: 059 review finisher
+Closed all five items the 059 review deferred:
+- Zoom arm: the unreachable `None => scroll` branch is gone — with the old `set_zoom` return, dropping it would have needed an `expect` (hard rule), so `set_zoom` now returns the document's `Arc` with the pages and offset (`Option<(Vec<usize>, f32, Arc<Document>)>`), making the invariant explicit in the type; the arm is a plain `Task::batch`. The two `set_zoom` unit tests that destructure the result gained a `_` (the third call site uses `let _ =`).
+- `view`'s doc: already met — task 060's rewrite added "the main pane's zoom buttons" (verified at commit 2d017b5; absent at 059's d9ae773). No change.
+- `zoom_keeps_current_page` comment: fixed — of the boot's pages 0..=2, only page 0 is out of range; pages 1 and 2 are inside the ±2 buffer and are re-requested (the re-prepare cleared the requested set).
+- `zoom()`: kept `pub` (not the Plan's `pub(crate)`) — the UI integration tests read it from outside the crate, the established pattern for the accessors they use; recorded in its doc.
+- render.rs test comment: `PAGE_SCALE` (removed in 059) → "the user's zoom (default 2.0, task 059)"; the same sentence's stale "main.rs's" → "app.rs's".
+
 ## 2026-12-03 — task 073: 058 review finisher
 Closed both items the 058 review deferred:
 - Mid-load screenshot re-captured (the screen was unlocked this session): `/tmp/opencode/shots/Screenshot_2026-12-03_09-17-17.png` — page 1 rendered in the main pane, thumbnails 1 and 3 rendered around thumbnail 2's still-pending numbered placeholder (completion order, task 056). Recorded as 058's "Screenshot 5"; 058's acceptance item 4 checked. The launch recorded into the user's real recents; the `large.pdf` entry removed afterwards (058's precedent).

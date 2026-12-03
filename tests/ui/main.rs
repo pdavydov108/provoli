@@ -1682,7 +1682,9 @@ fn zoom_keeps_current_page() {
 
     // At 2.25, page 3's top is 3 * (1782 + 10), and the viewport shows
     // page 3 alone: the request is that page ± the render buffer. The
-    // boot's pages (0..=2) are out of range now and do not come back.
+    // re-prepare cleared the requested set, so even the buffer's pages
+    // are new; of the boot's pages (0..=2), only page 0 is out of range
+    // now and does not come back.
     assert_eq!(page_indices(&rendered), BTreeSet::from([1, 2, 3, 4, 5]));
 }
 
