@@ -245,6 +245,12 @@ impl SearchState {
         document: Option<&crate::core::open::Document>,
     ) {
         self.case_sensitive = case_sensitive;
+        // A closed field holds no query. The field is only rendered while
+        // open, so this guard keeps the invariant airtight for any future
+        // caller.
+        if !self.open {
+            return;
+        }
         self.run(document);
     }
 
@@ -2634,6 +2640,12 @@ mod tests {
         // Closing keeps the flag: it is a setting, not query state.
         state.toggle();
         assert!(state.case_sensitive(), "the flag survives closing");
+
+        // The closed field: the flag is set either way, but the re-run
+        // is guarded — it holds no query, so the matches stay empty.
+        state.set_case_sensitive(false, Some(&document));
+        assert!(!state.case_sensitive(), "the flag is set while closed");
+        assert!(state.matches().is_empty(), "a closed field re-runs nothing");
         Ok(())
     }
 
