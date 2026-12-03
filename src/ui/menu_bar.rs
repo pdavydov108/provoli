@@ -6,9 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
+use iced::widget::button::Style as ButtonStyle;
 use iced::widget::tooltip::Position;
 use iced::widget::{Button, Container, Row, Space, TextInput, button, container, text, tooltip};
-use iced::{Alignment, Color, Length};
+use iced::{Alignment, Background, Color, Length};
 use iced_aw::menu::{Item, Menu, MenuBar};
 
 use super::{App, SearchStep, Zoom, pane_style};
@@ -151,11 +152,12 @@ fn file_menu<'a, M: 'a + Clone>(
 
 /// The search's "Aa" match-case toggle (task 071): pressed, it reports
 /// the flag's new state — case-insensitive while off. Highlighted while
-/// matching distinguishes case (the default, the bar's usual button
-/// style), neutral while off: iced's `Toggler` would show the state too,
-/// but its label is drawn, not a `Text` child, so the UI tests could not
-/// find or press it. The toggle is icon-only, so its tooltip names it
-/// (task 085).
+/// matching distinguishes case, neutral while off: iced's `Toggler` would
+/// show the state too, but its label is drawn, not a `Text` child, so the
+/// UI tests could not find or press it. The highlight is the pane's
+/// neutral chip, not the accent (task 086), so the Search toggle stays
+/// the view's only accent action. The toggle is icon-only, so its tooltip
+/// names it (task 085).
 fn case_toggle<'a, M: 'a + Clone>(
     case_sensitive: bool,
     on_case_sensitive: impl Fn(bool) -> M + 'a,
@@ -163,16 +165,31 @@ fn case_toggle<'a, M: 'a + Clone>(
     tooltip(
         Button::new(text(CASE_TOGGLE_LABEL))
             .on_press(on_case_sensitive(!case_sensitive))
-            .style(move |theme, status| {
-                if case_sensitive {
-                    iced::widget::button::primary(theme, status)
-                } else {
-                    iced::widget::button::secondary(theme, status)
-                }
-            }),
+            .style(move |theme, status| case_toggle_style(case_sensitive, theme, status)),
         text(CASE_TOGGLE_TOOLTIP),
         Position::Top,
     )
+}
+
+/// The "Aa" toggle's style (task 086): a neutral (secondary) button, not
+/// the accent. It keeps task 071's on/off signal without the accent —
+/// while case-matching is on, the secondary base carries the pane's
+/// highlight chip, so the toggle reads engaged; while off, it is plain
+/// secondary.
+fn case_toggle_style(
+    case_sensitive: bool,
+    theme: &iced::Theme,
+    status: iced::widget::button::Status,
+) -> ButtonStyle {
+    let base = iced::widget::button::secondary(theme, status);
+    if case_sensitive {
+        ButtonStyle {
+            background: Some(Background::Color(super::HIGHLIGHT_COLOR)),
+            ..base
+        }
+    } else {
+        base
+    }
 }
 
 /// The main pane's zoom buttons (task 059): `+` grows the scale by a
@@ -184,20 +201,27 @@ fn case_toggle<'a, M: 'a + Clone>(
 fn zoom_buttons<'a, M: 'a + Clone>(zoom: f32, on_zoom: impl Fn(Zoom) -> M + 'a) -> Row<'a, M> {
     // The scale is always a whole multiple of 25 % (step 0.25, min 0.5),
     // so no rounding is needed. The buttons are icon-only, so their
-    // tooltips name them (task 085).
+    // tooltips name them (task 085); zooming is a complementary action, so
+    // they read neutral (secondary), not the accent (task 086).
     Row::new()
         .push(tooltip(
-            button(text("+")).on_press(on_zoom(Zoom::In)),
+            button(text("+"))
+                .on_press(on_zoom(Zoom::In))
+                .style(iced::widget::button::secondary),
             text("Zoom in"),
             Position::Top,
         ))
         .push(tooltip(
-            button(text("−")).on_press(on_zoom(Zoom::Out)),
+            button(text("−"))
+                .on_press(on_zoom(Zoom::Out))
+                .style(iced::widget::button::secondary),
             text("Zoom out"),
             Position::Top,
         ))
         .push(tooltip(
-            button(text(format!("{:.0}%", zoom * 100.0))).on_press(on_zoom(Zoom::Reset)),
+            button(text(format!("{:.0}%", zoom * 100.0)))
+                .on_press(on_zoom(Zoom::Reset))
+                .style(iced::widget::button::secondary),
             text("Reset zoom to 100%"),
             Position::Top,
         ))
@@ -294,18 +318,26 @@ fn open_search<'a, M: 'a + Clone>(
             app.search().case_sensitive(),
             on_case_sensitive,
         ))
+        // The result steps and the close are complementary actions, so
+        // they read neutral (secondary), not the accent (task 086).
         .push(tooltip(
-            button(text("‹")).on_press(on_step(SearchStep::Previous)),
+            button(text("‹"))
+                .on_press(on_step(SearchStep::Previous))
+                .style(iced::widget::button::secondary),
             text("Previous result"),
             Position::Top,
         ))
         .push(tooltip(
-            button(text("›")).on_press(on_step(SearchStep::Next)),
+            button(text("›"))
+                .on_press(on_step(SearchStep::Next))
+                .style(iced::widget::button::secondary),
             text("Next result"),
             Position::Top,
         ))
         .push(tooltip(
-            button(text("×")).on_press(on_toggle()),
+            button(text("×"))
+                .on_press(on_toggle())
+                .style(iced::widget::button::secondary),
             text("Close search"),
             Position::Top,
         ))

@@ -1791,6 +1791,11 @@ pub(crate) fn parse_jump_page(text: &str) -> Option<usize> {
 
 /// Background color of the side and main panes.
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
+/// The pane's highlight fill: brighter than the pane, so a highlighted
+/// element reads as a chip. Shared by the current page's number chip
+/// (task 061), the active mode tab (task 069), and the search's engaged
+/// "Aa" toggle (task 086), so the pane's highlights read consistently.
+pub(crate) const HIGHLIGHT_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
 /// The main pane's render scale when a document loads (task 059, 1.0 =
 /// 72 dpi): `App::new`'s default and `App::load`'s placeholders.
 pub(crate) const DEFAULT_ZOOM: f32 = 2.0;

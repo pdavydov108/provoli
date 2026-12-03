@@ -326,11 +326,15 @@ fn panel<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Container<'a, 
     // The header: the title on the left, the close button on the right.
     // The button's press is the primary close; the backdrop's press (the
     // panel's parent mouse area) is the secondary path.
+    // The close is a complementary action, so it reads neutral
+    // (secondary), not the accent (task 086).
     let header = Row::new()
         .push(text(PANEL_TITLE).size(PANEL_TITLE_SIZE))
         .push(Space::new().width(Length::Fill))
         .push(tooltip(
-            button(text(CLOSE_GLYPH)).on_press(close),
+            button(text(CLOSE_GLYPH))
+                .on_press(close)
+                .style(iced::widget::button::secondary),
             text(CLOSE_TOOLTIP),
             Position::Top,
         ));

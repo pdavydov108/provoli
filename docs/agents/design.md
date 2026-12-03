@@ -52,6 +52,17 @@ render from it instead of iced's blue-purple default. Two sources:
   reference machine). A light system, or missing/unparseable files,
   keep the built-in palette (Provoli stays dark).
 
+**Button style — one accent action per view (task 086):** the palette
+primary (the system accent) is reserved for the view's single main
+action. Only the menu bar's **Search** toggle uses the default
+(primary) class; every other menu-bar button — the zoom cluster
+(`+` `−` scale label), the search's `Aa` `‹` `›` `×` — and the
+close/remove `×` controls (the properties panel, the bookmark rows) use
+iced's `button::secondary` (a neutral fill derived from the background,
+never the accent). The search's `Aa` keeps its on/off signal without
+the accent: case-matching on carries the pane's neutral
+`HIGHLIGHT_COLOR` chip, off is plain secondary.
+
 ## Type
 
 - Font: iced default (system fonts via fontdb).
@@ -109,7 +120,7 @@ scale-label button showing the current scale as a whole percentage
 button when closed;
 field + `Aa` case toggle + `‹` `›` step + `×` close when open · jump-to-page
 field, right-aligned, mirrors `current / total`, placeholder
-"Go to page…" (task 082).
+"Go to page…" (task 082). The bar's buttons are neutral (secondary) except the Search toggle, which keeps the accent (primary) — one accent action per view; the search's `Aa` carries a neutral `HIGHLIGHT_COLOR` chip while case-matching is on (task 086).
 
 **Left pane** (160 px default): mode-tabs row with three equal-width tabs —
 `▦` Pages, `★` Bookmarks, `☰` Outline; the active tab gets the `#3a3a3a`
@@ -117,7 +128,7 @@ fill and bright glyph; inactive tabs are fill-less with the muted glyph
 (task 080) — the active chip is the pane's only highlight.
 Content per mode: page thumbnails with 11 px page numbers (current page
 bright on a chip) · Bookmarks: fill-width "+ Add current page" button, rows
-of title / "p. N" / `×` remove, or the "No bookmarks yet" hint · Outline:
+of title / "p. N" / `×` remove (neutral secondary, task 086), or the "No bookmarks yet" hint · Outline:
 title / "p. N" rows, or the "No bookmarks" note.
 
 **Main pane**: pages as a continuous vertical column (10 px gaps); a pending
@@ -132,7 +143,7 @@ menu" (`PENDING_PAGE_TEXT_COLOR`, task 081).
 panel anchored below the menu bar, left-aligned, 360 px wide, label/value
 rows, missing values shown as `—`. A header row carries the
 "Document properties" title and an `×` close button in the top right
-(task 082); the backdrop's press remains the secondary close path.
+(task 082); the `×` is neutral secondary (task 086); the backdrop's press remains the secondary close path.
 
 **Divider**: iced `pane_grid` split, 10 px gap, draggable, width persisted
 per document.
@@ -140,8 +151,9 @@ per document.
 ## States
 
 - **Default / hover / focus**: the custom theme (task 080) — button
-  fills use the palette primary (the system accent when COSMIC is
-  loaded); iced's default focus ring.
+  fills are neutral secondary, except the Search toggle, which
+  uses the palette primary (the system accent when COSMIC is
+  loaded); iced's default focus ring (task 086).
 - **Loading**: pending page/thumbnail placeholders (see above).
 - **Empty**: with no document, the main pane shows a centered muted
   hint pointing at the `⋮` menu (task 081); the left pane is still
@@ -208,6 +220,7 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    the ⋮, the zoom cluster, the search controls, the properties `×`,
    the mode tabs, and the bookmark-row `×` — carries a tooltip with its
    meaning; iced's default top position, snapped to stay on-screen);
-   the menu-bar buttons keep the palette primary fill (the system
-   accent on COSMIC systems) — open decision: a neutral button style
-   for them (see Colors → Chrome).
+   button-style side fixed by task 086 (only the Search toggle keeps
+   the palette primary/accent; the zoom cluster, the search's `Aa`
+   `‹` `›` `×`, and the close/remove `×` controls are neutral
+   secondary — one accent action per view, see Colors → Chrome).

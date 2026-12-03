@@ -39,8 +39,10 @@ const THUMBNAIL_NUMBER_COLOR: iced::Color = PENDING_THUMBNAIL_TEXT_COLOR;
 /// current page's entry stands out from the others.
 const CURRENT_THUMBNAIL_NUMBER_COLOR: iced::Color = iced::Color::from_rgb8(0xe0, 0xe0, 0xe0);
 /// The fill of the chip behind the current page's number (task 061):
-/// brighter than the pane, so the chip reads as a highlight.
-const CURRENT_THUMBNAIL_CHIP_COLOR: iced::Color = iced::Color::from_rgb8(0x3a, 0x3a, 0x3a);
+/// brighter than the pane, so the chip reads as a highlight. The pane's
+/// shared highlight fill (also the active tab's fill and the search's
+/// engaged "Aa" toggle, task 086).
+const CURRENT_THUMBNAIL_CHIP_COLOR: iced::Color = super::HIGHLIGHT_COLOR;
 /// The height of the mode tabs row (task 069).
 const TAB_HEIGHT: f32 = 28.0;
 /// The spacing between the mode tabs (task 069).
@@ -334,9 +336,12 @@ fn user_bookmark_row<'a, M: 'a + Clone>(
     on_remove: M,
 ) -> iced::Element<'a, M> {
     // The row is icon-only where it matters, so the × names itself on
-    // hover (task 085).
+    // hover (task 085). A remove is a complementary action, so it reads
+    // neutral (secondary), not the accent (task 086).
     let remove = tooltip(
-        Button::new(text("×")).on_press(on_remove),
+        Button::new(text("×"))
+            .on_press(on_remove)
+            .style(iced::widget::button::secondary),
         text("Remove bookmark"),
         Position::Top,
     );

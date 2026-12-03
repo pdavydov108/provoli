@@ -2279,8 +2279,13 @@ fn tooltips_render_on_hover_and_clear_on_leave() {
     let app = App::new();
     let mut sim = harness::view_simulator(&app);
     let theme = provoli::ui::theme::app_theme();
-    let hash_file = std::env::temp_dir().join("provoli-tooltip-test-hash");
-    let _ = std::fs::remove_file(&hash_file);
+    // `Snapshot::matches_hash` derives its real path as
+    // `<base>-<renderer>.sha256`, so a stale hash left by a previous run
+    // (a different process) could be compared against the baseline. A
+    // per-process base name guarantees a fresh baseline; the cleanup
+    // removes the derived file.
+    let hash_base = format!("provoli-tooltip-{}-hash", std::process::id());
+    let hash_file = std::env::temp_dir().join(&hash_base);
     let baseline = sim.snapshot(&theme).expect("snapshot");
     assert!(baseline.matches_hash(&hash_file).expect("hash"));
     for control in ["⋮", "▦", "★", "☰"] {
@@ -2307,7 +2312,21 @@ fn tooltips_render_on_hover_and_clear_on_leave() {
             "leaving {control} restores the baseline frame"
         );
     }
-    let _ = std::fs::remove_file(&hash_file);
+    remove_temp_files_prefixed(&hash_base);
+}
+
+/// Remove every file in the temp dir whose name starts with `prefix` —
+/// the `<prefix>-<renderer>.sha256` hash file a `Snapshot::matches_hash`
+/// call leaves behind (its real path is derived from the base name).
+fn remove_temp_files_prefixed(prefix: &str) {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Task 085: every icon-only control is wrapped in a tooltip; the
