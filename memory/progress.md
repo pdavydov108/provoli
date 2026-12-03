@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-03 — task 073: 058 review finisher
+Closed both items the 058 review deferred:
+- Mid-load screenshot re-captured (the screen was unlocked this session): `/tmp/opencode/shots/Screenshot_2026-12-03_09-17-17.png` — page 1 rendered in the main pane, thumbnails 1 and 3 rendered around thumbnail 2's still-pending numbered placeholder (completion order, task 056). Recorded as 058's "Screenshot 5"; 058's acceptance item 4 checked. The launch recorded into the user's real recents; the `large.pdf` entry removed afterwards (058's precedent).
+- `pending_page_shows_its_number`'s "in both panes" claim made airtight: iced_test 0.14 has no `find_all`/descendant selectors (verified in the locked registry sources — `Simulator::find` only; `iced_selector` = exact text, `id`, `is_focused`), so counting candidates was impossible. Instead the test makes the panes' pending sets diverge — wheel main to page 5's top (left pane's request stays the boot's → the left pane's first pending number exists only in the left pane → pinning it), then feed the left pane's own report (the sync confirmation, `ui_scroll_sync`'s pattern → main's first pending number exists only in the main pane → pinning it). The pending numbers are derived from the fed render messages (`first_pending` helper) with the divergence inequalities asserted, so a geometry change fails loudly. Both pins verified non-vacuous by probe (reverted byte-exact): a wrong left-pane number fails the left assertion; a wrong main-pane number fails the main assertion — exactly the one-pane regression 058's NIT described.
+
 ## 2026-12-03 — task 072: 057 review finisher
 Closed all four items the 057 review deferred:
 - Drop-on-arrival pinned: `evict_drops_a_render_that_arrives_past_the_keep_window` — an in-flight render survives the report's eviction (eviction only drops rendered pages), but on arrival `complete_page` + the render arm's `evict_offscreen` drops it: `image: None`, un-requested; scrolling back requests it again (`render == [0]`).

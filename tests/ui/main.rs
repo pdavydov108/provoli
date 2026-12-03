@@ -44,6 +44,14 @@ fn thumbnail_indices(messages: &[Message]) -> BTreeSet<usize> {
         .collect()
 }
 
+/// The first 0-based index not in `rendered`: the first page the pane
+/// has not yet rendered — its first pending page.
+fn first_pending(rendered: &BTreeSet<usize>) -> usize {
+    (0..)
+        .find(|&index| !rendered.contains(&index))
+        .expect("a finite document has a first pending page")
+}
+
 /// The jump-to-page field's content in the app's view (task 060):
 /// whatever text the field currently shows.
 fn jump_field_content(app: &App) -> String {
@@ -431,23 +439,96 @@ fn large_fixture_renders_incrementally() {
 
 /// Task 058: the pending placeholder names the page still loading (its
 /// 1-based number), in both panes — the bare "Loading…" note is gone.
+///
+/// The panes draw the identical "Page N — loading…" text, so a `find`
+/// for one number proves only that *some* pane shows it. To pin each
+/// pane, the test makes the panes' pending sets diverge: the boot
+/// request leaves both panes pending from the same page on; scrolling
+/// the main pane down advances only its request, so the left pane's
+/// first pending number then exists only in the left pane; the left
+/// pane's own report (the sync command's confirmation) advances its
+/// request in turn, so the main pane's first pending number exists
+/// only in the main pane.
 #[test]
 fn pending_page_shows_its_number() {
     let mut harness = harness::Harness::boot("large.pdf");
     let rendered = harness::feed_task(&mut harness.app, harness.boot_task);
-    // The boot request renders pages 1 to `RENDER_BUFFER + 1` (1-based);
-    // the first pending page is the next one, and the last page is
-    // pending too.
-    assert_eq!(
-        page_indices(&rendered).len(),
-        RENDER_BUFFER + 1,
-        "the boot request's pages are rendered"
+    // The boot request renders pages 1 to `RENDER_BUFFER + 1` (1-based)
+    // in both panes; the first pending page is the next one.
+    let boot = (0..=RENDER_BUFFER).collect::<BTreeSet<usize>>();
+    assert_eq!(page_indices(&rendered), boot);
+    assert_eq!(thumbnail_indices(&rendered), boot);
+    let mut main_rendered = boot.clone();
+    let mut left_rendered = boot;
+
+    // Wheel the main pane to page 5's top (the fresh simulation starts
+    // at the top of the content, so the pixels are the reported
+    // offset): its request advances past the boot's, the left pane's
+    // does not — the left pane's first pending number now exists only
+    // in the left pane, so finding it pins the left pane's numbering.
+    let (offset, viewport_height) = harness::wheel_scrolled(
+        &harness.app,
+        Pane::Main,
+        harness.app.page_tops(Pane::Main)[4],
+    );
+    let task = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Main,
+            offset,
+            viewport_height,
+        },
+    );
+    main_rendered.extend(page_indices(&harness::feed_task(&mut harness.app, task)));
+    let left_first = first_pending(&left_rendered);
+    let main_first = first_pending(&main_rendered);
+    assert!(
+        left_first < main_first,
+        "the left pane's first pending page ({} 1-based) is rendered in the main pane (from {} on)",
+        left_first + 1,
+        main_first + 1
     );
     {
         let mut sim = harness::view_simulator(&harness.app);
         assert!(
-            sim.find("Page 4 — loading…").is_ok(),
-            "the first pending page names itself"
+            sim.find(format!("Page {} — loading…", left_first + 1))
+                .is_ok(),
+            "the left pane's first pending page names itself — only the left pane shows it"
+        );
+    }
+
+    // The left pane's own report — the sync command's confirmation,
+    // `ui_scroll_sync`'s pattern — advances its request in turn: now
+    // the main pane's first pending number exists only in the main
+    // pane, pinning its numbering.
+    let (offset, viewport_height) = harness::wheel_scrolled(
+        &harness.app,
+        Pane::Left,
+        harness.app.page_tops(Pane::Left)[4],
+    );
+    let task = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Left,
+            offset,
+            viewport_height,
+        },
+    );
+    left_rendered.extend(thumbnail_indices(&harness::feed_task(
+        &mut harness.app,
+        task,
+    )));
+    assert!(
+        main_first < first_pending(&left_rendered),
+        "the main pane's first pending page ({} 1-based) is rendered in the left pane",
+        main_first + 1
+    );
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find(format!("Page {} — loading…", main_first + 1))
+                .is_ok(),
+            "the main pane's first pending page names itself — only the main pane shows it"
         );
         assert!(
             sim.find("Page 50 — loading…").is_ok(),
