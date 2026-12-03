@@ -9,7 +9,10 @@ fn main() -> iced::Result {
     let theme = provoli::ui::theme::app_theme();
 
     iced::application(provoli::app::boot, provoli::app::update, provoli::app::view)
-        .title("Provoli")
+        // The title follows the open document (task 084): `Provoli`, or
+        // `<file name> — Provoli` with one; the functional builder's
+        // `TitleFn` re-evaluates it on every render.
+        .title(|app: &provoli::ui::App| app.window_title())
         .theme(move |_: &provoli::ui::App| theme.clone())
         // The window opens at the stored layout (task 063): its size and
         // position are set in the initial window settings, before the window

@@ -92,6 +92,11 @@ reference window).
 
 ## Components
 
+**Window title** (compositor chrome, not an iced widget): `Provoli` with no
+document open, `<file name> — Provoli` with one — the name only, never the
+full path; re-evaluated on every render (task 084, `src/ui/mod.rs`
+`App::window_title()` + the `TitleFn` closure in `src/main.rs`).
+
 **Menu bar** (40 px + 10 px padding): file menu trigger `⋮` (plain text, not
 a button) with a 200 px dropdown ("Open file…", up to 5 recents, "Document
 properties…" while a document is open) · zoom cluster `+` `−` and a
@@ -184,8 +189,11 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    task 082 (the panel's header carries a "Document properties"
    title and an `×` close button, `src/ui/properties.rs`; the
    backdrop stays the secondary path).
-8. **The open document's name appears nowhere.** The window title stays
-   "Provoli"; nothing in the UI labels the current file. — task 084
+8. ~~**The open document’s name appears nowhere.** The window
+   title stayed "Provoli"; nothing in the UI labeled the current
+   file.~~ — fixed by task 084 (the title is now
+   "<file name> — Provoli", `App::window_title()` in
+   `src/ui/mod.rs` + the `TitleFn` closure in `src/main.rs`).
 9. ~~**Icon-only controls carry ambiguous accessible names.** `⋮`, `+`, `−`,
    `‹`, `›`, `×`, the tab glyphs, and the row `×` are single glyphs with no
    tooltip or label; meaning rests on position.~~ — theme side fixed by

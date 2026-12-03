@@ -711,6 +711,17 @@ impl App {
         self.document_path.as_deref()
     }
 
+    /// The window's title (task 084): `Provoli` while no document is
+    /// loaded, else `<file name> — Provoli` — the name only, never the
+    /// full path (the file-menu and the title share
+    /// `menu_bar::file_name`).
+    pub fn window_title(&self) -> String {
+        match self.document_path() {
+            Some(path) => format!("{} — Provoli", menu_bar::file_name(path)),
+            None => "Provoli".to_string(),
+        }
+    }
+
     /// Record the current page as the document's new user bookmark
     /// (task 070): the 0-based current page with the default title
     /// "Page {n}" (1-based). Appends, mirroring
@@ -3890,6 +3901,20 @@ mod tests {
         let app = App::new();
         assert!(app.user_bookmarks().is_empty());
         assert!(app.document_path().is_none());
+    }
+
+    #[test]
+    fn window_title_is_plain_without_a_document() {
+        let app = App::new();
+        assert_eq!(app.window_title(), "Provoli");
+    }
+
+    #[test]
+    fn window_title_names_the_loaded_document() -> Result<(), crate::core::open::OpenError> {
+        // The name only, never the fixture's full path.
+        let app = ten_page_app()?;
+        assert_eq!(app.window_title(), "many-pages.pdf — Provoli");
+        Ok(())
     }
 
     #[test]

@@ -278,8 +278,9 @@ fn open_search<'a, M: 'a + Clone>(
 }
 
 /// The file name of `path` (its last component), for the file menu's
-/// recent entries; the whole path when it has no name (the root).
-fn file_name(path: &Path) -> String {
+/// recent entries and the window title (task 084); the whole path when
+/// it has no name (the root).
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
