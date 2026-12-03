@@ -710,6 +710,227 @@ fn ui_outline_navigate() {
     assert_eq!(harness.app.current_page(), 1);
 }
 
+/// Press the Bookmarks mode's add button and run the real `update`
+/// (task 070).
+fn press_add_bookmark(app: &mut App) {
+    let mut sim = harness::view_simulator(app);
+    sim.click("+ Add current page").expect("the add button");
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::BookmarkAdded] = messages.as_slice() else {
+        panic!(
+            "the press emits exactly the add message, got {} message(s)",
+            messages.len()
+        );
+    };
+    let _task = app::update(app, Message::BookmarkAdded);
+}
+
+/// Press the Bookmarks mode's tab and run the real `update` (task
+/// 070).
+fn press_bookmarks_tab(app: &mut App) {
+    let mut sim = harness::view_simulator(app);
+    sim.click("★").expect("the bookmarks tab");
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::LeftModeChanged { mode }] = messages.as_slice() else {
+        panic!(
+            "the press emits exactly the mode message, got {} message(s)",
+            messages.len()
+        );
+    };
+    assert_eq!(*mode, LeftMode::Bookmarks, "the star tab names its mode");
+    let _task = app::update(
+        app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Bookmarks,
+        },
+    );
+}
+
+/// Pressing the Bookmarks mode's add button records the current page
+/// with the default title: the row appears in the mode, and the state
+/// and the storage file hold the entry (task 070).
+#[test]
+fn ui_bookmark_add() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    press_bookmarks_tab(&mut harness.app);
+
+    // The empty state: the add button and the hint.
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find("+ Add current page").is_ok(),
+            "the add button is present"
+        );
+        assert!(
+            sim.find("No bookmarks yet").is_ok(),
+            "the empty state shows the hint"
+        );
+    }
+
+    // The add button records the current page (page one at boot) with
+    // the default title.
+    press_add_bookmark(&mut harness.app);
+    assert_eq!(harness.app.user_bookmarks().len(), 1);
+    assert_eq!(harness.app.user_bookmarks()[0].title, "Page 1");
+    assert_eq!(harness.app.user_bookmarks()[0].page, 0);
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("Page 1").is_ok(), "the row's title");
+        assert!(sim.find("p. 1").is_ok(), "the row's 1-based page");
+        assert!(
+            sim.find("No bookmarks yet").is_err(),
+            "the hint is gone with its empty state"
+        );
+    }
+
+    // The storage file (the temp HOME's) holds the entry under the
+    // fixture's path.
+    let stored = provoli::core::user_bookmarks::load(&harness::bookmarks_file())
+        .get(
+            harness::fixtures_dir()
+                .join("many-pages.pdf")
+                .to_str()
+                .expect("the path is UTF-8"),
+        )
+        .cloned()
+        .expect("the fixture's entry");
+    assert_eq!(stored, harness.app.user_bookmarks());
+}
+
+/// Pressing a row's × removes the entry from the state and the storage
+/// file: with the last entry gone, the file drops the document's key
+/// (task 070).
+#[test]
+fn ui_bookmark_remove() {
+    let mut harness = harness::Harness::boot("bookmarks.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    press_bookmarks_tab(&mut harness.app);
+    press_add_bookmark(&mut harness.app);
+    assert_eq!(harness.app.user_bookmarks().len(), 1);
+
+    // The row's × emits exactly the removal of that row's index (the
+    // storage file's order).
+    let index;
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.click("×").expect("the row's remove button");
+        let messages = sim.into_messages().collect::<Vec<_>>();
+        let [Message::BookmarkRemoved { index: pressed }] = messages.as_slice() else {
+            panic!(
+                "the press emits exactly the removal message, got {} message(s)",
+                messages.len()
+            );
+        };
+        assert_eq!(*pressed, 0, "the only row is the storage's entry 0");
+        index = *pressed;
+    }
+    let _task = app::update(&mut harness.app, Message::BookmarkRemoved { index });
+
+    assert!(
+        harness.app.user_bookmarks().is_empty(),
+        "the state is empty"
+    );
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(sim.find("Page 1").is_err(), "the row is gone");
+    assert!(
+        sim.find("No bookmarks yet").is_ok(),
+        "the empty state is back"
+    );
+    // The file dropped the document's key with its last entry.
+    let stored = provoli::core::user_bookmarks::load(&harness::bookmarks_file());
+    assert!(
+        !stored.contains_key(
+            harness::fixtures_dir()
+                .join("bookmarks.pdf")
+                .to_str()
+                .expect("the path is UTF-8")
+        ),
+        "the fixture's key is gone"
+    );
+}
+
+/// Clicking a user-bookmark row navigates to its page: the press emits
+/// the row's page, and the real `update` commands the main pane to it
+/// (task 070) — the same wiring the Outline rows use.
+#[test]
+fn ui_bookmark_navigate() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    press_bookmarks_tab(&mut harness.app);
+
+    // Current page two, then its bookmark.
+    let _task = app::update(
+        &mut harness.app,
+        Message::JumpSubmitted {
+            text: "2".to_string(),
+        },
+    );
+    assert_eq!(harness.app.current_page(), 1);
+    press_add_bookmark(&mut harness.app);
+    assert_eq!(harness.app.user_bookmarks()[0].title, "Page 2");
+
+    // Clicking the row emits its page — and only it (the × sits inside
+    // the row, so a press on the row's text is a navigation, not a
+    // removal).
+    let page;
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.click("Page 2").expect("the bookmark row");
+        let messages = sim.into_messages().collect::<Vec<_>>();
+        let [Message::ThumbnailClicked { page: pressed }] = messages.as_slice() else {
+            panic!(
+                "the press emits exactly the row's page, got {} message(s)",
+                messages.len()
+            );
+        };
+        assert_eq!(*pressed, 1, "the row points at page two");
+        page = *pressed;
+    }
+    let navigate = app::update(&mut harness.app, Message::ThumbnailClicked { page });
+    assert!(
+        runtime::task::into_stream(navigate).is_some(),
+        "the main pane is commanded to the page"
+    );
+    assert_eq!(harness.app.current_page(), 1);
+}
+
+/// Reopening a document restores its user bookmarks from the storage
+/// file (task 070): the document swap empties the list, and the reopen
+/// reloads what the add persisted.
+#[test]
+fn ui_bookmarks_restore_on_reopen() {
+    let with_info = harness::fixtures_dir().join("with-info.pdf");
+    let bad_outline = harness::fixtures_dir().join("bad_outline.pdf");
+    let mut harness = harness::Harness::boot("with-info.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    press_bookmarks_tab(&mut harness.app);
+    press_add_bookmark(&mut harness.app);
+    assert_eq!(harness.app.user_bookmarks().len(), 1);
+
+    // A second document opens with no bookmarks...
+    let _task = app::update(
+        &mut harness.app,
+        Message::FileChosen {
+            path: bad_outline.clone(),
+        },
+    );
+    assert!(
+        harness.app.user_bookmarks().is_empty(),
+        "the new document starts empty"
+    );
+
+    // ...and reopening the first restores its list from the file.
+    let _task = app::update(&mut harness.app, Message::FileChosen { path: with_info });
+    assert_eq!(harness.app.user_bookmarks().len(), 1);
+    assert_eq!(harness.app.user_bookmarks()[0].title, "Page 1");
+    press_bookmarks_tab(&mut harness.app);
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("Page 1").is_ok(), "the restored row is listed");
+    }
+}
+
 /// Switching the left pane back to previews re-centers the previews on
 /// the current page: the mode tab commands the left pane, and that
 /// command's confirmation is deduped, not treated as a user scroll

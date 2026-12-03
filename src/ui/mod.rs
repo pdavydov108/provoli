@@ -60,6 +60,13 @@ pub struct App {
     /// The document's bookmarks, sorted by page; empty while no document
     /// is loaded or extraction failed.
     bookmarks: Vec<crate::core::bookmarks::Bookmark>,
+    /// The open document's user bookmarks (task 070), in the storage
+    /// file's order: `add_bookmark` and `core::user_bookmarks::add` both
+    /// append, and `remove_bookmark` and `core::user_bookmarks::remove`
+    /// take the same index, so state and file can never desync. The
+    /// `*self = Self::new()` wipe in `load` empties it; the app reloads
+    /// the incoming document's list after the load.
+    user_bookmarks: Vec<crate::core::user_bookmarks::UserBookmark>,
     /// The recent files, newest first; the menu bar lists them and a press
     /// opens one. Loaded at startup and recorded on every open (task 022);
     /// capped at the core's maximum (5).
@@ -397,6 +404,7 @@ impl App {
             document: None,
             properties: None,
             bookmarks: Vec::new(),
+            user_bookmarks: Vec::new(),
             recents: Vec::new(),
             search: SearchState::default(),
             jump_field: None,
@@ -632,6 +640,55 @@ impl App {
         &self.bookmarks
     }
 
+    /// The open document's user bookmarks (task 070), in the storage
+    /// file's order; the left pane's Bookmarks mode lists them sorted by
+    /// page. Empty while no document is loaded or it has none.
+    pub fn user_bookmarks(&self) -> &[crate::core::user_bookmarks::UserBookmark] {
+        &self.user_bookmarks
+    }
+
+    /// The open document's path (task 063), for the app's persistence of
+    /// the user bookmarks (task 070). `None` while no document is
+    /// loaded.
+    pub fn document_path(&self) -> Option<&Path> {
+        self.document_path.as_deref()
+    }
+
+    /// Record the current page as the document's new user bookmark
+    /// (task 070): the 0-based current page with the default title
+    /// "Page {n}" (1-based). Appends, mirroring
+    /// `core::user_bookmarks::add`, so state and file keep the same
+    /// order. `None` while no document is loaded — there is no page to
+    /// bookmark.
+    pub fn add_bookmark(&mut self) -> Option<crate::core::user_bookmarks::UserBookmark> {
+        let page = self.current_page;
+        if self.pages.is_empty() {
+            return None;
+        }
+        let bookmark = crate::core::user_bookmarks::UserBookmark {
+            // The page is stored 0-based; the default title is its
+            // 1-based number, as the core's titleless `add` names it.
+            title: format!("Page {}", page + 1),
+            page,
+        };
+        self.user_bookmarks.push(bookmark.clone());
+        Some(bookmark)
+    }
+
+    /// Drop the user bookmark at `index` from the open document's list
+    /// (task 070), returning it. The index is the storage file's, which
+    /// the state mirrors, so the caller can pass it straight to
+    /// `core::user_bookmarks::remove`. `None` while the index is out of
+    /// range.
+    pub fn remove_bookmark(
+        &mut self,
+        index: usize,
+    ) -> Option<crate::core::user_bookmarks::UserBookmark> {
+        let bookmark = self.user_bookmarks.get(index).cloned()?;
+        self.user_bookmarks.remove(index);
+        Some(bookmark)
+    }
+
     /// The recent files, newest first; the menu bar lists them.
     pub fn recents(&self) -> &[PathBuf] {
         &self.recents
@@ -650,6 +707,20 @@ impl App {
     pub fn record_recent(&mut self, file: &Path, path: &Path) {
         crate::core::recents::add(file, path);
         self.recents = crate::core::recents::load(file);
+    }
+
+    /// Load the user bookmarks of the document at `path` from `file`
+    /// (task 070): the core's map is keyed by the document's path, so the
+    /// other documents' bookmarks stay out. A missing, corrupt, or
+    /// non-UTF-8-keyed file loads an empty list (the core logs it).
+    /// Called on every open, after the load's reset.
+    pub fn load_user_bookmarks(&mut self, file: &Path, path: &Path) {
+        let Some(key) = path.to_str() else {
+            return;
+        };
+        self.user_bookmarks = crate::core::user_bookmarks::load(file)
+            .remove(key)
+            .unwrap_or_default();
     }
 
     /// Load the persisted layout state from `file` (task 063): the window
@@ -1416,12 +1487,15 @@ impl App {
     /// `on_pane_resize` reports the pane divider's drag — the split's new
     /// ratio, as the grid reports it (task 064);
     /// `on_left_click` reports the page index of a clicked thumbnail, or
-    /// the page a clicked bookmark points to;
+    /// the page a clicked outline or user-bookmark row points to;
     /// `on_search_toggle` reports the search open/close buttons;
     /// `on_search_input` reports the search field's text on every change;
     /// `on_search_step` reports the search next/previous buttons;
     /// `on_left_mode_select` reports the left pane's pressed mode tab
     /// (task 069);
+    /// `on_bookmark_add` and `on_bookmark_remove` report the Bookmarks
+    /// mode's add button, and the index of the pressed row's × (task
+    /// 070);
     /// `on_zoom` reports the main pane's zoom changes — the menu bar's
     /// `+`/`−`/`100%` buttons and Ctrl+wheel over the main pane (both,
     /// so the closure is `Clone`);
@@ -1447,6 +1521,8 @@ impl App {
         on_search_input: impl Fn(String) -> M + 'a,
         on_search_step: impl Fn(SearchStep) -> M + 'a,
         on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
+        on_bookmark_add: impl Fn() -> M + 'a,
+        on_bookmark_remove: impl Fn(usize) -> M + 'a,
         on_zoom: impl Fn(Zoom) -> M + 'a + Clone,
         on_jump_input: impl Fn(String) -> M + 'a,
         on_jump_submit: impl Fn(String) -> M + 'a,
@@ -1469,6 +1545,7 @@ impl App {
                 self.left_mode,
                 &self.thumbnails,
                 self.bookmarks(),
+                self.user_bookmarks(),
                 &self.pages,
                 self.search.matches(),
                 &self.search,
@@ -1477,6 +1554,8 @@ impl App {
                 on_left_scroll,
                 on_left_click,
                 on_left_mode_select,
+                on_bookmark_add,
+                on_bookmark_remove,
                 on_main_scroll,
                 on_zoom,
                 on_pane_resize
@@ -1530,6 +1609,7 @@ fn panes_row<'a, M: 'a + Clone>(
     mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
+    user_bookmarks: &'a [crate::core::user_bookmarks::UserBookmark],
     pages: &'a [PageState],
     matches: &'a [crate::core::search::Match],
     search: &'a SearchState,
@@ -1538,6 +1618,8 @@ fn panes_row<'a, M: 'a + Clone>(
     on_left_scroll: impl Fn(f32, f32) -> M + 'a,
     on_left_click: impl Fn(usize) -> M + 'a,
     on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
+    on_bookmark_add: impl Fn() -> M + 'a,
+    on_bookmark_remove: impl Fn(usize) -> M + 'a,
     on_main_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
@@ -1548,6 +1630,8 @@ fn panes_row<'a, M: 'a + Clone>(
     let left_scroll = Rc::new(on_left_scroll);
     let left_click = Rc::new(on_left_click);
     let left_mode_select = Rc::new(on_left_mode_select);
+    let bookmark_add = Rc::new(on_bookmark_add);
+    let bookmark_remove = Rc::new(on_bookmark_remove);
     let main_scroll = Rc::new(on_main_scroll);
     let zoom_change = Rc::new(on_zoom);
 
@@ -1558,14 +1642,19 @@ fn panes_row<'a, M: 'a + Clone>(
             let scroll = Rc::clone(&left_scroll);
             let click = Rc::clone(&left_click);
             let mode_select = Rc::clone(&left_mode_select);
+            let bookmark_add = Rc::clone(&bookmark_add);
+            let bookmark_remove = Rc::clone(&bookmark_remove);
             pane_grid::Content::new(left_view::left_view(
                 mode,
                 thumbnails,
                 bookmarks,
+                user_bookmarks,
                 current_page,
                 move |offset, viewport_height| scroll(offset, viewport_height),
                 move |page| click(page),
                 move |mode| mode_select(mode),
+                move || bookmark_add(),
+                move |index| bookmark_remove(index),
             ))
         }
         Pane::Main => {
@@ -1785,6 +1874,8 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -1847,6 +1938,8 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -1898,6 +1991,8 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -1940,6 +2035,8 @@ mod tests {
             |_| "input",
             |_| "step",
             |_| "mode",
+            || "bookmark_added",
+            |_| "bookmark_removed",
             |_| "zoom",
             |_| "jump_input",
             |_| "jump_submit",
@@ -1983,6 +2080,8 @@ mod tests {
             || (),
             |_| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -2103,6 +2202,8 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2124,6 +2225,8 @@ mod tests {
             || (),
             |_| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -2147,6 +2250,8 @@ mod tests {
             || (),
             |_| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -2173,6 +2278,8 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2195,6 +2302,8 @@ mod tests {
             || (),
             |_| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -3600,5 +3709,80 @@ mod tests {
             ]
         );
         finish(&file);
+    }
+
+    #[test]
+    fn user_bookmarks_empty_by_default() {
+        let app = App::new();
+        assert!(app.user_bookmarks().is_empty());
+        assert!(app.document_path().is_none());
+    }
+
+    #[test]
+    fn load_user_bookmarks_loads_the_open_document_s_list() {
+        // Two documents in the file: only the open document's list loads,
+        // in the file's order (task 070).
+        let file = temp_file("bookmarks-load");
+        let a = Path::new("/tmp/provoli-bookmarks-a.pdf");
+        let b = Path::new("/tmp/provoli-bookmarks-b.pdf");
+        crate::core::user_bookmarks::add(&file, b, None, 0);
+        crate::core::user_bookmarks::add(&file, a, None, 1);
+        crate::core::user_bookmarks::add(&file, a, None, 3);
+
+        let mut app = App::new();
+        app.load_user_bookmarks(&file, a);
+        assert_eq!(
+            app.user_bookmarks(),
+            [
+                crate::core::user_bookmarks::UserBookmark {
+                    title: "Page 2".into(),
+                    page: 1,
+                },
+                crate::core::user_bookmarks::UserBookmark {
+                    title: "Page 4".into(),
+                    page: 3,
+                },
+            ]
+        );
+        finish(&file);
+    }
+
+    #[test]
+    fn load_user_bookmarks_without_a_file_loads_nothing() {
+        let file = temp_file("bookmarks-missing");
+        let mut app = App::new();
+        app.load_user_bookmarks(&file, Path::new("/tmp/provoli-missing.pdf"));
+        assert!(app.user_bookmarks().is_empty());
+    }
+
+    #[test]
+    fn add_bookmark_records_the_current_page_with_the_default_title() {
+        let mut app = two_page_app();
+        app.jump_to_page(2).expect("the page exists");
+        let bookmark = app.add_bookmark().expect("a page to bookmark");
+        assert_eq!(bookmark.title, "Page 2");
+        assert_eq!(bookmark.page, 1);
+        assert_eq!(app.user_bookmarks(), [bookmark]);
+    }
+
+    #[test]
+    fn add_bookmark_without_a_document_is_none() {
+        let mut app = App::new();
+        assert!(app.add_bookmark().is_none());
+        assert!(app.user_bookmarks().is_empty());
+    }
+
+    #[test]
+    fn remove_bookmark_drops_the_entry_and_keeps_the_rest() {
+        let mut app = two_page_app();
+        app.add_bookmark().expect("the first bookmark");
+        app.jump_to_page(2).expect("the page exists");
+        app.add_bookmark().expect("the second bookmark");
+        let removed = app.remove_bookmark(1).expect("the entry exists");
+        assert_eq!(removed.title, "Page 2");
+        assert_eq!(app.user_bookmarks().len(), 1);
+        assert_eq!(app.user_bookmarks()[0].title, "Page 1");
+        assert!(app.remove_bookmark(0).is_some());
+        assert!(app.remove_bookmark(0).is_none(), "out of range");
     }
 }

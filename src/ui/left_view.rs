@@ -1,6 +1,6 @@
 //! The left pane: the mode tabs row (task 069), and the active mode's
-//! content — page thumbnails, the user's bookmarks (a placeholder hint
-//! until task 070), or the PDF's outline.
+//! content — page thumbnails, the user's own bookmarks (task 070), or
+//! the PDF's outline.
 
 use std::clone::Clone;
 
@@ -65,10 +65,13 @@ pub fn current_thumbnail_number_id() -> iced::widget::Id {
 /// content in its own scrollable. In `Pages` mode: one thumbnail per
 /// page as a continuous scrollable column, each with its 1-based page
 /// number under it — the current page's number bright, on a chip
-/// (task 061). In `Outline` mode: one entry per outline bookmark — its
-/// title and the page it points to, sorted by page, or a "No bookmarks"
-/// note while the document has none. In `Bookmarks` mode: a placeholder
-/// hint (task 070 fills it with the user's own bookmarks).
+/// (task 061). In `Bookmarks` mode (task 070): the add button, then one
+/// row per user bookmark — its title, the page it points to as a 1-based
+/// number, and a × that removes it — sorted by page, or the "No
+/// bookmarks yet" hint while the document has none. In `Outline` mode:
+/// one entry per outline bookmark — its title and the page it points
+/// to, sorted by page, or a "No bookmarks" note while the document has
+/// none.
 ///
 /// Each mode's scrollable carries its mode's stable id, and each mode
 /// remembers its own scroll position (the app's `left_offsets`, task
@@ -76,16 +79,26 @@ pub fn current_thumbnail_number_id() -> iced::widget::Id {
 /// mode last reported. `on_scroll` reports the user's scroll offset in
 /// pixels from the top of the content, and the pane's viewport height;
 /// `on_click` reports the page index of a clicked thumbnail, or the page
-/// a clicked outline entry points to; `on_mode_select` reports the
+/// a clicked outline or user-bookmark row points to; `on_add_bookmark`
+/// and `on_remove_bookmark` report the Bookmarks mode's add button
+/// press, and the index of the pressed row's × (the storage file's
+/// order, which the state mirrors); `on_mode_select` reports the
 /// pressed tab's mode.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one closure per interactive widget"
+)]
 pub fn left_view<'a, M: 'a + Clone>(
     mode: LeftMode,
     thumbnails: &'a [ThumbnailState],
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
+    user_bookmarks: &'a [crate::core::user_bookmarks::UserBookmark],
     current_page: usize,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
     on_mode_select: impl Fn(LeftMode) -> M + 'a,
+    on_add_bookmark: impl Fn() -> M + 'a,
+    on_remove_bookmark: impl Fn(usize) -> M + 'a,
 ) -> Container<'a, M> {
     let content: iced::Element<'a, M> = match mode {
         LeftMode::Pages => {
@@ -100,8 +113,13 @@ pub fn left_view<'a, M: 'a + Clone>(
                 .spacing(THUMBNAIL_SPACING)
                 .into()
         }
-        // Task 070 fills this with the user's own bookmarks.
-        LeftMode::Bookmarks => text("No bookmarks yet").into(),
+        LeftMode::Bookmarks => user_bookmark_list(
+            user_bookmarks,
+            on_add_bookmark(),
+            &on_remove_bookmark,
+            &on_click,
+        )
+        .into(),
         LeftMode::Outline => {
             let entries: Vec<iced::Element<'a, M>> = if bookmarks.is_empty() {
                 vec![text("No bookmarks").into()]
@@ -211,6 +229,92 @@ fn bookmark_entry<'a, M: 'a + Clone>(
     .spacing(10);
     MouseArea::new(entry)
         .on_press(on_press)
+        // A clickable row: show the pointer cursor on hover.
+        .interaction(Interaction::Pointer)
+        .into()
+}
+
+/// The Bookmarks mode's content (task 070): the add button, then one row
+/// per user bookmark — or the empty-state hint while the document has
+/// none. The rows are shown sorted by page, but each row's remove index
+/// stays its entry's place in `bookmarks` (the storage file's order,
+/// which the app's state mirrors), so a × maps straight onto the file.
+fn user_bookmark_list<'a, M: 'a + Clone>(
+    bookmarks: &'a [crate::core::user_bookmarks::UserBookmark],
+    on_add: M,
+    on_remove: &impl Fn(usize) -> M,
+    on_click: &impl Fn(usize) -> M,
+) -> Column<'a, M> {
+    let order = user_bookmark_order(bookmarks);
+    let rows: Vec<iced::Element<'a, M>> = order
+        .iter()
+        .map(|&index| {
+            user_bookmark_row(
+                &bookmarks[index],
+                on_click(bookmarks[index].page),
+                on_remove(index),
+            )
+        })
+        .collect();
+    let rest: iced::Element<'a, M> = if rows.is_empty() {
+        // The muted gray the pending notes use: a hint, not content.
+        text("No bookmarks yet")
+            .color(PENDING_THUMBNAIL_TEXT_COLOR)
+            .into()
+    } else {
+        Column::with_children(rows).spacing(BOOKMARK_SPACING).into()
+    };
+    Column::with_capacity(2)
+        .push(add_bookmark_button(on_add))
+        .push(rest)
+        .spacing(BOOKMARK_SPACING)
+}
+
+/// The Bookmarks mode's display order (task 070): the entries' indices
+/// in `bookmarks` sorted by page. The sort is stable, so bookmarks of
+/// the same page keep their insertion order — and each index stays the
+/// storage file's, so a row's × maps straight onto the file.
+fn user_bookmark_order(bookmarks: &[crate::core::user_bookmarks::UserBookmark]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..bookmarks.len()).collect();
+    order.sort_by_key(|&index| bookmarks[index].page);
+    order
+}
+
+/// The Bookmarks mode's add button (task 070): a press records the
+/// current page as a bookmark with the default title.
+fn add_bookmark_button<'a, M>(on_press: M) -> Button<'a, M> {
+    Button::new(text("+ Add current page"))
+        .on_press(on_press)
+        .width(Length::Fill)
+}
+
+/// One user bookmark row (task 070): the title, the page it points to
+/// as a right-aligned 1-based number (the core's pages are 0-based),
+/// and a × button that removes it. Clicking the row elsewhere emits
+/// `on_click` — the page to navigate to. The × sits inside the row's
+/// `MouseArea`: iced dispatches a press to the content first, the button
+/// captures it, and the `MouseArea` skips its own `on_press` — so a
+/// removal does not navigate.
+///
+/// The title is the row's flexible element: it fills the remaining
+/// width, so the "p. N" and the × keep their space on the right and stay
+/// visible and clickable even when the pane is dragged narrow (a fixed
+/// title plus a fill spacer would overflow instead, and iced would clamp
+/// the last child — the × — to zero width).
+fn user_bookmark_row<'a, M: 'a + Clone>(
+    bookmark: &'a crate::core::user_bookmarks::UserBookmark,
+    on_click: M,
+    on_remove: M,
+) -> iced::Element<'a, M> {
+    let remove = Button::new(text("×")).on_press(on_remove);
+    let entry = row![
+        text(bookmark.title.as_str()).width(Length::Fill),
+        text(format!("p. {}", bookmark.page + 1)),
+        remove,
+    ]
+    .spacing(10);
+    MouseArea::new(entry)
+        .on_press(on_click)
         // A clickable row: show the pointer cursor on hover.
         .interaction(Interaction::Pointer)
         .into()
@@ -331,9 +435,12 @@ mod tests {
             LeftMode::Pages,
             &thumbnails,
             &[],
+            &[],
             0,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
         );
     }
@@ -345,9 +452,12 @@ mod tests {
             LeftMode::Pages,
             &thumbnails,
             &[],
+            &[],
             0,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
         );
     }
@@ -359,9 +469,12 @@ mod tests {
             LeftMode::Pages,
             &thumbnails,
             &[],
+            &[],
             0,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
         );
     }
@@ -374,9 +487,12 @@ mod tests {
             LeftMode::Pages,
             &thumbnails,
             &[],
+            &[],
             2,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
         );
     }
@@ -392,9 +508,12 @@ mod tests {
             LeftMode::Outline,
             &thumbnails,
             &bookmarks,
+            &[],
             0,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
         );
     }
@@ -407,26 +526,79 @@ mod tests {
             LeftMode::Outline,
             &thumbnails,
             &bookmarks,
-            0,
-            |_, _| (),
-            |_| (),
-            |_| (),
-        );
-    }
-
-    #[test]
-    fn left_view_in_bookmarks_mode_shows_the_placeholder() {
-        // Task 070 fills this mode with the user's own bookmarks.
-        let thumbnails = [rendered(2, 2)];
-        let _pane = left_view(
-            LeftMode::Bookmarks,
-            &thumbnails,
             &[],
             0,
             |_, _| (),
             |_| (),
             |_| (),
+            || (),
+            |_| (),
         );
+    }
+
+    fn user_bookmark(title: &str, page: usize) -> crate::core::user_bookmarks::UserBookmark {
+        crate::core::user_bookmarks::UserBookmark {
+            title: title.into(),
+            page,
+        }
+    }
+
+    #[test]
+    fn left_view_in_bookmarks_mode_without_bookmarks() {
+        // The empty state: the add button and the hint (task 070).
+        let thumbnails = [rendered(2, 2)];
+        let _pane = left_view(
+            LeftMode::Bookmarks,
+            &thumbnails,
+            &[],
+            &[],
+            0,
+            |_, _| (),
+            |_| (),
+            |_| (),
+            || (),
+            |_| (),
+        );
+    }
+
+    #[test]
+    fn left_view_in_bookmarks_mode_with_bookmarks() {
+        // Two bookmarks out of page order: the pane builds with them
+        // (task 070).
+        let thumbnails = [rendered(2, 2), rendered(2, 2)];
+        let bookmarks = [user_bookmark("Page 2", 1), user_bookmark("Page 1", 0)];
+        let _pane = left_view(
+            LeftMode::Bookmarks,
+            &thumbnails,
+            &[],
+            &bookmarks,
+            0,
+            |_, _| (),
+            |_| (),
+            |_| (),
+            || (),
+            |_| (),
+        );
+    }
+
+    #[test]
+    fn user_bookmark_order_sorts_by_page() {
+        // The rows list the bookmarks in page order, and each index
+        // stays the storage file's — the × maps straight onto the file.
+        let bookmarks = [user_bookmark("Page 2", 1), user_bookmark("Page 1", 0)];
+        assert_eq!(user_bookmark_order(&bookmarks), [1, 0]);
+    }
+
+    #[test]
+    fn user_bookmark_order_keeps_the_insertion_order_of_same_pages() {
+        // The sort is stable: same-page bookmarks keep the order they
+        // were added in.
+        let bookmarks = [
+            user_bookmark("Page 1: first", 0),
+            user_bookmark("Page 2", 1),
+            user_bookmark("Page 1: second", 0),
+        ];
+        assert_eq!(user_bookmark_order(&bookmarks), [0, 2, 1]);
     }
 
     #[test]

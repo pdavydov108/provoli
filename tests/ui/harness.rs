@@ -40,6 +40,14 @@ pub fn recents_file() -> PathBuf {
     provoli::core::recents::default_file()
 }
 
+/// The user-bookmarks store the app writes (task 070): the production
+/// default file, which `HomeGuard` points at the temp HOME. Only call
+/// it with a live guard — as with `recents_file`, the app's store is
+/// this file under `$HOME`.
+pub fn bookmarks_file() -> PathBuf {
+    provoli::core::user_bookmarks::default_file()
+}
+
 /// Points `HOME` at the temp dir for the guard's life, so a test's boot
 /// and opens never touch the user's real recents store. Dropping it
 /// restores the previous value.
@@ -97,10 +105,11 @@ impl Harness {
     /// temp HOME.
     pub fn boot(fixture: &str) -> Self {
         let home = HomeGuard::new();
-        // Every test boots with an empty recents list. The guard's lock
-        // serializes the tests, so nothing records between this clear and
-        // the boot's own record.
+        // Every test boots with an empty recents list and no user
+        // bookmarks. The guard's lock serializes the tests, so nothing
+        // records between this clear and the boot's own record.
         let _ = std::fs::remove_file(recents_file());
+        let _ = std::fs::remove_file(bookmarks_file());
         let (app, boot_task) = app::boot_with(&fixtures_dir().join(fixture));
         Self {
             app,

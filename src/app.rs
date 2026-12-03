@@ -38,8 +38,9 @@ pub enum Message {
         offset: f32,
         viewport_height: f32,
     },
-    /// The user clicked the thumbnail of page `page`: scroll the main
-    /// pane to that page.
+    /// The user clicked the thumbnail of page `page`, or the outline or
+    /// user-bookmark row that points to it: scroll the main pane to that
+    /// page.
     ThumbnailClicked {
         page: usize,
     },
@@ -56,6 +57,16 @@ pub enum Message {
     /// The user pressed the left pane's mode tab for `mode` (task 069).
     LeftModeChanged {
         mode: ui::LeftMode,
+    },
+    /// The user pressed the Bookmarks mode's add button (task 070):
+    /// record the current page as a bookmark with the default title and
+    /// persist it.
+    BookmarkAdded,
+    /// The user pressed the × on the `index`-th user bookmark row (task
+    /// 070) — the storage file's order: remove it from state and persist
+    /// it.
+    BookmarkRemoved {
+        index: usize,
     },
     /// The user zoomed the main pane — the menu bar's `+`/`−`/`100%`
     /// buttons or Ctrl+wheel over it.
@@ -168,6 +179,18 @@ fn state_file() -> PathBuf {
     }
 }
 
+/// The user-bookmarks store (task 070): the user's default file in
+/// production, a per-process temp file under test (tests must not touch
+/// the real `$HOME`). Every open loads its list; the Bookmarks mode's
+/// add and × write into it.
+fn user_bookmarks_file() -> PathBuf {
+    if cfg!(test) {
+        std::env::temp_dir().join(format!("provoli-bookmarks-{}.yaml", std::process::id()))
+    } else {
+        core::user_bookmarks::default_file()
+    }
+}
+
 /// The window's initial settings (task 063): the stored window layout, so
 /// the window opens at the right size and position. `main.rs` sets them
 /// before the window is created — a post-create resize or move would be lost
@@ -239,6 +262,9 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // moves it to the front, drops duplicates, keeps the top 5, and
             // persists it.
             app.record_recent(&recents_file(), &path);
+            // Load the document's user bookmarks (task 070): the Bookmarks
+            // mode lists them, and its add and × persist here.
+            app.load_user_bookmarks(&user_bookmarks_file(), &path);
             // The panes' iced state — their offsets and last-reported
             // viewports — survives the document swap, but `App::load`
             // has forgotten it: without a command, the scrollables
@@ -438,6 +464,32 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // command.
             None => Task::none(),
         },
+        Message::BookmarkAdded => {
+            // The add button (task 070): record the current page with
+            // the default title, and persist it under the open
+            // document's path.
+            let path = app.document_path().map(Path::to_path_buf);
+            let Some(bookmark) = app.add_bookmark() else {
+                // No document: there is no page to record.
+                return Task::none();
+            };
+            if let Some(path) = path {
+                core::user_bookmarks::add(&user_bookmarks_file(), &path, None, bookmark.page);
+            }
+            Task::none()
+        }
+        Message::BookmarkRemoved { index } => {
+            // The row's × (task 070): drop the entry from state and
+            // persist it — the index is the storage file's, which the
+            // state mirrors.
+            let path = app.document_path().map(Path::to_path_buf);
+            // Persist only if the removal happened (in range) and a
+            // document is open to persist under.
+            if let (Some(_), Some(path)) = (app.remove_bookmark(index), path) {
+                core::user_bookmarks::remove(&user_bookmarks_file(), &path, index);
+            }
+            Task::none()
+        }
         Message::OpenFile => {
             // The picker blocks its own thread, not iced's event loop.
             open_file_picker()
@@ -486,7 +538,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 }
 
 /// Full window layout. The pane scrollables report the user's scrolling,
-/// the left pane reports clicked thumbnails, the file menu reports its
+/// the left pane reports clicked thumbnails, the Bookmarks mode reports
+/// its add button and the pressed row's × (task 070), the file menu
+/// reports its
 /// "Open file…", recent and "Document properties…" entries, the search
 /// field, the left pane's mode tabs (task 069), the main pane's zoom
 /// buttons, and the jump-to-page field; the properties popup's backdrop
@@ -515,6 +569,8 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
             |query| Message::QueryChanged { query },
             |step| Message::SearchStep { step },
             |mode| Message::LeftModeChanged { mode },
+            || Message::BookmarkAdded,
+            |index| Message::BookmarkRemoved { index },
             |change| Message::Zoom { change },
             |text| Message::JumpField { text },
             |text| Message::JumpSubmitted { text },
@@ -538,6 +594,9 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
     app.load_state(&state_file());
     app.load(Arc::clone(&document), path);
     app.record_recent(&recents_file(), path);
+    // The document's user bookmarks (task 070): the Bookmarks mode lists
+    // them, and its add and × persist here.
+    app.load_user_bookmarks(&user_bookmarks_file(), path);
     let render = first_render(&mut app, document);
     (app, render)
 }
@@ -732,6 +791,8 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -758,6 +819,8 @@ mod tests {
             || (),
             |_| (),
             |_| (),
+            |_| (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -1254,6 +1317,69 @@ mod tests {
             },
         );
         assert_eq!(app.left_mode(), ui::LeftMode::Pages);
+    }
+
+    #[test]
+    fn update_bookmark_added_without_a_document_is_a_noop() {
+        let mut app = ui::App::new();
+        let _task = update(&mut app, Message::BookmarkAdded);
+        assert!(app.user_bookmarks().is_empty());
+    }
+
+    #[test]
+    fn update_bookmark_add_and_remove_persist_and_reopen_restores() {
+        // The add and × arms persist through the storage file, and a
+        // document reopened after a swap loads its list back (task
+        // 070). The test file is shared between the parallel tests, so
+        // this is the only test that writes it: it owns two fixture
+        // keys, cleared up front and left empty again.
+        let a = fixture_path("sample.pdf");
+        let b = fixture_path("bookmarks.pdf");
+        let file = user_bookmarks_file();
+        core::user_bookmarks::clear(&file, &a);
+        core::user_bookmarks::clear(&file, &b);
+
+        let mut app = ui::App::new();
+        let _task = update(&mut app, Message::FileChosen { path: a.clone() });
+        assert!(app.user_bookmarks().is_empty());
+
+        // The add arm records the current page (page one at boot) with
+        // the default title, in state and in the file.
+        let _task = update(&mut app, Message::BookmarkAdded);
+        assert_eq!(app.user_bookmarks().len(), 1);
+        assert_eq!(app.user_bookmarks()[0].title, "Page 1");
+        assert_eq!(app.document_path().map(Path::to_path_buf), Some(a.clone()));
+        let stored_a = core::user_bookmarks::load(&file)
+            .get(a.to_str().expect("the path is UTF-8"))
+            .cloned()
+            .expect("the file holds the entry");
+        assert_eq!(stored_a, app.user_bookmarks());
+
+        // The × arm removes the entry from state and the file; the last
+        // entry's removal drops the document's key.
+        let _task = update(&mut app, Message::BookmarkRemoved { index: 0 });
+        assert!(app.user_bookmarks().is_empty());
+        assert!(
+            !core::user_bookmarks::load(&file).contains_key(a.to_str().expect("the path is UTF-8")),
+            "the key is dropped with its last entry"
+        );
+        // An out-of-range removal is a no-op.
+        let _task = update(&mut app, Message::BookmarkRemoved { index: 0 });
+        assert!(app.user_bookmarks().is_empty());
+
+        // A bookmark that survives a document swap: add, swap away,
+        // reopen — the list comes back from the file.
+        let _task = update(&mut app, Message::BookmarkAdded);
+        let _task = update(&mut app, Message::FileChosen { path: b.clone() });
+        assert!(
+            app.user_bookmarks().is_empty(),
+            "the second document opens empty"
+        );
+        let _task = update(&mut app, Message::FileChosen { path: a.clone() });
+        assert_eq!(app.user_bookmarks().len(), 1);
+        assert_eq!(app.user_bookmarks()[0].title, "Page 1");
+
+        core::user_bookmarks::clear(&file, &a);
     }
 
     #[test]
