@@ -26,11 +26,13 @@ pub fn jump_field_id() -> iced::widget::Id {
 
 /// The top menu bar: the three-dots file menu (task 065), the zoom
 /// buttons, the search controls, and — right-aligned — the
-/// jump-to-page field. `on_open` reports the file menu's "Open file…"
-/// entry; `on_recent` reports a pressed recent entry; `on_properties`
-/// reports the file menu's "Document properties…" entry (task 066);
-/// `on_zoom` reports the main pane's `+`/`−`/`100%` buttons (task
-/// 059); `on_toggle` reports the search open and close buttons;
+/// jump-to-page field. `zoom` is the main pane's current scale, shown as
+/// the zoom cluster's scale label (task 083); `on_open` reports the file
+/// menu's "Open file…" entry; `on_recent` reports a pressed recent
+/// entry; `on_properties` reports the file menu's "Document
+/// properties…" entry (task 066); `on_zoom` reports the main pane's
+/// `+`/`−`/scale buttons (task 059); `on_toggle` reports the search open
+/// and close buttons;
 /// `on_input` reports the field's text on every change; `on_step`
 /// reports the next/previous result buttons; `on_case_sensitive`
 /// reports the "Aa" match-case toggle's new state (task 071);
@@ -45,6 +47,7 @@ pub fn jump_field_id() -> iced::widget::Id {
 )]
 pub fn menu_bar<'a, M: 'a + Clone>(
     app: &'a App,
+    zoom: f32,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
@@ -59,6 +62,7 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     let controls = if app.search().is_open() {
         open_search(
             app,
+            zoom,
             on_open,
             on_recent,
             on_properties,
@@ -73,6 +77,7 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     } else {
         closed_search(
             app,
+            zoom,
             on_open,
             on_recent,
             on_properties,
@@ -160,13 +165,18 @@ fn case_toggle<'a, M: 'a + Clone>(
 }
 
 /// The main pane's zoom buttons (task 059): `+` grows the scale by a
-/// step, `−` shrinks it, and `100%` resets it. The left pane never
-/// zooms.
-fn zoom_buttons<'a, M: 'a + Clone>(on_zoom: impl Fn(Zoom) -> M + 'a) -> Row<'a, M> {
+/// step, `−` shrinks it, and the third button resets it. The third
+/// button's label is the current scale as a whole percentage (task 083) —
+/// `200%` at the default, `225%` after a zoom-in — so the scale is no
+/// longer invisible; pressing it keeps the reset behavior. The left pane
+/// never zooms.
+fn zoom_buttons<'a, M: 'a + Clone>(zoom: f32, on_zoom: impl Fn(Zoom) -> M + 'a) -> Row<'a, M> {
+    // The scale is always a whole multiple of 25 % (step 0.25, min 0.5),
+    // so no rounding is needed.
     Row::new()
         .push(button(text("+")).on_press(on_zoom(Zoom::In)))
         .push(button(text("−")).on_press(on_zoom(Zoom::Out)))
-        .push(button(text("100%")).on_press(on_zoom(Zoom::Reset)))
+        .push(button(text(format!("{:.0}%", zoom * 100.0))).on_press(on_zoom(Zoom::Reset)))
         .spacing(10)
         .align_y(Alignment::Center)
 }
@@ -199,6 +209,7 @@ fn jump_field<'a, M: 'a + Clone>(
 )]
 fn closed_search<'a, M: 'a + Clone>(
     app: &'a App,
+    zoom: f32,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
@@ -209,7 +220,7 @@ fn closed_search<'a, M: 'a + Clone>(
 ) -> Row<'a, M> {
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties))
-        .push(zoom_buttons(on_zoom))
+        .push(zoom_buttons(zoom, on_zoom))
         .push(button(text("Search")).on_press(on_toggle()))
         // Right-aligned: the fill space takes the remaining width.
         .push(Space::new().width(Length::Fill))
@@ -230,6 +241,7 @@ fn closed_search<'a, M: 'a + Clone>(
 )]
 fn open_search<'a, M: 'a + Clone>(
     app: &'a App,
+    zoom: f32,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
@@ -243,7 +255,7 @@ fn open_search<'a, M: 'a + Clone>(
 ) -> Row<'a, M> {
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties))
-        .push(zoom_buttons(on_zoom))
+        .push(zoom_buttons(zoom, on_zoom))
         .push(
             TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
                 .id(search_field_id())

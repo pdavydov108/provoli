@@ -94,8 +94,10 @@ reference window).
 
 **Menu bar** (40 px + 10 px padding): file menu trigger `⋮` (plain text, not
 a button) with a 200 px dropdown ("Open file…", up to 5 recents, "Document
-properties…" while a document is open) · zoom cluster `+` `−` `100%` (fixed
-labels, current zoom not shown) · search: toggle button when closed;
+properties…" while a document is open) · zoom cluster `+` `−` and a
+scale-label button showing the current scale as a whole percentage
+(`200%` default; pressing it resets to 100 %, task 083) · search: toggle
+button when closed;
 field + `Aa` case toggle + `‹` `›` step + `×` close when open · jump-to-page
 field, right-aligned, mirrors `current / total`, placeholder
 "Go to page…" (task 082).
@@ -165,8 +167,11 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    now "Go to page…", `src/ui/menu_bar.rs`); the dead-control half
    stays by design (silent no-ops before a document opens, see
    States).
-5. **Zoom state is invisible.** `+`/`−`/`100%` are fixed labels; the current
-   scale (default 200 %) is shown nowhere. — task 083
+5. ~~**Zoom state is invisible.** `+`/`−`/`100%` were fixed labels;
+   the current scale (default 200 %) was shown nowhere.~~ — fixed
+   by task 083 (the third button now reads the current scale as a
+   whole percentage, e.g. `200%`; pressing it keeps the reset,
+   `src/ui/menu_bar.rs`).
 6. ~~**Contrast below 4.5:1 for the loading notes.** `#8f8f8f` on the
    `#2f2f2f` placeholder fill measured ≈ 4.1:1 (both the 12 px
    thumbnail note and the 16 px main-pane note).~~ — fixed by

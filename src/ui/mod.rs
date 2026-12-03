@@ -1600,6 +1600,7 @@ impl App {
         column![
             menu_bar::menu_bar(
                 self,
+                self.zoom(),
                 on_open,
                 on_recent,
                 on_properties,

@@ -1559,11 +1559,12 @@ fn zoom_button_rerenders_visible_pages() {
     harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(harness.app.pages_rendered(), 3);
 
-    // The menu bar carries the zoom buttons.
+    // The menu bar carries the zoom buttons; the reset button's label is
+    // the current scale, the default 200 % (task 083).
     let mut sim = harness::view_simulator(&harness.app);
     assert!(sim.find("+").is_ok(), "zoom in");
     assert!(sim.find("−").is_ok(), "zoom out");
-    assert!(sim.find("100%").is_ok(), "reset");
+    assert!(sim.find("200%").is_ok(), "reset, labeled with the scale");
 
     // Clicking "+" produces the zoom message through the real view.
     sim.click("+").expect("the zoom in button");
@@ -1622,6 +1623,52 @@ fn zoom_reset() {
     let mut sim = harness::view_simulator(&harness.app);
     let (content, _) = harness::pane_content(&mut sim, Pane::Main);
     assert_eq!(content.height, 10.0 * 792.0 + 9.0 * 10.0);
+}
+
+/// Task 083: the zoom cluster's third button is labeled with the current
+/// scale as a whole percentage; pressing it keeps the reset behavior.
+#[test]
+fn zoom_scale_label_shows_the_current_scale() {
+    let mut harness = harness::Harness::boot("many-pages.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // Boot is the default scale: the label reads 200%.
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("200%").is_ok(), "the default scale label");
+    }
+
+    // One zoom-in moves the label to 225%, and the old label is gone;
+    // pressing the label reports exactly the reset.
+    let _task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
+    let messages: Vec<Message> = {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("225%").is_ok(), "the zoomed scale label");
+        assert!(sim.find("200%").is_err(), "the old label is gone");
+        sim.click("225%").expect("the scale label");
+        sim.into_messages().collect()
+    };
+    let [Message::Zoom { change }] = messages.as_slice() else {
+        panic!(
+            "the scale label reports exactly the zoom message, got {} message(s)",
+            messages.len()
+        )
+    };
+    assert_eq!(*change, Zoom::Reset, "pressing the label keeps the reset");
+    let task = app::update(
+        &mut harness.app,
+        Message::Zoom {
+            change: Zoom::Reset,
+        },
+    );
+    harness::feed_task(&mut harness.app, task);
+    assert_eq!(harness.app.zoom(), 1.0);
+
+    // The reset scale: the label reads 100%.
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find("100%").is_ok(), "the reset scale label");
+    }
 }
 
 /// Task 059: while Ctrl is held, a wheel over the main pane zooms
