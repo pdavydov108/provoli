@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use iced_test::{Simulator, runtime, selector::Target};
 use provoli::app::{self, Message};
 use provoli::ui::{
-    App, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, current_thumbnail_number_id,
-    jump_field_id, search_field_id,
+    App, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom,
+    current_thumbnail_number_id, jump_field_id, search_field_id,
 };
 
 /// The main-pane page indices in `messages`, as a set: the renders land
@@ -344,16 +344,21 @@ fn long_scroll_bounds_rendered() {
         );
         harness::feed_task(&mut harness.app, task);
     }
-    assert_eq!(
-        harness.app.page_at_offset(Pane::Main, offset),
-        Some(all - 1),
-        "scrolled to the bottom"
-    );
+    let top = harness
+        .app
+        .page_at_offset(Pane::Main, offset)
+        .expect("the report names a page at the bottom");
+    assert_eq!(top, all - 1, "scrolled to the bottom");
+    // At the bottom, the keep window runs from the top page minus the
+    // eviction buffer to the document's end (task 057): no more pages
+    // than that stay rendered — a wider buffer would show up in the
+    // bound.
+    let bottom_bound = all - top.saturating_sub(EVICTION_BUFFER);
     assert!(
-        harness.app.pages_rendered() < all,
-        "the rendered set is bounded, not the whole document: {} of {} pages",
+        harness.app.pages_rendered() <= bottom_bound,
+        "the rendered set is bounded by the keep window, not the whole document: {} of {} pages",
         harness.app.pages_rendered(),
-        all
+        bottom_bound
     );
 
     // Scroll back to the top: the evicted top pages are requested again
@@ -373,11 +378,19 @@ fn long_scroll_bounds_rendered() {
         page_indices(&rendered).contains(&0),
         "the evicted top page renders again"
     );
+    // Back at the top, the keep window runs from page 0 to the last
+    // page the viewport crosses, plus the buffer: the bottom pages are
+    // evicted in turn.
+    let last = harness
+        .app
+        .page_at_offset(Pane::Main, viewport_height)
+        .expect("the viewport crosses a page at the top");
+    let top_bound = all.min(last.saturating_add(EVICTION_BUFFER) + 1);
     assert!(
-        harness.app.pages_rendered() < all,
+        harness.app.pages_rendered() <= top_bound,
         "the bottom pages are evicted in turn: {} of {} pages",
         harness.app.pages_rendered(),
-        all
+        top_bound
     );
 }
 

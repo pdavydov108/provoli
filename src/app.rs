@@ -364,35 +364,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             // The report settled the pane's position: what the viewports
             // left behind is evicted (task 057).
             app.evict_offscreen();
-            let sync_task = sync.map(|(target, offset)| {
-                // The visible page changed: command the other pane to
-                // it.
-                command_scroll(target.id(), offset)
-            });
-            let render_task = if pages.is_empty() {
-                None
-            } else {
-                // The viewport the report names: one background render
-                // per new page, nearest first. A report cannot name
-                // pages while no document is loaded.
-                app.document().map(|doc| {
-                    let scale = match pane {
-                        // The main pane renders at the user's zoom; the
-                        // thumbnails never do (task 059).
-                        ui::Pane::Main => app.zoom(),
-                        ui::Pane::Left => THUMBNAIL_SCALE,
-                    };
-                    render_task(doc, pane, scale, pages)
-                })
-            };
-            match (sync_task, render_task) {
-                // Neither — the panes' own confirmation, the same page
-                // again: no task, which keeps the panes from scrolling
-                // each other in a loop.
-                (None, None) => Task::none(),
-                (Some(task), None) | (None, Some(task)) => task,
-                (Some(first), Some(second)) => Task::batch([first, second]),
-            }
+            scrolled_task(app, pane, sync, pages)
         }
         Message::ThumbnailClicked { page } => match app.on_thumbnail_click(page) {
             // Command the main pane to the clicked page's top.
@@ -664,6 +636,44 @@ fn render_task(
             })
             .filter_map(|page| async move { page }),
     )
+}
+
+/// The `Scrolled` arm's task composition (task 056): the sync's command
+/// and the report's new pages' render task, batched while both arrive.
+/// No task while neither does — the panes' own confirmation, the same
+/// page again: that keeps the panes from scrolling each other in a
+/// loop.
+fn scrolled_task(
+    app: &ui::App,
+    pane: ui::Pane,
+    sync: Option<(ui::Pane, f32)>,
+    pages: Vec<usize>,
+) -> Task<Message> {
+    let sync_task = sync.map(|(target, offset)| {
+        // The visible page changed: command the other pane to it.
+        command_scroll(target.id(), offset)
+    });
+    let render_task = if pages.is_empty() {
+        None
+    } else {
+        // The viewport the report names: one background render per new
+        // page, nearest first. A report cannot name pages while no
+        // document is loaded.
+        app.document().map(|doc| {
+            let scale = match pane {
+                // The main pane renders at the user's zoom; the
+                // thumbnails never do (task 059).
+                ui::Pane::Main => app.zoom(),
+                ui::Pane::Left => THUMBNAIL_SCALE,
+            };
+            render_task(doc, pane, scale, pages)
+        })
+    };
+    match (sync_task, render_task) {
+        (None, None) => Task::none(),
+        (Some(task), None) | (None, Some(task)) => task,
+        (Some(first), Some(second)) => Task::batch([first, second]),
+    }
 }
 
 /// The message for `pane`'s render of `index`.

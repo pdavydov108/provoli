@@ -2972,6 +2972,48 @@ mod tests {
         Ok(())
     }
 
+    /// A render that lands after the user scrolled past its page is
+    /// dropped on arrival (task 057's render arms): the arm stores the
+    /// image, then evicts what the viewports left behind — the page
+    /// returns to the pending placeholder, un-requested; scrolling back
+    /// requests it again.
+    #[test]
+    fn evict_drops_a_render_that_arrives_past_the_keep_window()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = ten_page_app()?;
+        // Page 0's render is in flight while the viewport is at the
+        // top...
+        app.request_rendering(Pane::Main, 0.0, Some(100.0));
+        // ...then the viewport settles on the last page, and the
+        // report's eviction runs: page 0 is not rendered yet, so it
+        // survives with its request (eviction only drops rendered
+        // pages).
+        app.on_scrolled(Pane::Main, 9.0 * 1594.0, 100.0);
+        app.evict_offscreen();
+        assert!(
+            app.requested_pages.contains(&0),
+            "the in-flight page stays requested"
+        );
+        // The in-flight render now lands: the `PageRendered` arm stores
+        // it...
+        app.complete_page(0, dummy_page());
+        // ...and evicts what the viewports left behind, dropping the
+        // just-arrived image.
+        app.evict_offscreen();
+        assert!(
+            app.pages[0].image.is_none(),
+            "the late render is dropped on arrival"
+        );
+        assert!(
+            !app.requested_pages.contains(&0),
+            "the dropped page is un-requested"
+        );
+        // Scrolling back to the top requests the page again.
+        let (_, render) = app.on_scrolled(Pane::Main, 0.0, 100.0).into_parts();
+        assert_eq!(render, vec![0]);
+        Ok(())
+    }
+
     #[test]
     fn evict_keeps_the_window() -> Result<(), crate::core::open::OpenError> {
         let mut app = ten_page_app()?;
@@ -3030,12 +3072,15 @@ mod tests {
         for index in 0..10 {
             app.complete_thumbnail(index, dummy_page());
         }
-        // The list is tall: the left offset is in the list's space, far
-        // past the thumbnails — it must not evict them (task 069:
-        // both non-preview modes keep the thumbnails).
+        // The list's offset (in the list's own space) falls within the
+        // thumbnails' content: were the left pane evicted, the keep
+        // window anchored there would drop the thumbnails far from it.
+        // The mode guard — not the offset — is what keeps them all,
+        // regardless of the viewport's state (task 069: both
+        // non-preview modes keep the thumbnails).
         for mode in [LeftMode::Bookmarks, LeftMode::Outline] {
             app.left_mode = mode;
-            app.note_left_offset(mode, 100_000.0);
+            app.note_left_offset(mode, 9.0 * 422.0);
             app.evict_offscreen();
             assert_eq!(
                 app.thumbnails_rendered(),
