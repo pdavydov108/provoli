@@ -2049,7 +2049,7 @@ fn file_menu_recent_opens_the_file() {
 /// Task 066: the file menu's "Document properties…" entry (present only
 /// with a document open) opens the properties popup; a press outside
 /// the panel — the popup's backdrop — closes it, as does a re-press on
-/// the menu.
+/// the menu. Task 082: the panel's `×` close button closes it too.
 #[test]
 fn properties_popup_opens_and_closes() {
     // Without a document the entry is absent.
@@ -2086,17 +2086,45 @@ fn properties_popup_opens_and_closes() {
         );
     };
 
-    // The real `update` opens the popup: the panel is in the view.
+    // The real `update` opens the popup: the panel is in the view,
+    // titled, with its close button (task 082).
     let _task = app::update(&mut harness.app, Message::DocumentProperties);
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(
+        sim.find("Provoli Properties Fixture").is_ok(),
+        "the panel lists the document's title"
+    );
+    assert!(
+        sim.find("Document properties").is_ok(),
+        "the panel carries its title"
+    );
+    assert!(sim.find("×").is_ok(), "the close button is in the panel");
+
+    // A press on the close button reports exactly the close message —
+    // the button captures the event, so the backdrop does not report it
+    // a second time — and the real `update` closes the popup.
+    let messages: Vec<Message> = {
+        sim.click("×").expect("the panel's close button");
+        sim.into_messages().collect()
+    };
+    let [Message::PropertiesClosed] = messages.as_slice() else {
+        panic!(
+            "the close button's press reports exactly the close message, got {} message(s)",
+            messages.len()
+        );
+    };
+    let _task = app::update(&mut harness.app, Message::PropertiesClosed);
     assert!(
         harness::view_simulator(&harness.app)
             .find("Provoli Properties Fixture")
-            .is_ok(),
-        "the panel lists the document's title"
+            .is_err(),
+        "the close button closed the popup"
     );
 
     // A press outside the panel (the backdrop) reports exactly the
-    // close message, and the real `update` closes the popup.
+    // close message, and the real `update` closes the popup — the
+    // secondary close path (task 082).
+    let _task = app::update(&mut harness.app, Message::DocumentProperties);
     let messages: Vec<Message> = {
         let mut sim = harness::view_simulator(&harness.app);
         sim.point_at(iced::Point::new(900.0, 650.0));
@@ -2161,5 +2189,29 @@ fn empty_state_hint() {
     assert!(
         sim.find(HINT).is_err(),
         "the hint is gone with the document"
+    );
+}
+
+/// Task 082: the jump field's placeholder is guidance, not literal
+/// template text; it shows while the field is empty — with a document
+/// open, the "current / total" mirror replaces it. (Iced's text-input
+/// operation state reports the placeholder while the value is empty, so
+/// the sim finds it.)
+#[test]
+fn jump_field_placeholder_guides() {
+    const PLACEHOLDER: &str = "Go to page…";
+
+    // The empty app: the field is empty, so the placeholder shows.
+    let app = App::new();
+    let mut sim = harness::view_simulator(&app);
+    assert!(sim.find(PLACEHOLDER).is_ok(), "the placeholder shows");
+
+    // After a document opens, the mirror replaces it.
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(
+        sim.find(PLACEHOLDER).is_err(),
+        "the mirror replaces the placeholder"
     );
 }

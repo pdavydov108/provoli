@@ -27,8 +27,9 @@ use super::{
 const PENDING_THUMBNAIL_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
 /// The color of the pending thumbnail's loading note: the same muted
 /// gray as the main pane's note (main_view.rs's
-/// `PENDING_PAGE_TEXT_COLOR`), so the two panes read consistently.
-const PENDING_THUMBNAIL_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 0x8f);
+/// `PENDING_PAGE_TEXT_COLOR`), so the two panes read consistently —
+/// above the WCAG 4.5:1 contrast bar on the `#2f2f2f` fill (task 082).
+const PENDING_THUMBNAIL_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0xa3, 0xa3, 0xa3);
 /// The color of a thumbnail's page number (task 061): the same muted
 /// gray as the pending note, so the numbers read as secondary to the
 /// thumbnails.

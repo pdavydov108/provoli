@@ -27,8 +27,9 @@ const HIGHLIGHT_COLOR: iced::Color = iced::Color::from_rgba(1.0, 1.0, 0.0, 0.5);
 /// the pane, so the reserved area reads as "working", not empty.
 const PENDING_PAGE_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
 /// The color of the pending page's loading note: a muted gray, subtle
-/// against the page fill.
-const PENDING_PAGE_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0x8f, 0x8f, 0x8f);
+/// against the page fill, but above the WCAG 4.5:1 contrast bar on the
+/// `#2f2f2f` fill (task 082) — ≈ 4.1:1 at `#8f8f8f`, ≈ 5.3:1 here.
+const PENDING_PAGE_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0xa3, 0xa3, 0xa3);
 
 /// The main pane: all pages as a continuous scrollable column, or an
 /// empty placeholder until a document loads. `on_scroll` reports the

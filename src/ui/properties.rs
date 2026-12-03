@@ -8,11 +8,16 @@
 //! backdrop, so any press — outside the panel, on the panel itself, or a
 //! re-press on the menu item — reports the close, and the base widgets
 //! receive no press at all.
+//!
+//! The panel's header carries a `Document properties` title and an `×`
+//! close button (task 082); both report the same close message — a
+//! button press captures its event in iced, so the backdrop does not
+//! report it a second time.
 
 use iced::advanced::widget::Operation;
 use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
-use iced::widget::{Column, Container, MouseArea, Row, Space, text};
+use iced::widget::{Column, Container, MouseArea, Row, Space, button, text};
 use iced::{Alignment, Color, Element, Event, Length, Point, Rectangle, Size, Vector};
 
 use super::menu_bar;
@@ -30,7 +35,10 @@ pub fn popup<'a, M: 'a + Clone>(
     on_close: impl Fn() -> M + 'a,
 ) -> Element<'a, M> {
     let panel = properties.map(|properties| {
-        MouseArea::new(backdrop(properties))
+        // One close message for both close paths: the backdrop's press
+        // and the panel's `×` button (task 082). `on_close` builds a
+        // fresh message per call, so each gets its own.
+        MouseArea::new(backdrop(properties, on_close()))
             .on_press(on_close())
             .into()
     });
@@ -296,21 +304,31 @@ impl<'a, 'b, M> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverla
 }
 
 /// The overlay's content: a full-viewport backdrop, so any press reports
-/// the close, with the panel anchored below the menu bar.
-fn backdrop<'a, M: 'a>(properties: &Properties) -> Column<'a, M> {
+/// the close, with the panel anchored below the menu bar. `close` is the
+/// message the panel's `×` button reports (task 082) — the backdrop's
+/// own press reports its own copy, built in [`popup`].
+fn backdrop<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Column<'a, M> {
     Column::new()
         .push(Space::new().height(menu_bar::MENU_BAR_TOTAL_HEIGHT))
-        .push(panel(properties).align_x(Alignment::Start))
+        .push(panel(properties, close).align_x(Alignment::Start))
         .push(Space::new().height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
 }
 
-/// The panel itself: the document's properties as read-only label/value
-/// rows, in a dark container. A missing value shows a dash. The values
-/// are owned: the row's texts hold them, so the panel needs no borrow
-/// of the properties.
-fn panel<'a, M: 'a>(properties: &Properties) -> Container<'a, M> {
+/// The panel itself: a title and a `×` close button (task 082) over the
+/// document's properties, which are read-only label/value rows in a dark
+/// container. A missing value shows a dash. The values are owned: the
+/// row's texts hold them, so the panel needs no borrow of the
+/// properties.
+fn panel<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Container<'a, M> {
+    // The header: the title on the left, the close button on the right.
+    // The button's press is the primary close; the backdrop's press (the
+    // panel's parent mouse area) is the secondary path.
+    let header = Row::new()
+        .push(text(PANEL_TITLE).size(PANEL_TITLE_SIZE))
+        .push(Space::new().width(Length::Fill))
+        .push(button(text(CLOSE_GLYPH)).on_press(close));
     let mut rows = Column::new().spacing(ROW_SPACING);
     // The /Info fields, in order.
     for (label, value) in [
@@ -341,7 +359,13 @@ fn panel<'a, M: 'a>(properties: &Properties) -> Container<'a, M> {
                 .map(|(width, height)| format!("{width:.0} × {height:.0} pt"))
                 .unwrap_or_else(|| DASH.to_string()),
         ));
-    Container::new(rows)
+    // The header, then the rows: the header's own gap separates it from
+    // the first row, the rows keep their `ROW_SPACING` between them.
+    let content = Column::new()
+        .push(header)
+        .push(Space::new().height(HEADER_SPACING))
+        .push(rows);
+    Container::new(content)
         .padding(PANEL_PADDING)
         .width(Length::Fixed(PANEL_WIDTH))
         .style(|_| pane_style(PANEL_COLOR))
@@ -375,6 +399,17 @@ fn format_size(bytes: u64) -> String {
 
 /// The placeholder for a missing value.
 const DASH: &str = "—";
+/// The panel's title (task 082).
+const PANEL_TITLE: &str = "Document properties";
+/// The panel's title's text size (task 082): the default, as the row's
+/// values — the header's gap below it, not a larger size, marks it as
+/// the heading.
+const PANEL_TITLE_SIZE: f32 = 16.0;
+/// The close button's glyph (task 082): the same `×` as the search's
+/// close, so the two dismissals read alike.
+const CLOSE_GLYPH: &str = "×";
+/// The gap between the panel's header and its first row (task 082).
+const HEADER_SPACING: f32 = 12.0;
 /// The panel's width.
 const PANEL_WIDTH: f32 = 360.0;
 /// The panel's content padding.

@@ -307,7 +307,10 @@ const CASE_TOGGLE_LABEL: &str = "Aa";
 /// The jump-to-page field's width (task 060): wide enough for
 /// `"current / total"` at a realistic total.
 const JUMP_FIELD_WIDTH: Length = Length::Fixed(120.0);
-const JUMP_PLACEHOLDER: &str = "page / total";
+/// The jump-to-page field's placeholder (task 082): guidance, not the
+/// literal template of the mirror the field shows with a document open
+/// ("current / total").
+const JUMP_PLACEHOLDER: &str = "Go to page…";
 
 #[cfg(test)]
 mod tests {

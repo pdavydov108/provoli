@@ -29,10 +29,10 @@ All surfaces are neutral grays. Values and their defining constants:
 | `PANEL_COLOR` | `#3a3a3a` | Properties popup panel | `src/ui/properties.rs` |
 | `CURRENT_THUMBNAIL_CHIP_COLOR` | `#3a3a3a` | Chip behind the current page number | `src/ui/left_view.rs` |
 | `TAB_ACTIVE_COLOR` | `#3a3a3a` (alias of the above) | Active mode-tab fill | `src/ui/left_view.rs` |
-| `PENDING_PAGE_TEXT_COLOR` | `#8f8f8f` | "Page N — loading…" note and the empty-state hint, main pane | `src/ui/main_view.rs` |
-| `PENDING_THUMBNAIL_TEXT_COLOR` | `#8f8f8f` | "Page N — loading…" note, thumbnails (intentional duplication) | `src/ui/left_view.rs` |
-| `THUMBNAIL_NUMBER_COLOR` | `#8f8f8f` | Page numbers under thumbnails | `src/ui/left_view.rs` |
-| `"No bookmarks yet"` hint | `#8f8f8f` | Bookmarks empty-state hint | `src/ui/left_view.rs` |
+| `PENDING_PAGE_TEXT_COLOR` | `#a3a3a3` | "Page N — loading…" note and the empty-state hint, main pane | `src/ui/main_view.rs` |
+| `PENDING_THUMBNAIL_TEXT_COLOR` | `#a3a3a3` | "Page N — loading…" note, thumbnails (intentional duplication) | `src/ui/left_view.rs` |
+| `THUMBNAIL_NUMBER_COLOR` | `#a3a3a3` | Page numbers under thumbnails (alias of the above) | `src/ui/left_view.rs` |
+| `"No bookmarks yet"` hint | `#a3a3a3` | Bookmarks empty-state hint (uses the above) | `src/ui/left_view.rs` |
 | `CURRENT_THUMBNAIL_NUMBER_COLOR` | `#e0e0e0` | Current page number | `src/ui/left_view.rs` |
 | `TAB_ACTIVE_TEXT_COLOR` | `#e0e0e0` (alias of the above) | Active mode-tab glyph | `src/ui/left_view.rs` |
 | `HIGHLIGHT_COLOR` | `rgba(255, 255, 0, 0.5)` | Search match highlights (main pane only) | `src/ui/main_view.rs` |
@@ -59,7 +59,7 @@ unparseable files, keep the built-in palette (Provoli stays dark).
 | 11 px | Page numbers under thumbnails |
 | 12 px | Thumbnail loading note |
 | 14 px | Search counter; properties labels |
-| 16 px | Everything default; main-pane loading note; properties values |
+| 16 px | Everything default; main-pane loading note; properties title and values |
 | 16 px | Mode-tab glyphs (`TAB_GLYPH_SIZE`) |
 | 20 px | File-menu trigger glyph `⋮` |
 
@@ -97,7 +97,8 @@ a button) with a 200 px dropdown ("Open file…", up to 5 recents, "Document
 properties…" while a document is open) · zoom cluster `+` `−` `100%` (fixed
 labels, current zoom not shown) · search: toggle button when closed;
 field + `Aa` case toggle + `‹` `›` step + `×` close when open · jump-to-page
-field, right-aligned, mirrors `current / total`.
+field, right-aligned, mirrors `current / total`, placeholder
+"Go to page…" (task 082).
 
 **Left pane** (160 px default): mode-tabs row with three equal-width tabs —
 `▦` Pages, `★` Bookmarks, `☰` Outline; the active tab gets the `#3a3a3a`
@@ -117,7 +118,9 @@ menu" (`PENDING_PAGE_TEXT_COLOR`, task 081).
 
 **Properties popup**: invisible full-viewport backdrop (any press closes),
 panel anchored below the menu bar, left-aligned, 360 px wide, label/value
-rows, missing values shown as `—`. No title, no close button.
+rows, missing values shown as `—`. A header row carries the
+"Document properties" title and an `×` close button in the top right
+(task 082); the backdrop's press remains the secondary close path.
 
 **Divider**: iced `pane_grid` split, 10 px gap, draggable, width persisted
 per document.
@@ -130,7 +133,7 @@ per document.
 - **Empty**: with no document, the main pane shows a centered muted
   hint pointing at the `⋮` menu (task 081); the left pane is still
   blank. Jump field shows the
-  "page / total" placeholder and does nothing. Bookmarks mode shows "No
+  "Go to page…" placeholder and does nothing. Bookmarks mode shows "No
   bookmarks yet"; Outline mode shows "No bookmarks".
 - **Error**: no in-UI error state. Open/render/search failures are logged
   (`tracing`) and the app stays in the previous/empty state.
@@ -157,17 +160,25 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
 3. ~~**No-document state has no affordance.** A blank window;
     nothing tells the user to open a file.~~ — fixed by task 081
     (centered empty-state hint in the main pane, `src/ui/main_view.rs`).
-4. **Jump field placeholder is literal template text** ("page / total")
-   rather than guidance, and the field is a dead control without a document. — task 082
+4. ~~**Jump field placeholder is literal template text** ("page / total")
+   rather than guidance~~ — fixed by task 082 (the placeholder is
+   now "Go to page…", `src/ui/menu_bar.rs`); the dead-control half
+   stays by design (silent no-ops before a document opens, see
+   States).
 5. **Zoom state is invisible.** `+`/`−`/`100%` are fixed labels; the current
    scale (default 200 %) is shown nowhere. — task 083
-6. **Contrast below 4.5:1 for the loading notes.** `#8f8f8f` on the
-   `#2f2f2f` placeholder fill measures ≈ 4.1:1 (both the 12 px thumbnail
-   note and the 16 px main-pane note). `#8f8f8f` on the `#242424` pane
-   (numbers, hints) measures ≈ 4.8:1 and passes. — task 082
-7. **Properties popup has no title or close affordance.** The invisible
-   backdrop means users must guess that a click anywhere closes it; the
-   panel content is also un-titled. — task 082
+6. ~~**Contrast below 4.5:1 for the loading notes.** `#8f8f8f` on the
+   `#2f2f2f` placeholder fill measured ≈ 4.1:1 (both the 12 px
+   thumbnail note and the 16 px main-pane note).~~ — fixed by
+   task 082 (both notes are now `#a3a3a3`, ≈ 5.3:1 on the fill;
+   the aliased pane numbers and hints move to `#a3a3a3` as well,
+   ≈ 6.2:1 on the pane).
+7. ~~**Properties popup has no title or close affordance.** The
+   invisible backdrop means users must guess that a click anywhere
+   closes it; the panel content is also un-titled.~~ — fixed by
+   task 082 (the panel's header carries a "Document properties"
+   title and an `×` close button, `src/ui/properties.rs`; the
+   backdrop stays the secondary path).
 8. **The open document's name appears nowhere.** The window title stays
    "Provoli"; nothing in the UI labels the current file. — task 084
 9. ~~**Icon-only controls carry ambiguous accessible names.** `⋮`, `+`, `−`,
