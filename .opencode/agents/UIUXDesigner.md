@@ -1,6 +1,6 @@
 ---
-description: Reviews UI changes visually (screenshots) and in code for layout, consistency, states and accessibility. Read-only. Use after a task that changes UI, once `just check` passes.
-mode: agent
+description: Reviews UI changes visually (screenshots) and in code for layout, consistency, states and accessibility.
+mode: primary
 hidden: false
 steps: 40
 # model: <provider>/<vision-model>   # must accept image input (e.g. Qwen3.8-27B with mmproj loaded)
