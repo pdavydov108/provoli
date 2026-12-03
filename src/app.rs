@@ -330,6 +330,234 @@ fn focus_search_if_open(open: bool) -> Task<Message> {
     }
 }
 
+/// The `PageRendered` arm: store the page, evicting what the
+/// viewports left behind.
+fn page_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Message> {
+    app.complete_page(index, image);
+    // The render can land after the user scrolled past its page
+    // (task 057): evict what the viewports left behind.
+    app.evict_offscreen();
+    Task::none()
+}
+
+/// The `ThumbnailRendered` arm: store the thumbnail, evicting what
+/// the viewports left behind.
+fn thumbnail_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Message> {
+    app.complete_thumbnail(index, image);
+    app.evict_offscreen();
+    Task::none()
+}
+
+/// The `Scrolled` arm: sync the panes to the report, and request the
+/// pages the reporting pane newly needs.
+fn scrolled(app: &mut ui::App, pane: ui::Pane, offset: f32, viewport_height: f32) -> Task<Message> {
+    // The report's two consequences (task 056): the panes'
+    // sync, and the pages the reporting pane newly needs
+    // rendered.
+    let (sync, pages) = app.on_scrolled(pane, offset, viewport_height).into_parts();
+    // The report settled the pane's position: what the viewports
+    // left behind is evicted (task 057).
+    app.evict_offscreen();
+    scrolled_task(app, pane, sync, pages)
+}
+
+/// The `ThumbnailClicked` arm: scroll the main pane to the clicked
+/// page.
+fn thumbnail_clicked(app: &mut ui::App, page: usize) -> Task<Message> {
+    match app.on_thumbnail_click(page) {
+        // Command the main pane to the clicked page's top.
+        Some((target, offset)) => command_scroll(target.id(), offset),
+        // No such page (nothing loaded): nothing to do.
+        None => Task::none(),
+    }
+}
+
+/// The `SearchToggled` arm: toggle the search field, focusing it when
+/// it just opened.
+fn search_toggled(app: &mut ui::App) -> Task<Message> {
+    app.toggle_search();
+    focus_search_if_open(app.search().is_open())
+}
+
+/// The `QueryChanged` arm: run the field's new query.
+fn query_changed(app: &mut ui::App, query: String) -> Task<Message> {
+    app.on_query(&query);
+    Task::none()
+}
+
+/// The `SearchStep` arm: step through the results, scrolling both
+/// panes to the result.
+fn search_step(app: &mut ui::App, step: ui::SearchStep) -> Task<Message> {
+    match app.on_search_step(step == ui::SearchStep::Next) {
+        // Both panes land on the result's page (the left command is
+        // absent while the left pane shows another mode, task 069);
+        // their confirmation reports request the renders.
+        Some((main_top, left_top)) => scroll_main_and_left(main_top, left_top),
+        // Nothing to step to: closed, no matches, or unprepared page.
+        None => Task::none(),
+    }
+}
+
+/// The `SearchCaseToggled` arm: re-run the open query with the new
+/// case sensitivity.
+fn search_case_toggled(app: &mut ui::App, case_sensitive: bool) -> Task<Message> {
+    // The "Aa" toggle re-runs the open query with the new
+    // case sensitivity; no pane is commanded (task 071).
+    app.set_search_case_sensitivity(case_sensitive);
+    Task::none()
+}
+
+/// The `Zoom` arm: re-render the viewport at the new scale, keeping
+/// the current page's top in view.
+fn zoom(app: &mut ui::App, change: ui::Zoom) -> Task<Message> {
+    let Some((pages, offset, doc)) = app.set_zoom(change) else {
+        // No document, or the scale did not move (a step at a
+        // clamp, a 100% that is already at 100%).
+        return Task::none();
+    };
+    // The scale moved: keep the current document's stored layout in
+    // step (task 063); the debounced save persists it.
+    app.mark_layout_dirty();
+    // The pane's geometry changed: command it to the offset that
+    // keeps the current page's top in view. The confirmation
+    // report names that same page, so it dedupes (no sync loop);
+    // a stale-geometry report that lands before the command is
+    // the same self-healing race as a document change.
+    // The viewport's pages re-render at the new scale (the
+    // document is part of `set_zoom`'s result — it cannot be
+    // absent here).
+    let scroll = command_scroll(ui::Pane::Main.id(), offset);
+    Task::batch([scroll, render_task(doc, ui::Pane::Main, app.zoom(), pages)])
+}
+
+/// The `JumpField` arm: show the typed text in the jump field.
+fn jump_field(app: &mut ui::App, text: String) -> Task<Message> {
+    // The field shows the typed text until a submit or a scroll
+    // report makes it mirror the scroll state again.
+    app.on_jump_field(&text);
+    Task::none()
+}
+
+/// The `JumpSubmitted` arm: scroll both panes to the page the text
+/// names.
+fn jump_submitted(app: &mut ui::App, text: String) -> Task<Message> {
+    // The submit drops the typed text, so the field mirrors the
+    // (new) current page again.
+    app.clear_jump_field();
+    match ui::parse_jump_page(&text).and_then(|page| app.jump_to_page(page)) {
+        // Both panes land on the page (top-aligned, deduped);
+        // their confirmation reports request the renders, as in
+        // the search-step arm.
+        Some((main_top, left_top)) => scroll_main_and_left(main_top, left_top),
+        // No document, or the text named no page: nothing to do.
+        None => Task::none(),
+    }
+}
+
+/// The `LeftModeChanged` arm: switch the left pane's mode, commanding
+/// its scrollable to the mode's position.
+fn left_mode_changed(app: &mut ui::App, mode: ui::LeftMode) -> Task<Message> {
+    match app.set_left_mode(mode) {
+        // Switched to pages: recenter the previews on the current
+        // page; switched to bookmarks or outline: restore that
+        // mode's remembered position (task 069). The commands'
+        // confirmation reports are deduped, so no sync loop.
+        Some((id, offset)) => command_scroll(id, offset),
+        // The mode already shown (or nothing loaded): nothing to
+        // command.
+        None => Task::none(),
+    }
+}
+
+/// The `BookmarkAdded` arm: record the current page, persisting it
+/// under the open document's path.
+fn bookmark_added(app: &mut ui::App) -> Task<Message> {
+    // The add button (task 070): record the current page with
+    // the default title, and persist it under the open
+    // document's path.
+    let path = app.document_path().map(Path::to_path_buf);
+    let Some(bookmark) = app.add_bookmark() else {
+        // No document: there is no page to record.
+        return Task::none();
+    };
+    if let Some(path) = path {
+        core::user_bookmarks::add(&user_bookmarks_file(), &path, None, bookmark.page);
+    }
+    Task::none()
+}
+
+/// The `BookmarkRemoved` arm: drop the entry from state, persisting
+/// it.
+fn bookmark_removed(app: &mut ui::App, index: usize) -> Task<Message> {
+    // The row's × (task 070): drop the entry from state and
+    // persist it — the index is the storage file's, which the
+    // state mirrors.
+    let Some(path) = app.document_path().map(Path::to_path_buf) else {
+        // No document open: nothing to persist under — and the
+        // rows, like the state, exist only with one.
+        return Task::none();
+    };
+    // Persist only if the removal happened (in range).
+    if app.remove_bookmark(index).is_some() {
+        core::user_bookmarks::remove(&user_bookmarks_file(), &path, index);
+    }
+    Task::none()
+}
+
+/// The `DocumentProperties` arm: open the properties popup.
+fn document_properties(app: &mut ui::App) -> Task<Message> {
+    // The entry appears only with a document open, so there is
+    // always something to show.
+    app.open_properties();
+    Task::none()
+}
+
+/// The `PropertiesClosed` arm: close the properties popup.
+fn properties_closed(app: &mut ui::App) -> Task<Message> {
+    app.close_properties();
+    Task::none()
+}
+
+/// The `WindowResized` arm: the window's real size is the stored
+/// truth.
+fn window_resized(app: &mut ui::App, size: Size) -> Task<Message> {
+    // The window's real size is the stored truth (task 063); the
+    // debounced save persists it. The first report names the size
+    // the window opened at — the stored layout, set in the initial
+    // window settings — so it dedupes and marks nothing dirty.
+    app.note_window_resized((size.width as u32, size.height as u32));
+    Task::none()
+}
+
+/// The `WindowMoved` arm: the window's real position is the stored
+/// truth.
+fn window_moved(app: &mut ui::App, position: Point) -> Task<Message> {
+    // The window's real position is the stored truth (task 063); the
+    // debounced save persists it.
+    app.note_window_moved((position.x as i32, position.y as i32));
+    Task::none()
+}
+
+/// The `PaneResized` arm: move the split to the reported ratio,
+/// persisting the resulting left-pane width.
+fn pane_resized(app: &mut ui::App, event: iced::widget::pane_grid::ResizeEvent) -> Task<Message> {
+    // The divider drag (task 064): the grid only reports the
+    // split's new ratio, the app moves the split to it and
+    // persists the resulting left-pane width (task 063's
+    // debounced save).
+    app.note_pane_resize(event);
+    Task::none()
+}
+
+/// The `SaveDue` arm: persist the layout state if it changed since
+/// the last save.
+fn save_due(app: &mut ui::App) -> Task<Message> {
+    // The debounced tick (task 063): persist the layout state if it
+    // changed since the last save.
+    app.flush_state(&state_file());
+    Task::none()
+}
+
 /// Store a rendered page or thumbnail (evicting what the viewports left
 /// behind, task 057), resync the panes after the user scrolled one of
 /// them, scroll the main pane to a clicked thumbnail's
@@ -340,182 +568,36 @@ fn focus_search_if_open(open: bool) -> Task<Message> {
 /// task 069), or open a picked file (replacing the loaded document).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
-        Message::PageRendered { index, image } => {
-            app.complete_page(index, image);
-            // The render can land after the user scrolled past its page
-            // (task 057): evict what the viewports left behind.
-            app.evict_offscreen();
-            Task::none()
-        }
-        Message::ThumbnailRendered { index, image } => {
-            app.complete_thumbnail(index, image);
-            app.evict_offscreen();
-            Task::none()
-        }
+        Message::PageRendered { index, image } => page_rendered(app, index, image),
+        Message::ThumbnailRendered { index, image } => thumbnail_rendered(app, index, image),
         Message::Scrolled {
             pane,
             offset,
             viewport_height,
-        } => {
-            // The report's two consequences (task 056): the panes'
-            // sync, and the pages the reporting pane newly needs
-            // rendered.
-            let (sync, pages) = app.on_scrolled(pane, offset, viewport_height).into_parts();
-            // The report settled the pane's position: what the viewports
-            // left behind is evicted (task 057).
-            app.evict_offscreen();
-            scrolled_task(app, pane, sync, pages)
-        }
-        Message::ThumbnailClicked { page } => match app.on_thumbnail_click(page) {
-            // Command the main pane to the clicked page's top.
-            Some((target, offset)) => command_scroll(target.id(), offset),
-            // No such page (nothing loaded): nothing to do.
-            None => Task::none(),
-        },
-        Message::SearchToggled => {
-            app.toggle_search();
-            focus_search_if_open(app.search().is_open())
-        }
-        Message::QueryChanged { query } => {
-            app.on_query(&query);
-            Task::none()
-        }
-        Message::SearchStep { step } => match app.on_search_step(step == ui::SearchStep::Next) {
-            // Both panes land on the result's page (the left command is
-            // absent while the left pane shows another mode, task 069);
-            // their confirmation reports request the renders.
-            Some((main_top, left_top)) => scroll_main_and_left(main_top, left_top),
-            // Nothing to step to: closed, no matches, or unprepared page.
-            None => Task::none(),
-        },
-        Message::SearchCaseToggled { case_sensitive } => {
-            // The "Aa" toggle re-runs the open query with the new
-            // case sensitivity; no pane is commanded (task 071).
-            app.set_search_case_sensitivity(case_sensitive);
-            Task::none()
-        }
-        Message::Zoom { change } => {
-            let Some((pages, offset, doc)) = app.set_zoom(change) else {
-                // No document, or the scale did not move (a step at a
-                // clamp, a 100% that is already at 100%).
-                return Task::none();
-            };
-            // The scale moved: keep the current document's stored layout in
-            // step (task 063); the debounced save persists it.
-            app.mark_layout_dirty();
-            // The pane's geometry changed: command it to the offset that
-            // keeps the current page's top in view. The confirmation
-            // report names that same page, so it dedupes (no sync loop);
-            // a stale-geometry report that lands before the command is
-            // the same self-healing race as a document change.
-            // The viewport's pages re-render at the new scale (the
-            // document is part of `set_zoom`'s result — it cannot be
-            // absent here).
-            let scroll = command_scroll(ui::Pane::Main.id(), offset);
-            Task::batch([scroll, render_task(doc, ui::Pane::Main, app.zoom(), pages)])
-        }
-        Message::JumpField { text } => {
-            // The field shows the typed text until a submit or a scroll
-            // report makes it mirror the scroll state again.
-            app.on_jump_field(&text);
-            Task::none()
-        }
-        Message::JumpSubmitted { text } => {
-            // The submit drops the typed text, so the field mirrors the
-            // (new) current page again.
-            app.clear_jump_field();
-            match ui::parse_jump_page(&text).and_then(|page| app.jump_to_page(page)) {
-                // Both panes land on the page (top-aligned, deduped);
-                // their confirmation reports request the renders, as in
-                // the search-step arm.
-                Some((main_top, left_top)) => scroll_main_and_left(main_top, left_top),
-                // No document, or the text named no page: nothing to do.
-                None => Task::none(),
-            }
-        }
-        Message::LeftModeChanged { mode } => match app.set_left_mode(mode) {
-            // Switched to pages: recenter the previews on the current
-            // page; switched to bookmarks or outline: restore that
-            // mode's remembered position (task 069). The commands'
-            // confirmation reports are deduped, so no sync loop.
-            Some((id, offset)) => command_scroll(id, offset),
-            // The mode already shown (or nothing loaded): nothing to
-            // command.
-            None => Task::none(),
-        },
-        Message::BookmarkAdded => {
-            // The add button (task 070): record the current page with
-            // the default title, and persist it under the open
-            // document's path.
-            let path = app.document_path().map(Path::to_path_buf);
-            let Some(bookmark) = app.add_bookmark() else {
-                // No document: there is no page to record.
-                return Task::none();
-            };
-            if let Some(path) = path {
-                core::user_bookmarks::add(&user_bookmarks_file(), &path, None, bookmark.page);
-            }
-            Task::none()
-        }
-        Message::BookmarkRemoved { index } => {
-            // The row's × (task 070): drop the entry from state and
-            // persist it — the index is the storage file's, which the
-            // state mirrors.
-            let Some(path) = app.document_path().map(Path::to_path_buf) else {
-                // No document open: nothing to persist under — and the
-                // rows, like the state, exist only with one.
-                return Task::none();
-            };
-            // Persist only if the removal happened (in range).
-            if app.remove_bookmark(index).is_some() {
-                core::user_bookmarks::remove(&user_bookmarks_file(), &path, index);
-            }
-            Task::none()
-        }
+        } => scrolled(app, pane, offset, viewport_height),
+        Message::ThumbnailClicked { page } => thumbnail_clicked(app, page),
+        Message::SearchToggled => search_toggled(app),
+        Message::QueryChanged { query } => query_changed(app, query),
+        Message::SearchStep { step } => search_step(app, step),
+        Message::SearchCaseToggled { case_sensitive } => search_case_toggled(app, case_sensitive),
+        Message::Zoom { change } => zoom(app, change),
+        Message::JumpField { text } => jump_field(app, text),
+        Message::JumpSubmitted { text } => jump_submitted(app, text),
+        Message::LeftModeChanged { mode } => left_mode_changed(app, mode),
+        Message::BookmarkAdded => bookmark_added(app),
+        Message::BookmarkRemoved { index } => bookmark_removed(app, index),
         Message::OpenFile => {
             // The picker blocks its own thread, not iced's event loop.
             open_file_picker()
         }
-        Message::DocumentProperties => {
-            // The entry appears only with a document open, so there is
-            // always something to show.
-            app.open_properties();
-            Task::none()
-        }
-        Message::PropertiesClosed => {
-            app.close_properties();
-            Task::none()
-        }
+        Message::DocumentProperties => document_properties(app),
+        Message::PropertiesClosed => properties_closed(app),
         Message::FileChosen { path } => open_chosen(app, path),
         Message::FilePickerCancelled => Task::none(),
-        Message::WindowResized { size } => {
-            // The window's real size is the stored truth (task 063); the
-            // debounced save persists it. The first report names the size
-            // the window opened at — the stored layout, set in the initial
-            // window settings — so it dedupes and marks nothing dirty.
-            app.note_window_resized((size.width as u32, size.height as u32));
-            Task::none()
-        }
-        Message::WindowMoved { position } => {
-            // The window's real position is the stored truth (task 063); the
-            // debounced save persists it.
-            app.note_window_moved((position.x as i32, position.y as i32));
-            Task::none()
-        }
-        Message::PaneResized(event) => {
-            // The divider drag (task 064): the grid only reports the
-            // split's new ratio, the app moves the split to it and
-            // persists the resulting left-pane width (task 063's
-            // debounced save).
-            app.note_pane_resize(event);
-            Task::none()
-        }
-        Message::SaveDue => {
-            // The debounced tick (task 063): persist the layout state if it
-            // changed since the last save.
-            app.flush_state(&state_file());
-            Task::none()
-        }
+        Message::WindowResized { size } => window_resized(app, size),
+        Message::WindowMoved { position } => window_moved(app, position),
+        Message::PaneResized(event) => pane_resized(app, event),
+        Message::SaveDue => save_due(app),
     }
 }
 

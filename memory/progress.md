@@ -1,5 +1,8 @@
 # Progress
 
+## 2026-12-03 — task 077: decompose update back under the line limit
+`update` (src/app.rs) is back under the ~50-line limit: ~181 → 34 lines. The 20 arms with bodies moved verbatim (comments included) into 20 private helpers named after their message (`page_rendered`, `thumbnail_rendered`, `scrolled`, `thumbnail_clicked`, `search_toggled`, `query_changed`, `search_step`, `search_case_toggled`, `zoom`, `jump_field`, `jump_submitted`, `left_mode_changed`, `bookmark_added`, `bookmark_removed`, `document_properties`, `properties_closed`, `window_resized`, `window_moved`, `pane_resized`, `save_due`), placed above `update` in message order beside the other arm helpers; each carries a short "the `X` arm" doc. The three arms that were already one-liners stayed at the arm site (`OpenFile`, `FileChosen`, `FilePickerCancelled`). `update` now reads as a flat dispatch table; its own doc comment still describes the arms. No logic or test changes — 218 lib + 35 UI green.
+
 ## 2026-12-03 — task 076: task 071 review nits
 Closed the code NIT from 071's review: `SearchState::set_case_sensitive` (src/ui/mod.rs) now guards its re-run with the same `if !self.open { return; }` that `set_query` has (comment mirrored), after setting the flag — the flag is a setting, set either way; the matches invariant now holds by inspection. `set_case_sensitive_re_runs_the_query` extended with the closed case: set the flag while closed → flag moves, matches stay empty. The guard is observationally a no-op today (a closed field holds no query, so an unguarded `run` would do nothing visible) — it is the same defensive role as `set_query`'s; recorded in the task Notes.
 
