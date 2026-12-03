@@ -465,7 +465,10 @@ fn large_fixture_renders_incrementally() {
 /// first pending number then exists only in the left pane; the left
 /// pane's own report (the sync command's confirmation) advances its
 /// request in turn, so the main pane's first pending number exists
-/// only in the main pane.
+/// only in the main pane. Each phase then also negative-finds the
+/// 0-based number of its pinned page, so the pinning holds for both
+/// off-by-one directions (an up-shifted `index + 2` and a 1-based→
+/// 0-based `index` regression).
 #[test]
 fn pending_page_shows_its_number() {
     let mut harness = harness::Harness::boot("large.pdf");
@@ -512,6 +515,11 @@ fn pending_page_shows_its_number() {
                 .is_ok(),
             "the left pane's first pending page names itself — only the left pane shows it"
         );
+        assert!(
+            sim.find(format!("Page {} — loading…", left_first)).is_err(),
+            "the 0-based number exists in no pane — page {} (1-based) is rendered in both panes",
+            left_first
+        );
     }
 
     // The left pane's own report — the sync command's confirmation,
@@ -546,6 +554,11 @@ fn pending_page_shows_its_number() {
             sim.find(format!("Page {} — loading…", main_first + 1))
                 .is_ok(),
             "the main pane's first pending page names itself — only the main pane shows it"
+        );
+        assert!(
+            sim.find(format!("Page {} — loading…", main_first)).is_err(),
+            "the 0-based number exists in no pane — page {} (1-based) is rendered in both panes",
+            main_first
         );
         assert!(
             sim.find("Page 50 — loading…").is_ok(),
