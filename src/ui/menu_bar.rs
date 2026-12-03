@@ -6,7 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{Button, Container, Row, Space, TextInput, button, container, text};
+use iced::widget::tooltip::Position;
+use iced::widget::{Button, Container, Row, Space, TextInput, button, container, text, tooltip};
 use iced::{Alignment, Color, Length};
 use iced_aw::menu::{Item, Menu, MenuBar};
 
@@ -133,8 +134,13 @@ fn file_menu<'a, M: 'a + Clone>(
     // The trigger is plain text, not a button: a button without `on_press`
     // renders disabled, and the bar itself handles the trigger's press.
     // The bar's background (its default style) is the trigger's chrome.
+    // The trigger is icon-only, so its tooltip names it (task 085).
     MenuBar::new(vec![Item::with_menu(
-        container(text(DOTS).size(DOTS_SIZE)).padding(DOTS_PADDING),
+        tooltip(
+            container(text(DOTS).size(DOTS_SIZE)).padding(DOTS_PADDING),
+            text(DOTS_TOOLTIP),
+            Position::Top,
+        ),
         Menu::new(items)
             .width(FILE_MENU_WIDTH)
             .spacing(FILE_MENU_SPACING)
@@ -148,20 +154,25 @@ fn file_menu<'a, M: 'a + Clone>(
 /// matching distinguishes case (the default, the bar's usual button
 /// style), neutral while off: iced's `Toggler` would show the state too,
 /// but its label is drawn, not a `Text` child, so the UI tests could not
-/// find or press it.
+/// find or press it. The toggle is icon-only, so its tooltip names it
+/// (task 085).
 fn case_toggle<'a, M: 'a + Clone>(
     case_sensitive: bool,
     on_case_sensitive: impl Fn(bool) -> M + 'a,
-) -> Button<'a, M> {
-    Button::new(text(CASE_TOGGLE_LABEL))
-        .on_press(on_case_sensitive(!case_sensitive))
-        .style(move |theme, status| {
-            if case_sensitive {
-                iced::widget::button::primary(theme, status)
-            } else {
-                iced::widget::button::secondary(theme, status)
-            }
-        })
+) -> iced::widget::tooltip::Tooltip<'a, M, iced::Theme, iced::Renderer> {
+    tooltip(
+        Button::new(text(CASE_TOGGLE_LABEL))
+            .on_press(on_case_sensitive(!case_sensitive))
+            .style(move |theme, status| {
+                if case_sensitive {
+                    iced::widget::button::primary(theme, status)
+                } else {
+                    iced::widget::button::secondary(theme, status)
+                }
+            }),
+        text(CASE_TOGGLE_TOOLTIP),
+        Position::Top,
+    )
 }
 
 /// The main pane's zoom buttons (task 059): `+` grows the scale by a
@@ -172,11 +183,24 @@ fn case_toggle<'a, M: 'a + Clone>(
 /// never zooms.
 fn zoom_buttons<'a, M: 'a + Clone>(zoom: f32, on_zoom: impl Fn(Zoom) -> M + 'a) -> Row<'a, M> {
     // The scale is always a whole multiple of 25 % (step 0.25, min 0.5),
-    // so no rounding is needed.
+    // so no rounding is needed. The buttons are icon-only, so their
+    // tooltips name them (task 085).
     Row::new()
-        .push(button(text("+")).on_press(on_zoom(Zoom::In)))
-        .push(button(text("−")).on_press(on_zoom(Zoom::Out)))
-        .push(button(text(format!("{:.0}%", zoom * 100.0))).on_press(on_zoom(Zoom::Reset)))
+        .push(tooltip(
+            button(text("+")).on_press(on_zoom(Zoom::In)),
+            text("Zoom in"),
+            Position::Top,
+        ))
+        .push(tooltip(
+            button(text("−")).on_press(on_zoom(Zoom::Out)),
+            text("Zoom out"),
+            Position::Top,
+        ))
+        .push(tooltip(
+            button(text(format!("{:.0}%", zoom * 100.0))).on_press(on_zoom(Zoom::Reset)),
+            text("Reset zoom to 100%"),
+            Position::Top,
+        ))
         .spacing(10)
         .align_y(Alignment::Center)
 }
@@ -221,7 +245,11 @@ fn closed_search<'a, M: 'a + Clone>(
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties))
         .push(zoom_buttons(zoom, on_zoom))
-        .push(button(text("Search")).on_press(on_toggle()))
+        .push(tooltip(
+            button(text("Search")).on_press(on_toggle()),
+            text("Search in document"),
+            Position::Top,
+        ))
         // Right-aligned: the fill space takes the remaining width.
         .push(Space::new().width(Length::Fill))
         .push(jump_field(app, on_jump_input, on_jump_submit))
@@ -266,9 +294,21 @@ fn open_search<'a, M: 'a + Clone>(
             app.search().case_sensitive(),
             on_case_sensitive,
         ))
-        .push(button(text("‹")).on_press(on_step(SearchStep::Previous)))
-        .push(button(text("›")).on_press(on_step(SearchStep::Next)))
-        .push(button(text("×")).on_press(on_toggle()))
+        .push(tooltip(
+            button(text("‹")).on_press(on_step(SearchStep::Previous)),
+            text("Previous result"),
+            Position::Top,
+        ))
+        .push(tooltip(
+            button(text("›")).on_press(on_step(SearchStep::Next)),
+            text("Next result"),
+            Position::Top,
+        ))
+        .push(tooltip(
+            button(text("×")).on_press(on_toggle()),
+            text("Close search"),
+            Position::Top,
+        ))
         // Right-aligned: the fill space takes the remaining width.
         .push(Space::new().width(Length::Fill))
         .push(jump_field(app, on_jump_input, on_jump_submit))
@@ -302,6 +342,9 @@ const DOTS_SIZE: f32 = 20.0;
 /// The trigger's padding: the clickable ⋮ zone; the bar's background (its
 /// default style) spans it as the trigger's button chrome.
 const DOTS_PADDING: [f32; 2] = [14.0, 6.0];
+/// The trigger's tooltip (task 085): the dots are icon-only, so the
+/// tooltip names them.
+const DOTS_TOOLTIP: &str = "File menu";
 /// The "Open file…" entry's text (task 065).
 const OPEN_FILE_TEXT: &str = "Open file…";
 /// The "Document properties…" entry's text (task 066).
@@ -317,6 +360,9 @@ const SEARCH_PLACEHOLDER: &str = "Search…";
 /// The search's match-case toggle's label (task 071): highlighted while
 /// matching distinguishes case.
 const CASE_TOGGLE_LABEL: &str = "Aa";
+/// The toggle's tooltip (task 085): the "Aa" is icon-only, so the
+/// tooltip names it.
+const CASE_TOGGLE_TOOLTIP: &str = "Toggle case sensitivity";
 /// The jump-to-page field's width (task 060): wide enough for
 /// `"current / total"` at a realistic total.
 const JUMP_FIELD_WIDTH: Length = Length::Fixed(120.0);

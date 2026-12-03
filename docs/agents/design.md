@@ -10,10 +10,11 @@ file disagree, the code wins until a design task updates this file.
   plain text glyphs are the icons.
 - Two-surface hierarchy: dark panes sit on a slightly lighter bar; floating
   elements (chips, panels) are one more step lighter.
-- Neutral gray palette; the only chromatic color is the yellow search
-  highlight.
-- Compatible with COSMIC DE dark: neutral surfaces, no loud accents
-  (see Issue 1 — the default iced accent currently breaks this).
+- Neutral gray surfaces; the chromatic elements are the system accent
+  (loaded from COSMIC when present — button fills, see Colors → Chrome)
+  and the yellow search highlight.
+- Compatible with COSMIC DE dark: neutral surfaces; the only accent is
+  the system's own (Colors → Chrome).
 
 ## Colors
 
@@ -40,13 +41,16 @@ All surfaces are neutral grays. Values and their defining constants:
 **Chrome — custom theme (task 080):** the app sets a custom iced `Theme`
 (`src/ui/theme.rs`, loaded once at boot), so the window background, all
 buttons, both text inputs, scrollbars, and the iced_aw menu dropdown
-render from a flat gray palette: background `#242424` (`PANE_COLOR`),
-text `#e0e0e0`, a neutral gray primary (`#4a4a4a`) for button fills, and
-the muted `#8f8f8f` for the unused state colors. When the system runs
-COSMIC DE in dark mode, its `background` and `accent` colors (parsed
-from `~/.config/cosmic/…` by `src/core/cosmic.rs`) substitute for the
-built-in background and primary; a light system, or missing and
-unparseable files, keep the built-in palette (Provoli stays dark).
+render from it instead of iced's blue-purple default. Two sources:
+- **Built-in (fallback):** flat gray — background `#242424`
+  (`PANE_COLOR`), text `#e0e0e0`, primary `#4a4a4a` (button fills),
+  muted `#8f8f8f` for the remaining state colors.
+- **COSMIC DE dark (when present):** `src/core/cosmic.rs` parses
+  `~/.config/cosmic/…` and substitutes COSMIC's `background` and
+  `accent` for the built-in background and primary — on such systems
+  the button fill is the system accent (green `#689D6A` on the
+  reference machine). A light system, or missing/unparseable files,
+  keep the built-in palette (Provoli stays dark).
 
 ## Type
 
@@ -109,7 +113,8 @@ field, right-aligned, mirrors `current / total`, placeholder
 
 **Left pane** (160 px default): mode-tabs row with three equal-width tabs —
 `▦` Pages, `★` Bookmarks, `☰` Outline; the active tab gets the `#3a3a3a`
-fill and bright glyph, inactive tabs are unstyled iced default buttons.
+fill and bright glyph; inactive tabs are fill-less with the muted glyph
+(task 080) — the active chip is the pane's only highlight.
 Content per mode: page thumbnails with 11 px page numbers (current page
 bright on a chip) · Bookmarks: fill-width "+ Add current page" button, rows
 of title / "p. N" / `×` remove, or the "No bookmarks yet" hint · Outline:
@@ -134,8 +139,9 @@ per document.
 
 ## States
 
-- **Default / hover / focus**: iced defaults only (blue-purple accent,
-  default focus ring).
+- **Default / hover / focus**: the custom theme (task 080) — button
+  fills use the palette primary (the system accent when COSMIC is
+  loaded); iced's default focus ring.
 - **Loading**: pending page/thumbnail placeholders (see above).
 - **Empty**: with no document, the main pane shows a centered muted
   hint pointing at the `⋮` menu (task 081); the left pane is still
@@ -197,6 +203,11 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
 9. ~~**Icon-only controls carry ambiguous accessible names.** `⋮`, `+`, `−`,
    `‹`, `›`, `×`, the tab glyphs, and the row `×` are single glyphs with no
    tooltip or label; meaning rests on position.~~ — theme side fixed by
-   task 080 (no chromatic chrome behind the glyphs; the tab glyphs now
-   render in the muted gray and read as icons); the tooltip side stays
-   deferred.
+   task 080 (the tab glyphs are now fill-less muted gray and read as
+   icons); tooltip side fixed by task 085 (every icon-only control —
+   the ⋮, the zoom cluster, the search controls, the properties `×`,
+   the mode tabs, and the bookmark-row `×` — carries a tooltip with its
+   meaning; iced's default top position, snapped to stay on-screen);
+   the menu-bar buttons keep the palette primary fill (the system
+   accent on COSMIC systems) — open decision: a neutral button style
+   for them (see Colors → Chrome).

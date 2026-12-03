@@ -14,7 +14,8 @@ use iced::widget::button::{Button, Style as ButtonStyle};
 use iced::widget::container::Container;
 use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
-use iced::widget::{Row, column, row, space, text};
+use iced::widget::tooltip::Position;
+use iced::widget::{Row, column, row, space, text, tooltip};
 
 use super::{
     BOOKMARK_SPACING, LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT,
@@ -187,13 +188,19 @@ fn mode_tabs<'a, M: 'a + Clone>(
 
 /// One mode tab: its mode's glyph on a fill-width button, emitting the
 /// mode on press. The active tab gets the pane's highlight fill and
-/// bright glyph, so the current mode stands out from the others.
-fn mode_tab<'a, M: 'a + Clone>(mode: LeftMode, active: bool, on_press: M) -> Button<'a, M> {
+/// bright glyph, so the current mode stands out from the others. The tab
+/// is icon-only, so its tooltip names the mode (task 085).
+fn mode_tab<'a, M: 'a + Clone>(
+    mode: LeftMode,
+    active: bool,
+    on_press: M,
+) -> iced::widget::tooltip::Tooltip<'a, M, iced::Theme, iced::Renderer> {
     let glyph = text(tab_glyph(mode)).size(TAB_GLYPH_SIZE);
-    Button::new(glyph)
+    let button = Button::new(glyph)
         .on_press(on_press)
         .width(Length::Fill)
-        .style(move |_, _| tab_style(active))
+        .style(move |_, _| tab_style(active));
+    tooltip(button, text(tab_tooltip(mode)), Position::Top)
 }
 
 /// The glyph of the mode `tab` shows.
@@ -202,6 +209,16 @@ fn tab_glyph(tab: LeftMode) -> &'static str {
         LeftMode::Pages => "▦",
         LeftMode::Bookmarks => "★",
         LeftMode::Outline => "☰",
+    }
+}
+
+/// The tooltip of the mode `tab` names (task 085): the tabs are
+/// icon-only, so the tooltip carries their meaning.
+fn tab_tooltip(tab: LeftMode) -> &'static str {
+    match tab {
+        LeftMode::Pages => "Pages",
+        LeftMode::Bookmarks => "Bookmarks",
+        LeftMode::Outline => "Outline",
     }
 }
 
@@ -316,7 +333,13 @@ fn user_bookmark_row<'a, M: 'a + Clone>(
     on_click: M,
     on_remove: M,
 ) -> iced::Element<'a, M> {
-    let remove = Button::new(text("×")).on_press(on_remove);
+    // The row is icon-only where it matters, so the × names itself on
+    // hover (task 085).
+    let remove = tooltip(
+        Button::new(text("×")).on_press(on_remove),
+        text("Remove bookmark"),
+        Position::Top,
+    );
     let entry = row![
         text(bookmark.title.as_str()).width(Length::Fill),
         text(format!("p. {}", bookmark.page + 1)),

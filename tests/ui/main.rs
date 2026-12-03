@@ -7,7 +7,8 @@
 //! covers the main pane's zoom; task 060 covers the jump-to-page field;
 //! task 061 covers the page numbers under the thumbnails; task 064
 //! covers the resizable pane divider; task 065 covers the three-dots
-//! file menu; task 066 covers the document-properties popup.
+//! file menu; task 066 covers the document-properties popup; task 085
+//! covers the icon-only controls' tooltips.
 
 mod harness;
 
@@ -2237,6 +2238,131 @@ fn empty_state_hint() {
         sim.find(HINT).is_err(),
         "the hint is gone with the document"
     );
+}
+
+/// Task 085: hover `control` (found by its visible text) at its
+/// center, one cursor-move event — the gesture iced's tooltip opens on
+/// (zero delay) — and return to `position`. The caller snapshots the
+/// frame around the gesture.
+fn hover_over(sim: &mut Simulator<'_, Message>, control: &str, leave_at: iced::Point) {
+    let target = sim
+        .find(control)
+        .unwrap_or_else(|_| panic!("the {control} control is in the view"));
+    let Some(center) = target.visible_bounds().map(|bounds| bounds.center()) else {
+        panic!("the {control} control is visible")
+    };
+    sim.point_at(center);
+    sim.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: center,
+    })]);
+    sim.point_at(leave_at);
+    sim.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: leave_at,
+    })]);
+}
+
+/// Task 085: hovering the icon-only controls without their own hover
+/// styling — the ⋮ trigger (plain text) and the three mode tabs (whose
+/// tab style ignores the cursor status) — renders their tooltip, and
+/// leaving restores the baseline frame exactly: the tooltip is not
+/// stuck open. (The tooltip's label itself is not findable in the sim —
+/// iced 0.14's tooltip overlay exposes no operation, so the rendered
+/// frame is the observable; the labels are pinned by the diff, task
+/// Acceptance, and the Notes.)
+#[test]
+fn tooltips_render_on_hover_and_clear_on_leave() {
+    const LEAVE_AT: iced::Point = iced::Point::new(500.0, 400.0);
+    // A point with no hover styling of its own: the main pane's empty
+    // area (the panes, the divider, and the hint style nothing on
+    // hover), so any frame change is the tooltip's.
+
+    let app = App::new();
+    let mut sim = harness::view_simulator(&app);
+    let theme = provoli::ui::theme::app_theme();
+    let hash_file = std::env::temp_dir().join("provoli-tooltip-test-hash");
+    let _ = std::fs::remove_file(&hash_file);
+    let baseline = sim.snapshot(&theme).expect("snapshot");
+    assert!(baseline.matches_hash(&hash_file).expect("hash"));
+    for control in ["⋮", "▦", "★", "☰"] {
+        // Hover: the frame gains the tooltip.
+        let target = sim.find(control).expect("the control");
+        let center = target.visible_bounds().expect("visible").center();
+        sim.point_at(center);
+        sim.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: center,
+        })]);
+        let hovered = sim.snapshot(&theme).expect("snapshot");
+        assert!(
+            !hovered.matches_hash(&hash_file).expect("hash"),
+            "hovering {control} renders its tooltip"
+        );
+        // Leave: the frame returns to the baseline — the tooltip closed.
+        sim.point_at(LEAVE_AT);
+        sim.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: LEAVE_AT,
+        })]);
+        let left = sim.snapshot(&theme).expect("snapshot");
+        assert!(
+            left.matches_hash(&hash_file).expect("hash"),
+            "leaving {control} restores the baseline frame"
+        );
+    }
+    let _ = std::fs::remove_file(&hash_file);
+}
+
+/// Task 085: every icon-only control is wrapped in a tooltip; the
+/// wrapper is transparent to the harness's find-by-text mechanism — in
+/// each state the control exists in, it is found by its glyph, and it
+/// stays found while its tooltip is open (the tooltip neither replaces
+/// nor swallows the control).
+#[test]
+fn icon_controls_stay_findable_through_their_tooltips() {
+    const LEAVE_AT: iced::Point = iced::Point::new(500.0, 400.0);
+
+    // Closed bar + mode tabs (the empty app, default 200 % zoom).
+    {
+        let app = App::new();
+        let mut sim = harness::view_simulator(&app);
+        for control in ["⋮", "+", "−", "200%", "Search", "▦", "★", "☰"] {
+            hover_over(&mut sim, control, LEAVE_AT);
+            assert!(
+                sim.find(control).is_ok(),
+                "{control} stays findable through its tooltip"
+            );
+        }
+    }
+
+    // The open search's controls, the bookmark row's ×, and the
+    // properties panel's × (a document is needed for all three).
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    let _task = app::update(&mut harness.app, Message::SearchToggled);
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        for control in ["Aa", "‹", "›", "×"] {
+            hover_over(&mut sim, control, LEAVE_AT);
+            assert!(
+                sim.find(control).is_ok(),
+                "{control} stays findable through its tooltip"
+            );
+        }
+    }
+
+    press_bookmarks_tab(&mut harness.app);
+    press_add_bookmark(&mut harness.app);
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        hover_over(&mut sim, "×", LEAVE_AT);
+        assert!(sim.find("×").is_ok(), "the × stays findable");
+    }
+
+    let _task = app::update(&mut harness.app, Message::DocumentProperties);
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        hover_over(&mut sim, "×", LEAVE_AT);
+        assert!(sim.find("×").is_ok(), "the × stays findable");
+    }
 }
 
 /// Task 082: the jump field's placeholder is guidance, not literal

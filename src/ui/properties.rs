@@ -17,7 +17,8 @@
 use iced::advanced::widget::Operation;
 use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
-use iced::widget::{Column, Container, MouseArea, Row, Space, button, text};
+use iced::widget::tooltip::Position;
+use iced::widget::{Column, Container, MouseArea, Row, Space, button, text, tooltip};
 use iced::{Alignment, Color, Element, Event, Length, Point, Rectangle, Size, Vector};
 
 use super::menu_bar;
@@ -328,7 +329,11 @@ fn panel<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Container<'a, 
     let header = Row::new()
         .push(text(PANEL_TITLE).size(PANEL_TITLE_SIZE))
         .push(Space::new().width(Length::Fill))
-        .push(button(text(CLOSE_GLYPH)).on_press(close));
+        .push(tooltip(
+            button(text(CLOSE_GLYPH)).on_press(close),
+            text(CLOSE_TOOLTIP),
+            Position::Top,
+        ));
     let mut rows = Column::new().spacing(ROW_SPACING);
     // The /Info fields, in order.
     for (label, value) in [
@@ -408,6 +413,9 @@ const PANEL_TITLE_SIZE: f32 = 16.0;
 /// The close button's glyph (task 082): the same `×` as the search's
 /// close, so the two dismissals read alike.
 const CLOSE_GLYPH: &str = "×";
+/// The close button's tooltip (task 085): the `×` is icon-only, so the
+/// tooltip names it.
+const CLOSE_TOOLTIP: &str = "Close document properties";
 /// The gap between the panel's header and its first row (task 082).
 const HEADER_SPACING: f32 = 12.0;
 /// The panel's width.
