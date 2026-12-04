@@ -154,6 +154,7 @@ fn file_menu<'a, M: 'a + Clone>(
                 )
                 .width(FILE_MENU_WIDTH)
                 .spacing(FILE_MENU_SPACING)
+                .padding(Padding::ZERO)
                 .close_on_item_click(true),
             )
             .close_on_click(false),
@@ -188,6 +189,7 @@ fn file_menu<'a, M: 'a + Clone>(
         Menu::new(items)
             .width(FILE_MENU_WIDTH)
             .spacing(FILE_MENU_SPACING)
+            .padding(Padding::ZERO)
             .close_on_item_click(true),
     )])
     .style(file_menu_style)
@@ -200,18 +202,27 @@ fn file_menu<'a, M: 'a + Clone>(
 }
 
 /// One of the dropdown's rows (task 087): a button spanning the menu's
-/// width, fill-less at rest; the symmetric vertical padding gives the row
-/// its height with the label centered (the button lays its content
-/// top-left).
+/// width, fill-less at rest, at the COSMIC `menu_button` geometry
+/// (task 097) — 36 px tall, 16 across / 4 down padding, the 14 px
+/// label centered by the row it sits in: iced's button lays its content
+/// top-left, so the centering is a `height(Fill)` row, `align_y(Center)`,
+/// exactly as COSMIC's own `menu_button` builds it.
 fn file_menu_row<'a, M: 'a + Clone>(
     label: Text<'a>,
     on_press: M,
 ) -> button::Button<'a, M, iced::Theme, iced::Renderer> {
-    button(label)
-        .on_press(on_press)
-        .style(file_menu_row_style)
-        .padding(FILE_MENU_ROW_PADDING)
-        .width(Length::Fill)
+    button(
+        Row::new()
+            .push(label.size(FILE_MENU_TEXT_SIZE))
+            .align_y(Alignment::Center)
+            .height(Length::Fill)
+            .width(Length::Fill),
+    )
+    .on_press(on_press)
+    .style(file_menu_row_style)
+    .padding(FILE_MENU_ROW_PADDING)
+    .height(Length::Fixed(FILE_MENU_ROW_HEIGHT))
+    .width(Length::Fill)
 }
 
 /// The "Recents" submenu's header row (task 093): plain text, not a
@@ -220,13 +231,44 @@ fn file_menu_row<'a, M: 'a + Clone>(
 /// through the menu's `path` fill while its submenu is open (the same
 /// chip the ⋮ trigger gets); the submenu opens on the very cursor move
 /// that reaches the row, so the two are indistinguishable in use. The
-/// fill width and padding match `file_menu_row`'s, so the row's height
-/// and label placement agree with the other rows; the text color is
-/// the theme's default, which the rows use explicitly.
+/// row's geometry matches `file_menu_row`'s (task 097: 36 px, the 14 px
+/// label centered by the row), so its height and label placement agree
+/// with the other rows; the text color is the theme's default, which
+/// the rows use explicitly. The row ends in the right-aligned ▶
+/// submenu indicator (task 097) — the established Unicode glyph
+/// convention for COSMIC's `pan-end-symbolic` icon — in the theme's
+/// text color at 75 % alpha (COSMIC's keybinds' muted tone).
 fn recents_header<'a, M: 'a + Clone>() -> Container<'a, M> {
-    Container::new(text(RECENTS_TEXT))
-        .width(Length::Fill)
-        .padding(FILE_MENU_ROW_PADDING)
+    Container::new(
+        Row::new()
+            .push(text(RECENTS_TEXT).size(FILE_MENU_TEXT_SIZE))
+            .push(Space::new().width(Length::Fill))
+            .push(
+                text(RECENTS_ARROW)
+                    .size(FILE_MENU_TEXT_SIZE)
+                    .color(recents_arrow_color()),
+            )
+            .align_y(Alignment::Center)
+            .height(Length::Fill)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(FILE_MENU_ROW_HEIGHT))
+    .padding(FILE_MENU_ROW_PADDING)
+}
+
+/// The "Recents" row's ▶ indicator color (task 097): the theme's text
+/// color at 75 % alpha — COSMIC renders its menu keybinds at
+/// `component.on` at 75 % alpha, and the arrow is the row's equivalent
+/// secondary glyph. The theme is static (task 080), so the color is
+/// resolved from the same `app_theme()` the app runs with.
+fn recents_arrow_color() -> Color {
+    super::theme::app_theme()
+        .extended_palette()
+        .background
+        .base
+        .text
+        .scale_alpha(RECENTS_ARROW_ALPHA)
 }
 
 /// The dropdown rows' style (task 087): the bar's secondary button with
@@ -556,22 +598,37 @@ const OPEN_FILE_TEXT: &str = "Open file…";
 const PROPERTIES_TEXT: &str = "Document properties…";
 /// The recents submenu's header row's text (task 093).
 const RECENTS_TEXT: &str = "Recents";
+/// The "Recents" row's right-aligned submenu indicator (task 097): the
+/// established Unicode glyph convention (⋮, ×, ★) standing in for
+/// COSMIC's 16 px `pan-end-symbolic` icon.
+const RECENTS_ARROW: &str = "▶";
+/// The "Recents" arrow's alpha (task 097): COSMIC renders its menu
+/// keybinds at `component.on` at 75 % alpha; the arrow is muted the
+/// same way.
+const RECENTS_ARROW_ALPHA: f32 = 0.75;
 /// The file menu's dropdown width (task 065): the `Menu`'s default
 /// (`Length::Fill`) resolves against the viewport in a vertical menu,
 /// spanning nearly the whole window.
 const FILE_MENU_WIDTH: f32 = 200.0;
-/// The file menu's dropdown item spacing.
-const FILE_MENU_SPACING: f32 = 5.0;
+/// The file menu's dropdown item spacing (task 097): zero — the
+/// COSMIC menu's rows are contiguous, so the hover fill and the 1 px
+/// dividers run edge to edge.
+const FILE_MENU_SPACING: f32 = 0.0;
 /// The dropdown's panel background (task 087): one step lighter than the
 /// bar it drops from — COSMIC's Files' panel is lighter than its window
 /// (see the task's Notes for the reference sampling), and the view's gray
 /// steps are pane (`#242424`) < bar (`BAR_COLOR`) < panel < chip
 /// (`HIGHLIGHT_COLOR`).
 const MENU_PANEL_COLOR: Color = Color::from_rgb8(0x33, 0x33, 0x33);
-/// The dropdown rows' padding (task 087): the default 16 px text line
-/// plus the symmetric vertical padding gives the row its ~38 px height,
-/// with the label centered.
-const FILE_MENU_ROW_PADDING: [f32; 2] = [9.0, 8.0];
+/// The dropdown rows' fixed height (task 097): the COSMIC
+/// `menu_button` standard.
+const FILE_MENU_ROW_HEIGHT: f32 = 36.0;
+/// The dropdown rows' label size (task 097): the COSMIC Body text.
+const FILE_MENU_TEXT_SIZE: f32 = 14.0;
+/// The dropdown rows' padding (task 097): the COSMIC `menu_button`
+/// standard — 16 across, 4 down: the label's vertical centering is the
+/// row's (a `height(Fill)` row, `align_y(Center)`), not the padding's.
+const FILE_MENU_ROW_PADDING: [f32; 2] = [4.0, 16.0];
 const SEARCH_FIELD_WIDTH: Length = Length::Fixed(200.0);
 const SEARCH_PLACEHOLDER: &str = "Search…";
 /// The search's match-case toggle's label (task 071): highlighted while
@@ -590,7 +647,10 @@ const JUMP_PLACEHOLDER: &str = "Go to page…";
 
 #[cfg(test)]
 mod tests {
-    use super::{file_menu_row_style, file_menu_style, file_name, jump_field_id, search_field_id};
+    use super::{
+        file_menu_row_style, file_menu_style, file_name, jump_field_id, recents_arrow_color,
+        search_field_id,
+    };
     use std::path::Path;
 
     #[test]
@@ -627,6 +687,24 @@ mod tests {
             "the theme's divider is the outline color"
         );
         assert_eq!(style.menu_shadow, iced::Shadow::default(), "no shadow");
+    }
+
+    /// The "Recents" arrow is the theme's text color at 75 % alpha
+    /// (task 097): COSMIC's keybind treatment — the same hue as the
+    /// rows' labels, muted by the alpha.
+    #[test]
+    fn recents_arrow_is_the_text_color_at_75_alpha() {
+        let text = crate::ui::theme::app_theme()
+            .extended_palette()
+            .background
+            .base
+            .text;
+        let arrow = recents_arrow_color();
+        assert_eq!((arrow.r, arrow.g, arrow.b), (text.r, text.g, text.b));
+        assert!(
+            (arrow.a - 0.75 * text.a).abs() < 1e-6,
+            "the 75 % alpha: {arrow:?} vs text {text:?}"
+        );
     }
 
     /// The dropdown rows hover with the theme's `component.hover` fill

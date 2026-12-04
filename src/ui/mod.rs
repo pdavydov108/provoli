@@ -2201,15 +2201,30 @@ mod tests {
         let mut ui = simulator(element);
         ui.click("⋮").expect("the file menu's trigger");
 
-        assert!(
-            ui.find("Open file…").is_ok(),
-            "the menu opens with Open file…"
-        );
+        // Task 097: the COSMIC menu geometry, pinned through the layout —
+        // the label's line box is 14 px × the default 1.3 line height =
+        // 18.2 (the pre-097 16 px read 20.8), and the vertical pitch
+        // between adjacent rows is exactly 37.0: the 36 px row plus the
+        // 1 px divider, with zero item spacing.
+        let open_bounds = ui
+            .find("Open file…")
+            .expect("the menu opens with Open file…")
+            .bounds();
         // Task 093: the recents sit behind the "Recents" row's submenu —
         // hover the row open before the entries are listed.
-        let center = ui
-            .find("Recents")
-            .expect("the Recents row")
+        let recents = ui.find("Recents").expect("the Recents row");
+        let recents_bounds = recents.bounds();
+        assert!(
+            (open_bounds.height - 18.2).abs() < 0.05 && (recents_bounds.height - 18.2).abs() < 0.05,
+            "the labels are the 14 px COSMIC Body (line box 18.2): \
+             {open_bounds:?} and {recents_bounds:?}"
+        );
+        assert!(
+            (recents_bounds.y - open_bounds.y - 37.0).abs() < 0.05,
+            "the row pitch is the 36 px row plus the 1 px divider, no \
+             item spacing: {open_bounds:?} vs {recents_bounds:?}"
+        );
+        let center = recents
             .visible_bounds()
             .map(|bounds| bounds.center())
             .expect("the Recents row is visible");

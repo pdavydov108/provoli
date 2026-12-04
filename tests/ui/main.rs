@@ -1768,6 +1768,32 @@ fn ui_recents_row_absent_without_recents() {
     sim.click("⋮").expect("the file menu's trigger");
     assert!(sim.find("Open file…").is_ok(), "the menu still opens");
     assert!(sim.find("Recents").is_err(), "no recents, no Recents row");
+    assert!(sim.find("▶").is_err(), "no Recents row, no submenu arrow");
+}
+
+/// Task 097: the "Recents" row ends in a right-aligned ▶ submenu
+/// indicator (COSMIC's `pan-end-symbolic`). The positive direction only —
+/// as in the roundtrip, iced_aw 0.14.1's menu overlay `operate` panics on
+/// a `find` that misses while the Recents item is present with its
+/// submenu closed (see `ui_recents_roundtrip`).
+#[test]
+fn ui_recents_row_shows_the_submenu_arrow() {
+    let harness = harness::Harness::boot("sample.pdf");
+    let mut sim = harness::view_simulator(&harness.app);
+    sim.click("⋮").expect("the file menu's trigger");
+    let row = sim.find("Recents").expect("the Recents row");
+    let arrow = sim.find("▶").expect("the row's submenu arrow");
+    let (row, arrow) = (row.bounds(), arrow.bounds());
+    // The fill `Space` between the label and the arrow expanded: the
+    // gap from the label's right edge far exceeds any label width, so
+    // the arrow is pushed to the row's right edge, not glued to the
+    // label (the render measures the 16 px panel-edge inset).
+    let gap = arrow.x - row.x - row.width;
+    assert!(
+        gap > 40.0,
+        "the arrow is right-aligned, not glued to the label: {row:?} \
+         vs {arrow:?} (gap {gap})"
+    );
 }
 
 /// Task 093: point at the "Recents" row's center and fire the cursor
