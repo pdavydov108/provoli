@@ -110,7 +110,7 @@ fn search_counter<'a, M: 'a>(search: &'a SearchState) -> Option<Element<'a, M>> 
     };
     Some(
         Container::new(text(label).size(COUNTER_TEXT_SIZE))
-            .padding(COUNTER_PADDING)
+            .padding(counter_padding())
             .style(|_| pane_style(COUNTER_COLOR))
             .into(),
     )
@@ -121,8 +121,10 @@ fn search_counter<'a, M: 'a>(search: &'a SearchState) -> Option<Element<'a, M>> 
 const COUNTER_COLOR: iced::Color = iced::Color::from_rgb8(0x3a, 0x3a, 0x3a);
 /// The counter's text size.
 const COUNTER_TEXT_SIZE: f32 = 14.0;
-/// The counter's padding.
-const COUNTER_PADDING: f32 = 8.0;
+/// The counter's padding (task 098): the theme's `space_xxs`.
+fn counter_padding() -> f32 {
+    super::theme::tokens().spacing.space_xxs
+}
 
 /// The empty-state hint (task 081): the muted note centered in the main
 /// pane while no document is open — it must not read as louder than a

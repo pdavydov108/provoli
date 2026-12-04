@@ -339,7 +339,7 @@ fn panel<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Container<'a, 
             text(CLOSE_TOOLTIP),
             Position::Top,
         ));
-    let mut rows = Column::new().spacing(ROW_SPACING);
+    let mut rows = Column::new().spacing(row_spacing());
     // The /Info fields, in order.
     for (label, value) in [
         ("Title", properties.title.as_deref()),
@@ -370,13 +370,13 @@ fn panel<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Container<'a, 
                 .unwrap_or_else(|| DASH.to_string()),
         ));
     // The header, then the rows: the header's own gap separates it from
-    // the first row, the rows keep their `ROW_SPACING` between them.
+    // the first row, the rows keep their `row_spacing()` between them.
     let content = Column::new()
         .push(header)
-        .push(Space::new().height(HEADER_SPACING))
+        .push(Space::new().height(header_spacing()))
         .push(rows);
     Container::new(content)
-        .padding(PANEL_PADDING)
+        .padding(panel_padding())
         .width(Length::Fixed(PANEL_WIDTH))
         .style(|_| pane_style(PANEL_COLOR))
 }
@@ -390,7 +390,7 @@ fn field<'a, M: 'a>(label: &'a str, value: String) -> Row<'a, M> {
                 .width(Length::Fixed(LABEL_WIDTH)),
         )
         .push(text(value))
-        .spacing(ROW_SPACING)
+        .spacing(row_spacing())
 }
 
 /// A byte count as a human size: `B`, `KB`, `MB`, or `GB`.
@@ -421,12 +421,17 @@ const CLOSE_GLYPH: &str = "×";
 /// The close button's tooltip (task 085): the `×` is icon-only, so the
 /// tooltip names it.
 const CLOSE_TOOLTIP: &str = "Close document properties";
-/// The gap between the panel's header and its first row (task 082).
-const HEADER_SPACING: f32 = 12.0;
+/// The gap between the panel's header and its first row (task 082,
+/// 098): the theme's `space_xs`.
+fn header_spacing() -> f32 {
+    super::theme::tokens().spacing.space_xs
+}
 /// The panel's width.
 const PANEL_WIDTH: f32 = 360.0;
-/// The panel's content padding.
-const PANEL_PADDING: f32 = 12.0;
+/// The panel's content padding (task 098): the theme's `space_xs`.
+fn panel_padding() -> f32 {
+    super::theme::tokens().spacing.space_xs
+}
 /// The panel's background: lighter than the bar, so the panel reads as
 /// floating above it.
 const PANEL_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
@@ -434,8 +439,11 @@ const PANEL_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
 const LABEL_WIDTH: f32 = 90.0;
 /// A row's label text size.
 const LABEL_SIZE: f32 = 14.0;
-/// A row's spacing.
-const ROW_SPACING: f32 = 4.0;
+/// A row's spacing (task 098): the theme's `space_xxxs` — the
+/// density's smallest gap.
+fn row_spacing() -> f32 {
+    super::theme::tokens().spacing.space_xxxs
+}
 
 #[cfg(test)]
 mod tests {

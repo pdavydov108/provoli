@@ -5,6 +5,8 @@
 //! input; the mapping to `iced::Theme` lives here, in the UI. Task 090
 //! resolves the rest of the token set to the UI's own values here as
 //! well: the interface font and the file-menu border, hover and radius.
+//! Task 098 resolves the spacing scale — COSMIC's interface density —
+//! so the UI's density-driven spacing follows the system's setting.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -39,8 +41,9 @@ fn config_dir() -> PathBuf {
 }
 
 /// The UI tokens task 090 resolves from the loaded COSMIC theme, once:
-/// the interface font and the file-menu values. The theme is static, so
-/// the tokens are static.
+/// the interface font, the file-menu values, and — task 098 — the
+/// spacing scale the density-driven spacing reads from. The theme is
+/// static, so the tokens are static.
 pub(crate) struct Tokens {
     /// The interface font: the theme's `FontConfig` family, weight and
     /// style — the COSMIC default, "Open Sans" regular, while the theme
@@ -58,6 +61,11 @@ pub(crate) struct Tokens {
     /// the built-in value (none) while the theme (or its scale) is
     /// absent.
     pub menu_radius: f32,
+    /// The spacing scale the UI's density-driven values read from
+    /// (task 098): the theme's `spacing` file — COSMIC's interface
+    /// density materializes in it — the Standard scale while the theme
+    /// (or its file) is absent.
+    pub spacing: cosmic::Spacing,
 }
 
 static TOKENS: LazyLock<Tokens> = LazyLock::new(|| {
@@ -67,11 +75,13 @@ static TOKENS: LazyLock<Tokens> = LazyLock::new(|| {
         menu_divider: menu_divider_of(theme),
         menu_hover: menu_hover_of(theme),
         menu_radius: menu_radius_of(theme),
+        spacing: spacing_of(theme),
     }
 });
 
-/// The resolved UI tokens (task 090): the interface font and the
-/// file-menu values, loaded with the theme.
+/// The resolved UI tokens (task 090): the interface font, the
+/// file-menu values and the spacing scale (task 098), loaded with the
+/// theme.
 pub(crate) fn tokens() -> &'static Tokens {
     &TOKENS
 }
@@ -151,6 +161,32 @@ fn menu_radius_of(theme: Option<&cosmic::CosmicTheme>) -> f32 {
         .map(|radii| radii.radius_s.value)
         .unwrap_or(0.0)
 }
+
+/// The spacing scale of the loaded theme (task 098): the theme's
+/// `spacing` file — COSMIC's interface density materializes in it, the
+/// settings page rewrites it on every density change — the built-in
+/// Standard scale while the theme (or its file) is absent.
+fn spacing_of(theme: Option<&cosmic::CosmicTheme>) -> cosmic::Spacing {
+    theme
+        .and_then(|theme| theme.spacing)
+        .unwrap_or(STANDARD_SPACING)
+}
+
+/// The built-in spacing scale (task 098): the COSMIC Standard scale
+/// (the "Comfortable" density) — the reference machine's setting, so a
+/// missing theme renders as the app does today.
+const STANDARD_SPACING: cosmic::Spacing = cosmic::Spacing {
+    space_none: 0.0,
+    space_xxxs: 4.0,
+    space_xxs: 8.0,
+    space_xs: 12.0,
+    space_s: 16.0,
+    space_m: 24.0,
+    space_l: 32.0,
+    space_xl: 48.0,
+    space_xxl: 64.0,
+    space_xxxl: 128.0,
+};
 
 /// The theme for the COSMIC theme `load` found, if any: the built-in
 /// dark palette, with the system's background and accent colors
@@ -373,5 +409,131 @@ mod tests {
         assert_eq!(menu_divider_of(None), crate::ui::HIGHLIGHT_COLOR);
         assert_eq!(menu_hover_of(None), crate::ui::HIGHLIGHT_COLOR);
         assert_eq!(menu_radius_of(None), 0.0);
+    }
+
+    /// Write the given `spacing` file contents into the fixture's dark
+    /// v1 dir (the fixture is dark, so it is the loaded mode).
+    fn write_spacing(dir: &Path, spacing: &str) {
+        let v1 = dir.join("cosmic/com.system76.CosmicTheme.Dark/v1");
+        std::fs::create_dir_all(&v1).expect("dark dir");
+        std::fs::write(v1.join("spacing"), spacing).expect("spacing");
+    }
+
+    /// The theme's `spacing` file is the loaded scale: the Standard
+    /// (Comfortable) values, end to end (acceptance).
+    #[test]
+    fn spacing_reads_the_standard_scale() {
+        let dir = fixture_config_dir("spacing-standard");
+        write_cosmic(
+            &dir,
+            "( base: ( red: 0.1, green: 0.2, blue: 0.3, alpha: 1.0 ) )",
+        );
+        write_spacing(
+            &dir,
+            "( space_none: 0, space_xxxs: 4, space_xxs: 8, space_xs: 12, space_s: 16, space_m: 24, space_l: 32, space_xl: 48, space_xxl: 64, space_xxxl: 128 )",
+        );
+
+        let theme = cosmic::load(&dir).expect("the fixture loads");
+        assert_eq!(spacing_of(Some(&theme)), STANDARD_SPACING);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No drift (acceptance): while the Standard scale is loaded — the
+    /// reference machine's setting — the tokens the density-driven
+    /// spacing reads equal the pre-098 hard-coded values.
+    #[test]
+    fn standard_scale_keeps_the_driven_values() {
+        let dir = fixture_config_dir("spacing-no-drift");
+        write_cosmic(
+            &dir,
+            "( base: ( red: 0.1, green: 0.2, blue: 0.3, alpha: 1.0 ) )",
+        );
+        write_spacing(
+            &dir,
+            "( space_none: 0, space_xxxs: 4, space_xxs: 8, space_xs: 12, space_s: 16, space_m: 24, space_l: 32, space_xl: 48, space_xxl: 64, space_xxxl: 128 )",
+        );
+
+        let theme = cosmic::load(&dir).expect("the fixture loads");
+        let spacing = spacing_of(Some(&theme));
+        assert_eq!(
+            spacing.space_xxxs, 4.0,
+            "the pre-098 4 px gaps (tabs, bookmarks, panel rows)"
+        );
+        assert_eq!(
+            spacing.space_xxs, 8.0,
+            "the pre-098 8 px gaps (tabs-to-content, the search counter)"
+        );
+        assert_eq!(
+            spacing.space_xs, 12.0,
+            "the pre-098 12 px gaps (the panel's header gap and padding)"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Compact density tightens the driven gaps: `space_xxs` 8 → 4
+    /// and `space_xs` 12 → 8, the smallest gap staying at 4 (acceptance:
+    /// a Compact config dir tightens the driven spacing).
+    #[test]
+    fn spacing_reads_the_compact_scale() {
+        let dir = fixture_config_dir("spacing-compact");
+        write_cosmic(
+            &dir,
+            "( base: ( red: 0.1, green: 0.2, blue: 0.3, alpha: 1.0 ) )",
+        );
+        write_spacing(
+            &dir,
+            "( space_none: 0, space_xxxs: 4, space_xxs: 4, space_xs: 8, space_s: 8, space_m: 16, space_l: 24, space_xl: 32, space_xxl: 48, space_xxxl: 64 )",
+        );
+
+        let theme = cosmic::load(&dir).expect("the fixture loads");
+        let spacing = spacing_of(Some(&theme));
+        assert_eq!(spacing.space_xxxs, 4.0, "the smallest gap stays");
+        assert_eq!(spacing.space_xxs, 4.0, "tightened from 8");
+        assert_eq!(spacing.space_xs, 8.0, "tightened from 12");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Spacious density loosens every driven gap: 4 → 8, 8 → 12,
+    /// 12 → 16 (acceptance: a Spacious config dir loosens the driven
+    /// spacing).
+    #[test]
+    fn spacing_reads_the_spacious_scale() {
+        let dir = fixture_config_dir("spacing-spacious");
+        write_cosmic(
+            &dir,
+            "( base: ( red: 0.1, green: 0.2, blue: 0.3, alpha: 1.0 ) )",
+        );
+        write_spacing(
+            &dir,
+            "( space_none: 4, space_xxxs: 8, space_xxs: 12, space_xs: 16, space_s: 24, space_m: 32, space_l: 48, space_xl: 64, space_xxl: 128, space_xxxl: 160 )",
+        );
+
+        let theme = cosmic::load(&dir).expect("the fixture loads");
+        let spacing = spacing_of(Some(&theme));
+        assert_eq!(spacing.space_xxxs, 8.0, "loosened from 4");
+        assert_eq!(spacing.space_xxs, 12.0, "loosened from 8");
+        assert_eq!(spacing.space_xs, 16.0, "loosened from 12");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Without a theme — or while the theme carries no `spacing` file —
+    /// the built-in Standard scale applies: a missing theme renders as
+    /// the app does today (acceptance).
+    #[test]
+    fn spacing_falls_back_to_standard_without_a_theme() {
+        assert_eq!(spacing_of(None), STANDARD_SPACING);
+
+        let dir = fixture_config_dir("spacing-fallback");
+        write_cosmic(
+            &dir,
+            "( base: ( red: 0.1, green: 0.2, blue: 0.3, alpha: 1.0 ) )",
+        );
+        let theme = cosmic::load(&dir).expect("the fixture loads");
+        assert_eq!(
+            spacing_of(Some(&theme)),
+            STANDARD_SPACING,
+            "a theme without a spacing file keeps the built-in scale"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

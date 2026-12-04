@@ -70,7 +70,11 @@ render from it instead of iced's blue-purple default. Two sources:
   row hover fill (`primary` container's `component.hover`) and row
   radius (`radius_s`) — resolved once into `theme::Tokens`
   (`src/ui/theme.rs`), with the built-in `HIGHLIGHT_COLOR` / no
-  rounding fallback while the theme or its part is absent.
+  rounding fallback while the theme or its part is absent. Task 098
+  consumes the spacing scale as well — COSMIC's interface density
+  materializes in the `spacing` file — the density-driven spacing
+  (Spacing & geometry) reads its tokens, falling back to the built-in
+  Standard scale while the theme (or its file) is absent.
 
 **Button style — one accent action per view (task 086):** the palette
 primary (the system accent) is reserved for the view's single main
@@ -117,19 +121,30 @@ the accent: case-matching on carries the pane's neutral
 | `THUMBNAIL_NUMBER_GAP` | 2 px | Thumbnail → page number |
 | `THUMBNAIL_NUMBER_HEIGHT` | 14 px | Fixed height of the number line |
 | `TAB_HEIGHT` | 28 px | Mode-tabs row |
-| `TAB_SPACING` | 4 px | Between tabs |
-| `TAB_CONTENT_SPACING` | 8 px | Tabs row → pane content |
+| `tab_spacing()` (task 098) | theme token: `space_xxxs` (4 px at the Standard scale) | Between tabs |
+| `tab_content_spacing()` (task 098) | theme token: `space_xxs` (8 px at the Standard scale) | Tabs row → pane content |
 | `TAB_LINE_HEIGHT` | 12.5 px | Mode-tab glyph line height (task 088) |
-| `BOOKMARK_SPACING` | 4 px | Bookmark/outline rows |
-| `COUNTER_PADDING` | 8 px | Search counter chip |
-| `PANEL_PADDING` | 12 px | Properties panel |
-| `ROW_SPACING` | 4 px | Properties rows |
+| `bookmark_spacing()` (task 098) | theme token: `space_xxxs` (4 px at the Standard scale) | Bookmark/outline rows |
+| `counter_padding()` (task 098) | theme token: `space_xxs` (8 px at the Standard scale) | Search counter chip |
+| `header_spacing()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties header → first row |
+| `panel_padding()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties panel |
+| `row_spacing()` (task 098) | theme token: `space_xxxs` (4 px at the Standard scale) | Properties rows |
 | `DOTS_PADDING_X` / `DOTS_PADDING_Y` | 6 px / 14 px | File-menu trigger click zone (task 088 splits the 14 px vertically as 6 / 22 around `DOTS_INK_NUDGE` 8 px — per-axis sums unchanged, zone unchanged) |
 | `FILE_MENU_WIDTH` / `FILE_MENU_SPACING` | 200 px / 0 px | Dropdown; the rows are contiguous — the hover fill and the 1 px dividers run edge to edge (task 097) |
 | `FILE_MENU_ROW_HEIGHT` | 36 px | Dropdown row height (task 097, the COSMIC `menu_button` standard) |
 | `FILE_MENU_ROW_PADDING` | 4 px / 16 px | Dropdown row padding, down / across (task 097 — the label's vertical centering is an inner `height(Fill)` row's, not the padding's) |
 | Dropdown menu padding (task 097) | 0 px | iced_aw's `Menu` default of 5 px is dropped; with zero spacing the fill and dividers touch the panel's edges |
 | File-menu row radius (task 090) | theme token: `radius_s` (8 px on the reference machine; 0 while the theme is absent) | The ⋮ dropdown rows' rounding (the button style has no radius field, so it rides on the border) |
+
+The remaining spacing values stay fixed (task 098): the 10 px ones
+(`BAR_PADDING`, `PANE_ROW_SPACING`, `PAGE_SPACING`,
+`THUMBNAIL_SPACING`, and the menu-bar, pane and bookmark-entry literal
+10 px call sites) exist on no COSMIC density scale (the nearest
+tokens are 8 and 12), as does the 2 px `THUMBNAIL_NUMBER_GAP` —
+mapping any of them would drift the app at the Standard scale. The
+hit areas (`PANE_DIVIDER_LEEWAY`, the `DOTS_*` padding) and the
+file-menu geometry (task 097 — COSMIC's menu rows are 36 px fixed
+regardless of density) do not follow the density either.
 
 Fixed element widths: search field 200 px, jump-to-page field 120 px,
 properties panel 360 px (labels 90 px). Left pane: default 160 px, minimum

@@ -1989,8 +1989,11 @@ pub(crate) const THUMBNAIL_NUMBER_GAP: f32 = 2.0;
 /// resolves a fixed `Length` exactly, regardless of the font's line
 /// height, so `pane_geometry` can count it per entry.
 pub(crate) const THUMBNAIL_NUMBER_HEIGHT: f32 = 14.0;
-/// Vertical gap between entries in the left pane's bookmark list.
-pub(crate) const BOOKMARK_SPACING: u32 = 4;
+/// Vertical gap between entries in the left pane's bookmark list
+/// (task 098): the theme's `space_xxxs` — the density's smallest gap.
+pub(crate) fn bookmark_spacing() -> f32 {
+    theme::tokens().spacing.space_xxxs
+}
 /// The window within which two presses on the same user bookmark row
 /// read as a double-click (task 094): iced 0.14 has no double-click
 /// event, so the row's presses are timed in the app state.

@@ -28,8 +28,8 @@ use iced::widget::{Row, column, row, space, tooltip};
 use iced::{Event, Rectangle};
 
 use super::{
-    BOOKMARK_SPACING, LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT,
-    THUMBNAIL_SPACING, ThumbnailState, pane_style, text,
+    LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
+    ThumbnailState, bookmark_spacing, pane_style, text,
 };
 
 /// The fill of a pending thumbnail's loading indicator: the same light
@@ -55,10 +55,16 @@ const CURRENT_THUMBNAIL_NUMBER_COLOR: iced::Color = iced::Color::from_rgb8(0xe0,
 const CURRENT_THUMBNAIL_CHIP_COLOR: iced::Color = super::HIGHLIGHT_COLOR;
 /// The height of the mode tabs row (task 069).
 const TAB_HEIGHT: f32 = 28.0;
-/// The spacing between the mode tabs (task 069).
-const TAB_SPACING: f32 = 4.0;
-/// The spacing between the tabs row and the pane's content (task 069).
-const TAB_CONTENT_SPACING: f32 = 8.0;
+/// The spacing between the mode tabs (task 069, 098): the theme's
+/// `space_xxxs` — the density's smallest gap.
+fn tab_spacing() -> f32 {
+    super::theme::tokens().spacing.space_xxxs
+}
+/// The spacing between the tabs row and the pane's content (task 069,
+/// 098): the theme's `space_xxs`.
+fn tab_content_spacing() -> f32 {
+    super::theme::tokens().spacing.space_xxs
+}
 /// The mode tabs' glyph size (task 069).
 const TAB_GLYPH_SIZE: f32 = 16.0;
 /// The mode tabs' glyph line height (task 088): fixed, and shorter than
@@ -185,7 +191,7 @@ pub fn left_view<'a, M: 'a + Clone>(
                     .collect()
             };
             Column::with_children(entries)
-                .spacing(BOOKMARK_SPACING)
+                .spacing(bookmark_spacing())
                 .into()
         }
     };
@@ -198,7 +204,7 @@ pub fn left_view<'a, M: 'a + Clone>(
         .height(Length::Fill);
     Container::new(
         column![mode_tabs(mode, on_mode_select), scrollable,]
-            .spacing(TAB_CONTENT_SPACING)
+            .spacing(tab_content_spacing())
             .width(Length::Fill)
             .height(Length::Fill),
     )
@@ -231,7 +237,7 @@ fn mode_tabs<'a, M: 'a + Clone>(
             mode == LeftMode::Outline,
             on_mode_select(LeftMode::Outline),
         ))
-        .spacing(TAB_SPACING)
+        .spacing(tab_spacing())
         .height(Length::Fixed(TAB_HEIGHT))
 }
 
@@ -394,12 +400,14 @@ fn user_bookmark_list<'a, M: 'a + Clone>(
             .color(PENDING_THUMBNAIL_TEXT_COLOR)
             .into()
     } else {
-        Column::with_children(rows).spacing(BOOKMARK_SPACING).into()
+        Column::with_children(rows)
+            .spacing(bookmark_spacing())
+            .into()
     };
     Column::with_capacity(2)
         .push(add_bookmark_button(on_add))
         .push(rest)
-        .spacing(BOOKMARK_SPACING)
+        .spacing(bookmark_spacing())
 }
 
 /// The Bookmarks mode's display order (task 070): the entries' indices
