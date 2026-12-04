@@ -196,6 +196,17 @@ fn user_bookmarks_file() -> PathBuf {
     }
 }
 
+/// The store key for a document (task 096): its canonical path —
+/// absolute, symlink-resolved — so the same physical file opened via
+/// different path strings (relative vs absolute, a symlink vs its
+/// target) maps to one entry in the bookmarks and recents stores.
+/// `document_path` itself stays raw (display, window title). If the
+/// path cannot be canonicalized (it does not exist), fall back to the
+/// raw path — the open fails anyway.
+fn document_key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The window's initial settings (task 063): the stored window layout, so
 /// the window opens at the right size and position. `main.rs` sets them
 /// before the window is created — a post-create resize or move would be lost
@@ -263,13 +274,17 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // records the outgoing document's layout under its path and
             // restores this document's stored zoom (task 063).
             app.load(Arc::clone(&document), &path);
+            // The stores are keyed by the canonical path (task 096): the
+            // same physical file opened via different path strings shares
+            // one entry; `document_path` stays raw.
+            let key = document_key(&path);
             // Record the open in the recent-files list (task 022): the core
             // moves it to the front, drops duplicates, keeps the top 5, and
             // persists it.
-            app.record_recent(&recents_file(), &path);
+            app.record_recent(&recents_file(), &key);
             // Load the document's user bookmarks (task 070): the Bookmarks
             // mode lists them, and its add and × persist here.
-            app.load_user_bookmarks(&user_bookmarks_file(), &path);
+            app.load_user_bookmarks(&user_bookmarks_file(), &key);
             // The panes' iced state — their offsets and last-reported
             // viewports — survives the document swap, but `App::load`
             // has forgotten it: without a command, the scrollables
@@ -470,24 +485,27 @@ fn left_mode_changed(app: &mut ui::App, mode: ui::LeftMode) -> Task<Message> {
 }
 
 /// The `BookmarkAdded` arm: record the current page, persisting it
-/// under the open document's path.
+/// under the open document's canonical path (task 096).
 fn bookmark_added(app: &mut ui::App) -> Task<Message> {
     // The add button (task 070): record the current page with
     // the default title, and persist it under the open
-    // document's path.
+    // document's canonical path (task 096).
     let path = app.document_path().map(Path::to_path_buf);
     let Some(bookmark) = app.add_bookmark() else {
         // No document: there is no page to record.
         return Task::none();
     };
     if let Some(path) = path {
-        core::user_bookmarks::add(&user_bookmarks_file(), &path, None, bookmark.page);
+        // The store is keyed by the canonical path (task 096); the raw
+        // open path only drives the display.
+        let key = document_key(&path);
+        core::user_bookmarks::add(&user_bookmarks_file(), &key, None, bookmark.page);
     }
     Task::none()
 }
 
 /// The `BookmarkRemoved` arm: drop the entry from state, persisting
-/// it.
+/// it under the open document's canonical path (task 096).
 fn bookmark_removed(app: &mut ui::App, index: usize) -> Task<Message> {
     // The row's × (task 070): drop the entry from state and
     // persist it — the index is the storage file's, which the
@@ -497,9 +515,11 @@ fn bookmark_removed(app: &mut ui::App, index: usize) -> Task<Message> {
         // rows, like the state, exist only with one.
         return Task::none();
     };
-    // Persist only if the removal happened (in range).
+    // Persist only if the removal happened (in range). The store is
+    // keyed by the canonical path (task 096).
     if app.remove_bookmark(index).is_some() {
-        core::user_bookmarks::remove(&user_bookmarks_file(), &path, index);
+        let key = document_key(&path);
+        core::user_bookmarks::remove(&user_bookmarks_file(), &key, index);
     }
     Task::none()
 }
@@ -657,10 +677,13 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
     // `load` restores this document's stored zoom (task 063).
     app.load_state(&state_file());
     app.load(Arc::clone(&document), path);
-    app.record_recent(&recents_file(), path);
+    // The stores are keyed by the canonical path (task 096);
+    // `document_path` stays raw.
+    let key = document_key(path);
+    app.record_recent(&recents_file(), &key);
     // The document's user bookmarks (task 070): the Bookmarks mode lists
     // them, and its add and × persist here.
-    app.load_user_bookmarks(&user_bookmarks_file(), path);
+    app.load_user_bookmarks(&user_bookmarks_file(), &key);
     let render = first_render(&mut app, document);
     (app, render)
 }
@@ -769,6 +792,16 @@ fn render_message(pane: ui::Pane, index: usize, page: core::render::PageImage) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// The bookmark store file is shared between the parallel lib
+    /// tests, and the core store's read-modify-write is not
+    /// synchronized: two tests writing it concurrently can lose or
+    /// resurrect each other's entries (a late write loads the map
+    /// before the other's removal and re-writes it). The bookmark
+    /// tests own distinct fixture keys and serialize on this lock, so
+    /// each sees a stable file.
+    static BOOKMARK_STORE_LOCK: Mutex<()> = Mutex::new(());
 
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])
@@ -1476,13 +1509,21 @@ mod tests {
         // The add and × arms persist through the storage file, and a
         // document reopened after a swap loads its list back (task
         // 070). The test file is shared between the parallel tests, so
-        // this is the only test that writes it: it owns two fixture
-        // keys, cleared up front and left empty again.
+        // the bookmark tests serialize on `BOOKMARK_STORE_LOCK`, own
+        // distinct fixture keys, and leave the file empty again. The
+        // stores are keyed by the canonical path (task 096), so the
+        // lookups below use those keys — the test holds on a machine
+        // whose fixture path contains a symlink.
+        let _guard = BOOKMARK_STORE_LOCK
+            .lock()
+            .expect("the bookmark store lock is not poisoned");
         let a = fixture_path("sample.pdf");
         let b = fixture_path("bookmarks.pdf");
+        let ka = document_key(&a);
+        let kb = document_key(&b);
         let file = user_bookmarks_file();
-        core::user_bookmarks::clear(&file, &a);
-        core::user_bookmarks::clear(&file, &b);
+        core::user_bookmarks::clear(&file, &ka);
+        core::user_bookmarks::clear(&file, &kb);
 
         let mut app = ui::App::new();
         let _task = update(&mut app, Message::FileChosen { path: a.clone() });
@@ -1495,7 +1536,7 @@ mod tests {
         assert_eq!(app.user_bookmarks()[0].title, "Page 1");
         assert_eq!(app.document_path().map(Path::to_path_buf), Some(a.clone()));
         let stored_a = core::user_bookmarks::load(&file)
-            .get(a.to_str().expect("the path is UTF-8"))
+            .get(ka.to_str().expect("the path is UTF-8"))
             .cloned()
             .expect("the file holds the entry");
         assert_eq!(stored_a, app.user_bookmarks());
@@ -1505,7 +1546,8 @@ mod tests {
         let _task = update(&mut app, Message::BookmarkRemoved { index: 0 });
         assert!(app.user_bookmarks().is_empty());
         assert!(
-            !core::user_bookmarks::load(&file).contains_key(a.to_str().expect("the path is UTF-8")),
+            !core::user_bookmarks::load(&file)
+                .contains_key(ka.to_str().expect("the path is UTF-8")),
             "the key is dropped with its last entry"
         );
         // An out-of-range removal is a no-op.
@@ -1524,7 +1566,60 @@ mod tests {
         assert_eq!(app.user_bookmarks().len(), 1);
         assert_eq!(app.user_bookmarks()[0].title, "Page 1");
 
-        core::user_bookmarks::clear(&file, &a);
+        core::user_bookmarks::clear(&file, &ka);
+    }
+
+    // `cfg(unix)`: the test builds a symlink, and `std::os::unix::fs`
+    // does not exist elsewhere — without the guard the suite would
+    // not compile on a non-unix target.
+    #[cfg(unix)]
+    #[test]
+    fn bookmark_survives_reopen_via_a_symlinked_path() {
+        // The stores are keyed by the canonical path (task 096): the
+        // same physical file opened through different path strings —
+        // here a symlink and the real path — shares one entry, so a
+        // bookmark added via one representation is loaded after
+        // reopening via the other. Uses `with-info.pdf`, a key no
+        // other test owns; like the other bookmark test it takes
+        // `BOOKMARK_STORE_LOCK` (the storage file is shared between
+        // the parallel tests).
+        let _guard = BOOKMARK_STORE_LOCK
+            .lock()
+            .expect("the bookmark store lock is not poisoned");
+        let real = fixture_path("with-info.pdf");
+        let link =
+            std::env::temp_dir().join(format!("provoli-bookmark-link-{}.pdf", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).expect("the symlink is created");
+        let file = user_bookmarks_file();
+        let key = document_key(&real);
+        core::user_bookmarks::clear(&file, &key);
+
+        // Open via the symlink: `document_path` is the raw link, the
+        // store entry goes under the canonical key.
+        let mut app = ui::App::new();
+        let _task = update(&mut app, Message::FileChosen { path: link.clone() });
+        assert_eq!(
+            app.document_path().map(Path::to_path_buf),
+            Some(link.clone())
+        );
+        assert!(app.user_bookmarks().is_empty());
+        let _task = update(&mut app, Message::BookmarkAdded);
+        assert_eq!(app.user_bookmarks().len(), 1);
+
+        // Reopen the same file via its real path: the bookmark comes
+        // back from the file, under the shared canonical key.
+        let _task = update(&mut app, Message::FileChosen { path: real.clone() });
+        assert_eq!(
+            app.document_path().map(Path::to_path_buf),
+            Some(real.clone())
+        );
+        assert_eq!(app.user_bookmarks().len(), 1);
+        assert_eq!(app.user_bookmarks()[0].title, "Page 1");
+
+        // Leave the store as we found it.
+        core::user_bookmarks::clear(&file, &key);
+        let _ = std::fs::remove_file(&link);
     }
 
     #[test]
