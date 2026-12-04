@@ -3,12 +3,19 @@
 //! the PDF's outline.
 
 use std::clone::Clone;
+use std::rc::Rc;
 
 use iced::Background;
 use iced::Length;
 use iced::Padding;
 use iced::Pixels;
+use iced::Size;
+use iced::Vector;
+use iced::advanced::widget::Operation;
+use iced::advanced::widget::tree::{self, Tree};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
 use iced::alignment::Horizontal;
+use iced::keyboard;
 use iced::mouse::Interaction;
 use iced::widget::Column;
 use iced::widget::MouseArea;
@@ -18,6 +25,7 @@ use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
 use iced::widget::tooltip::Position;
 use iced::widget::{Row, column, row, space, tooltip};
+use iced::{Event, Rectangle};
 
 use super::{
     BOOKMARK_SPACING, LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT,
@@ -110,11 +118,16 @@ pub fn tab_button_id(mode: LeftMode) -> iced::widget::Id {
 /// mode last reported. `on_scroll` reports the user's scroll offset in
 /// pixels from the top of the content, and the pane's viewport height;
 /// `on_click` reports the page index of a clicked thumbnail, or the page
-/// a clicked outline or user-bookmark row points to; `on_add_bookmark`
-/// and `on_remove_bookmark` report the Bookmarks mode's add button
-/// press, and the index of the pressed row's × (the storage file's
-/// order, which the state mirrors); `on_mode_select` reports the
-/// pressed tab's mode.
+/// a clicked outline row points to; `on_add_bookmark` and
+/// `on_remove_bookmark` report the Bookmarks mode's add button press,
+/// and the index of the pressed row's × (the storage file's order, which
+/// the state mirrors); `on_bookmark_click` reports the index of a
+/// pressed user-bookmark row (the storage file's order) — a press, whose
+/// double the app times into the row's rename (task 094); while
+/// `user_bookmark_editing` names a row, `on_bookmark_edit_input`,
+/// `on_bookmark_edit_submit` and `on_bookmark_edit_cancel` report that
+/// row's field as the user types, saves (Enter), and cancels (Esc) it;
+/// `on_mode_select` reports the pressed tab's mode.
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
@@ -124,12 +137,18 @@ pub fn left_view<'a, M: 'a + Clone>(
     thumbnails: &'a [ThumbnailState],
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
     user_bookmarks: &'a [crate::core::user_bookmarks::UserBookmark],
+    user_bookmark_editing: Option<usize>,
+    user_bookmark_draft: &'a str,
     current_page: usize,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
     on_mode_select: impl Fn(LeftMode) -> M + 'a,
     on_add_bookmark: impl Fn() -> M + 'a,
     on_remove_bookmark: impl Fn(usize) -> M + 'a,
+    on_bookmark_click: impl Fn(usize) -> M + 'a,
+    on_bookmark_edit_input: impl Fn(String) -> M + 'a,
+    on_bookmark_edit_submit: impl Fn() -> M + 'a,
+    on_bookmark_edit_cancel: impl Fn() -> M + 'a,
 ) -> Container<'a, M> {
     let content: iced::Element<'a, M> = match mode {
         LeftMode::Pages => {
@@ -146,9 +165,14 @@ pub fn left_view<'a, M: 'a + Clone>(
         }
         LeftMode::Bookmarks => user_bookmark_list(
             user_bookmarks,
+            user_bookmark_editing,
+            user_bookmark_draft,
             on_add_bookmark(),
             &on_remove_bookmark,
-            &on_click,
+            &on_bookmark_click,
+            on_bookmark_edit_input,
+            on_bookmark_edit_submit(),
+            on_bookmark_edit_cancel(),
         )
         .into(),
         LeftMode::Outline => {
@@ -327,20 +351,40 @@ fn bookmark_entry<'a, M: 'a + Clone>(
 /// none. The rows are shown sorted by page, but each row's remove index
 /// stays its entry's place in `bookmarks` (the storage file's order,
 /// which the app's state mirrors), so a × maps straight onto the file.
+/// The row named by `editing` (task 094) renders its title as the
+/// editing field, pre-filled with `draft`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one closure per interactive widget"
+)]
 fn user_bookmark_list<'a, M: 'a + Clone>(
     bookmarks: &'a [crate::core::user_bookmarks::UserBookmark],
+    editing: Option<usize>,
+    draft: &'a str,
     on_add: M,
     on_remove: &impl Fn(usize) -> M,
     on_click: &impl Fn(usize) -> M,
+    on_edit_input: impl Fn(String) -> M + 'a,
+    on_edit_submit: M,
+    on_edit_cancel: M,
 ) -> Column<'a, M> {
     let order = user_bookmark_order(bookmarks);
+    // The input closure must outlive the field it feeds (`'a`); one is
+    // shared among the rows, only one of which is ever the editing one.
+    let edit_input = Rc::new(on_edit_input);
     let rows: Vec<iced::Element<'a, M>> = order
         .iter()
         .map(|&index| {
+            let row_input = Rc::clone(&edit_input);
             user_bookmark_row(
                 &bookmarks[index],
-                on_click(bookmarks[index].page),
+                editing == Some(index),
+                draft,
+                on_click(index),
                 on_remove(index),
+                move |title| row_input(title),
+                on_edit_submit.clone(),
+                on_edit_cancel.clone(),
             )
         })
         .collect();
@@ -378,21 +422,38 @@ fn add_bookmark_button<'a, M>(on_press: M) -> Button<'a, M> {
 
 /// One user bookmark row (task 070): the title, the page it points to
 /// as a right-aligned 1-based number (the core's pages are 0-based),
-/// and a × button that removes it. Clicking the row elsewhere emits
-/// `on_click` — the page to navigate to. The × sits inside the row's
-/// `MouseArea`: iced dispatches a press to the content first, the button
-/// captures it, and the `MouseArea` skips its own `on_press` — so a
-/// removal does not navigate.
+/// and a × button that removes it. Pressing the row elsewhere emits
+/// `on_click` — the row's index, the page to navigate to, and the press
+/// the app times into the double-click that starts the rename (task
+/// 094). The × sits inside the row's `MouseArea`: iced dispatches a
+/// press to the content first, the button captures it, and the
+/// `MouseArea` skips its own `on_press` — so a removal does not navigate.
 ///
 /// The title is the row's flexible element: it fills the remaining
 /// width, so the "p. N" and the × keep their space on the right and stay
 /// visible and clickable even when the pane is dragged narrow (a fixed
 /// title plus a fill spacer would overflow instead, and iced would clamp
 /// the last child — the × — to zero width).
+///
+/// While `editing` (task 094), the title's `Text` is replaced by the
+/// row's editing field — a `TextInput` pre-filled with `draft`, wrapped
+/// so an Escape reports `on_edit_cancel` (iced's field consumes the key
+/// without a message) — and the row's press navigation is suppressed:
+/// the field owns the row until the edit is saved or canceled. The ×
+/// still works, sitting inside the row either way.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one closure per interactive widget"
+)]
 fn user_bookmark_row<'a, M: 'a + Clone>(
     bookmark: &'a crate::core::user_bookmarks::UserBookmark,
+    editing: bool,
+    draft: &'a str,
     on_click: M,
     on_remove: M,
+    on_edit_input: impl Fn(String) -> M + 'a,
+    on_edit_submit: M,
+    on_edit_cancel: M,
 ) -> iced::Element<'a, M> {
     // The row is icon-only where it matters, so the × names itself on
     // hover (task 085). A remove is a complementary action, so it reads
@@ -404,17 +465,206 @@ fn user_bookmark_row<'a, M: 'a + Clone>(
         text("Remove bookmark"),
         Position::Top,
     );
-    let entry = row![
-        text(bookmark.title.as_str()).width(Length::Fill),
-        text(format!("p. {}", bookmark.page + 1)),
-        remove,
-    ]
-    .spacing(10);
-    MouseArea::new(entry)
-        .on_press(on_click)
-        // A clickable row: show the pointer cursor on hover.
-        .interaction(Interaction::Pointer)
-        .into()
+    // The row's flexible element: the title — or, while the row is the
+    // editing one (task 094), its editing field.
+    let title: iced::Element<'a, M> = if editing {
+        let field: iced::Element<'a, M> = iced::widget::TextInput::new("Bookmark title", draft)
+            // The theme font, like the search and jump fields (task 090):
+            // the `text()` helper does not cover `TextInput`.
+            .font(super::theme::tokens().font)
+            .id(bookmark_edit_field_id())
+            .width(Length::Fill)
+            .on_input(on_edit_input)
+            .on_submit(on_edit_submit)
+            .into();
+        BookmarkEditField::new(field, move || on_edit_cancel.clone()).into()
+    } else {
+        text(bookmark.title.as_str()).width(Length::Fill).into()
+    };
+    let entry = row![title, text(format!("p. {}", bookmark.page + 1)), remove].spacing(10);
+    if editing {
+        // The field owns the row: no press navigation while it is up.
+        entry.into()
+    } else {
+        MouseArea::new(entry)
+            .on_press(on_click)
+            // A clickable row: show the pointer cursor on hover.
+            .interaction(Interaction::Pointer)
+            .into()
+    }
+}
+
+/// The [`Id`](iced::widget::Id) of the editing row's title field
+/// (task 094), used to focus the field when the edit starts and to find
+/// it in the tests.
+pub fn bookmark_edit_field_id() -> iced::widget::Id {
+    iced::widget::Id::new("bookmark-edit-field")
+}
+
+/// The editing row's title field (task 094): the `TextInput`, wrapped so
+/// an Escape reports `on_cancel` — iced's field consumes the key
+/// (blurring) without a message, so unwrapped the app would never learn
+/// of the cancel. The key is captured, and the field never sees it: the
+/// row stops editing on the cancel, so the field leaves the tree on the
+/// next rebuild. Every other event is passed through to the field.
+struct BookmarkEditField<'a, M> {
+    /// The field.
+    child: iced::Element<'a, M>,
+    /// Reports the cancel.
+    on_cancel: Box<dyn Fn() -> M + 'a>,
+}
+
+impl<'a, M> BookmarkEditField<'a, M> {
+    /// Wraps `child`, reporting the cancel on an Escape.
+    fn new(child: iced::Element<'a, M>, on_cancel: impl Fn() -> M + 'a) -> Self {
+        Self {
+            child,
+            on_cancel: Box::new(on_cancel),
+        }
+    }
+}
+
+impl<'a, M: 'a + Clone> From<BookmarkEditField<'a, M>> for iced::Element<'a, M> {
+    fn from(field: BookmarkEditField<'a, M>) -> Self {
+        iced::Element::new(field)
+    }
+}
+
+impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::stateless()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.child)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.child
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.child
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        // The cancel: iced's field would consume the Escape without a
+        // message, so it is reported here — and captured, so the field
+        // (leaving the tree with the edit) never blurs on it.
+        if matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                ..
+            })
+        ) {
+            shell.publish((*self.on_cancel)());
+            shell.capture_event();
+            return;
+        }
+        self.child.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        self.child.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        renderer_style: &iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.child.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            renderer_style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        self.child.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
 /// One thumbnail entry: the thumbnail — its image at the rendered pixel
@@ -533,12 +783,18 @@ mod tests {
             &thumbnails,
             &[],
             &[],
+            None,
+            "",
             0,
             |_, _| (),
             |_| (),
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
         );
     }
 
@@ -550,12 +806,18 @@ mod tests {
             &thumbnails,
             &[],
             &[],
+            None,
+            "",
             0,
             |_, _| (),
             |_| (),
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
         );
     }
 
@@ -567,12 +829,18 @@ mod tests {
             &thumbnails,
             &[],
             &[],
+            None,
+            "",
             0,
             |_, _| (),
             |_| (),
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
         );
     }
 
@@ -585,12 +853,18 @@ mod tests {
             &thumbnails,
             &[],
             &[],
+            None,
+            "",
             2,
             |_, _| (),
             |_| (),
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
         );
     }
 
@@ -606,12 +880,18 @@ mod tests {
             &thumbnails,
             &bookmarks,
             &[],
+            None,
+            "",
             0,
             |_, _| (),
             |_| (),
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
         );
     }
 
@@ -624,12 +904,18 @@ mod tests {
             &thumbnails,
             &bookmarks,
             &[],
+            None,
+            "",
             0,
             |_, _| (),
             |_| (),
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
         );
     }
 
@@ -649,12 +935,18 @@ mod tests {
             &thumbnails,
             &[],
             &[],
+            None,
+            "",
             0,
             |_, _| (),
             |_| (),
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
         );
     }
 
@@ -669,12 +961,18 @@ mod tests {
             &thumbnails,
             &[],
             &bookmarks,
+            None,
+            "",
             0,
             |_, _| (),
             |_| (),
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
         );
     }
 
@@ -722,5 +1020,13 @@ mod tests {
         // The tests find the highlight by this exact id: repeated calls
         // must return the same id.
         assert_eq!(current_thumbnail_number_id(), current_thumbnail_number_id());
+    }
+
+    #[test]
+    fn bookmark_edit_field_id_is_stable() {
+        // The focus command and the tests target this exact id: repeated
+        // calls must return the same id, or focus-on-edit-start would
+        // miss the field.
+        assert_eq!(bookmark_edit_field_id(), bookmark_edit_field_id());
     }
 }

@@ -19,8 +19,8 @@ use iced_test::{Simulator, runtime, selector::Target};
 use provoli::app::{self, Message};
 use provoli::ui::{
     App, DOTS_INK_NUDGE, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom,
-    current_thumbnail_number_id, dots_trigger_id, jump_field_id, search_field_id, tab_button_id,
-    tab_ink_nudge,
+    bookmark_edit_field_id, current_thumbnail_number_id, dots_trigger_id, jump_field_id,
+    search_field_id, tab_button_id, tab_ink_nudge,
 };
 
 /// The main-pane page indices in `messages`, as a set: the renders land
@@ -1079,29 +1079,202 @@ fn ui_bookmark_navigate() {
     press_add_bookmark(&mut harness.app);
     assert_eq!(harness.app.user_bookmarks()[0].title, "Page 2");
 
-    // Clicking the row emits its page — and only it (the × sits inside
-    // the row, so a press on the row's text is a navigation, not a
-    // removal).
-    let page;
+    // A single press on the row emits its index — and only it (the ×
+    // sits inside the row, so a press on the row's text is a navigation,
+    // not a removal); the handler navigates to the row's page.
     {
         let mut sim = harness::view_simulator(&harness.app);
         sim.click("Page 2").expect("the bookmark row");
         let messages = sim.into_messages().collect::<Vec<_>>();
-        let [Message::ThumbnailClicked { page: pressed }] = messages.as_slice() else {
+        let [Message::BookmarkClicked { index }] = messages.as_slice() else {
             panic!(
-                "the press emits exactly the row's page, got {} message(s)",
+                "the press emits exactly the row's index, got {} message(s)",
                 messages.len()
             );
         };
-        assert_eq!(*pressed, 1, "the row points at page two");
-        page = *pressed;
+        assert_eq!(*index, 0, "the row is the only bookmark");
     }
-    let navigate = app::update(&mut harness.app, Message::ThumbnailClicked { page });
+    let navigate = app::update(&mut harness.app, Message::BookmarkClicked { index: 0 });
     assert!(
         runtime::task::into_stream(navigate).is_some(),
-        "the main pane is commanded to the page"
+        "the main pane is commanded to the row's page"
     );
     assert_eq!(harness.app.current_page(), 1);
+}
+
+/// Press the user bookmark row's title once and run the real `update`
+/// (task 094): the press emits exactly the row's `BookmarkClicked`.
+fn click_bookmark_row(app: &mut App, title: &str) {
+    let mut sim = harness::view_simulator(app);
+    sim.click(title).expect("the bookmark row");
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::BookmarkClicked { index }] = messages.as_slice() else {
+        panic!(
+            "the press emits exactly the row's click, got {} message(s)",
+            messages.len()
+        );
+    };
+    let _task = app::update(app, Message::BookmarkClicked { index: *index });
+}
+
+/// The editing row's title field in `sim`, as its text input's content
+/// and visible bounds (task 094).
+fn editing_field(sim: &mut Simulator<'_, Message>) -> (String, iced::Rectangle) {
+    let target = sim
+        .find(bookmark_edit_field_id())
+        .expect("the editing field");
+    let Target::TextInput {
+        content,
+        visible_bounds,
+        ..
+    } = target
+    else {
+        panic!("the editing field's target is a text input");
+    };
+    let visible_bounds = visible_bounds.expect("the field is visible");
+    (content, visible_bounds)
+}
+
+/// Double-clicking the row's title renames the user bookmark: the
+/// second press within the double-click window replaces the title with
+/// the row's editing field, pre-filled with the title; Enter saves the
+/// typed title to the state and the storage file (task 094).
+#[test]
+fn ui_bookmark_rename() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    press_bookmarks_tab(&mut harness.app);
+    press_add_bookmark(&mut harness.app);
+    assert_eq!(harness.app.user_bookmarks()[0].title, "Page 1");
+
+    // The first press is a single one: it navigates, no edit starts.
+    click_bookmark_row(&mut harness.app, "Page 1");
+    assert_eq!(harness.app.editing_bookmark(), None, "a single press");
+
+    // The second press on the same row, within the window: the row
+    // becomes editable, its field pre-filled with the title.
+    click_bookmark_row(&mut harness.app, "Page 1");
+    assert_eq!(
+        harness.app.editing_bookmark(),
+        Some(0),
+        "the row is the editing one"
+    );
+    assert_eq!(harness.app.bookmark_draft(), "Page 1");
+
+    // Focus the field, move the cursor to the end of the pre-filled
+    // title, clear it, type the new title, and submit with Enter. The
+    // field reports the draft as it changes, and Enter the submit.
+    let messages = {
+        let mut sim = harness::view_simulator(&harness.app);
+        let (content, bounds) = editing_field(&mut sim);
+        assert_eq!(content, "Page 1", "the field is pre-filled");
+        sim.point_at(iced::Point::new(
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        ));
+        let _ = sim.simulate(iced_test::simulator::click());
+        sim.tap_key(iced::keyboard::key::Named::End);
+        for _ in 0..6 {
+            sim.tap_key(iced::keyboard::key::Named::Backspace);
+        }
+        assert!(sim.find("Page 1").is_err(), "the title is cleared");
+        sim.typewrite("Intro");
+        sim.tap_key(iced::keyboard::key::Named::Enter);
+        sim.into_messages().collect::<Vec<_>>()
+    };
+    for message in messages {
+        match message {
+            Message::BookmarkEditInput { .. } | Message::BookmarkEditSubmitted => {
+                let _task = app::update(&mut harness.app, message);
+            }
+            _ => panic!("the field reports only its inputs"),
+        }
+    }
+
+    // The edit is saved: the state and the storage file hold the new
+    // title, and the row shows it as a plain title again.
+    assert_eq!(
+        harness.app.user_bookmarks()[0].title,
+        "Intro",
+        "the state's title"
+    );
+    assert_eq!(harness.app.editing_bookmark(), None, "the edit ended");
+    let stored = provoli::core::user_bookmarks::load(&harness::bookmarks_file())
+        .get(
+            harness::fixtures_dir()
+                .join("sample.pdf")
+                .to_str()
+                .expect("the path is UTF-8"),
+        )
+        .cloned()
+        .expect("the fixture's entry");
+    assert_eq!(stored, harness.app.user_bookmarks(), "the file's title");
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(sim.find("Intro").is_ok(), "the row's new title");
+    assert!(
+        sim.find(bookmark_edit_field_id()).is_err(),
+        "the field is gone with the edit"
+    );
+    assert!(sim.find("p. 1").is_ok(), "the row's page is kept");
+}
+
+/// Esc in the editing row's field cancels the rename: the edit ends,
+/// the row keeps its title, and the storage file is untouched (task
+/// 094).
+#[test]
+fn ui_bookmark_rename_esc_cancels() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    press_bookmarks_tab(&mut harness.app);
+    press_add_bookmark(&mut harness.app);
+    assert_eq!(harness.app.user_bookmarks()[0].title, "Page 1");
+
+    // The double-click starts the edit (as in `ui_bookmark_rename`).
+    click_bookmark_row(&mut harness.app, "Page 1");
+    click_bookmark_row(&mut harness.app, "Page 1");
+    assert_eq!(harness.app.editing_bookmark(), Some(0));
+    let file_before = std::fs::read(harness::bookmarks_file()).expect("the file reads");
+
+    // Focus the field, then Esc: exactly the cancel is reported — the
+    // wrapper intercepts the key the field would otherwise consume.
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        let (_, bounds) = editing_field(&mut sim);
+        sim.point_at(iced::Point::new(
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        ));
+        let _ = sim.simulate(iced_test::simulator::click());
+        sim.tap_key(iced::keyboard::key::Named::Escape);
+        let messages = sim.into_messages().collect::<Vec<_>>();
+        let [Message::BookmarkEditCanceled] = messages.as_slice() else {
+            panic!(
+                "Esc reports exactly the cancel, got {} message(s)",
+                messages.len()
+            );
+        };
+    }
+    let _task = app::update(&mut harness.app, Message::BookmarkEditCanceled);
+
+    // The edit ended; the title and the file are exactly what they
+    // were before the edit started.
+    assert_eq!(harness.app.editing_bookmark(), None, "the edit ended");
+    assert_eq!(
+        harness.app.user_bookmarks()[0].title,
+        "Page 1",
+        "the title is kept"
+    );
+    assert_eq!(
+        std::fs::read(harness::bookmarks_file()).expect("the file reads"),
+        file_before,
+        "the file is untouched"
+    );
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(sim.find("Page 1").is_ok(), "the row's title is back");
+    assert!(
+        sim.find(bookmark_edit_field_id()).is_err(),
+        "the field is gone with the edit"
+    );
 }
 
 /// Reopening a document restores its user bookmarks from the storage

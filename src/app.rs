@@ -73,6 +73,25 @@ pub enum Message {
     BookmarkRemoved {
         index: usize,
     },
+    /// The user pressed the `index`-th user bookmark row (tasks 070/094)
+    /// — the storage file's order: a single press navigates to the row's
+    /// page, and two presses on the row within the double-click window
+    /// start editing its title (focused).
+    BookmarkClicked {
+        index: usize,
+    },
+    /// The user typed `title` into the editing row's field (task 094):
+    /// the app keeps the draft, the field renders it.
+    BookmarkEditInput {
+        title: String,
+    },
+    /// The user pressed Enter in the editing row's field (task 094):
+    /// save the typed title — trimmed; a blank title is rejected, the
+    /// row keeps its title — and persist it; the edit ends either way.
+    BookmarkEditSubmitted,
+    /// The user pressed Esc while a row was being edited (task 094):
+    /// cancel the edit — the title and the store are untouched.
+    BookmarkEditCanceled,
     /// The user zoomed the main pane — the menu bar's `+`/`−`/`100%`
     /// buttons or Ctrl+wheel over it.
     Zoom {
@@ -524,6 +543,68 @@ fn bookmark_removed(app: &mut ui::App, index: usize) -> Task<Message> {
     Task::none()
 }
 
+/// The `BookmarkClicked` arm: a single press navigates to the row's
+/// page; the second press on the row within the double-click window
+/// starts editing its title (task 094), focusing the field that
+/// replaces the title — the first press of the pair already navigated.
+fn bookmark_clicked(app: &mut ui::App, index: usize) -> Task<Message> {
+    let Some(page) = app
+        .user_bookmarks()
+        .get(index)
+        .map(|bookmark| bookmark.page)
+    else {
+        // No such row (nothing loaded): nothing to do.
+        return Task::none();
+    };
+    if app.bookmark_pressed(index) {
+        app.start_bookmark_edit(index);
+        focus(ui::bookmark_edit_field_id())
+    } else {
+        thumbnail_clicked(app, page)
+    }
+}
+
+/// The `BookmarkEditInput` arm: the field's new draft title, while the
+/// app keeps the field's value in step (task 094).
+fn bookmark_edit_input(app: &mut ui::App, title: String) -> Task<Message> {
+    app.set_bookmark_draft(title);
+    Task::none()
+}
+
+/// The `BookmarkEditSubmitted` arm: save the typed title, trimmed
+/// (task 094). A blank title is rejected — the edit ends, the row keeps
+/// its title, nothing is persisted. The store is keyed by the
+/// canonical path (task 096).
+fn bookmark_edit_submitted(app: &mut ui::App) -> Task<Message> {
+    let title = app.bookmark_draft().trim().to_string();
+    if title.is_empty() {
+        app.cancel_bookmark_edit();
+        return Task::none();
+    }
+    let Some(index) = app.rename_bookmark(title) else {
+        // No row in edit (a stale submit): nothing to do.
+        return Task::none();
+    };
+    let Some(path) = app.document_path().map(Path::to_path_buf) else {
+        // No document open: the rows, like the state, exist only with
+        // one, so the rename above was a no-op.
+        return Task::none();
+    };
+    // The state is the title's truth now; persist it under the open
+    // document's canonical key.
+    let title = app.user_bookmarks()[index].title.clone();
+    let key = document_key(&path);
+    core::user_bookmarks::rename(&user_bookmarks_file(), &key, index, &title);
+    Task::none()
+}
+
+/// The `BookmarkEditCanceled` arm: end the edit, leaving the entry —
+/// and the store — untouched (task 094).
+fn bookmark_edit_canceled(app: &mut ui::App) -> Task<Message> {
+    app.cancel_bookmark_edit();
+    Task::none()
+}
+
 /// The `DocumentProperties` arm: open the properties popup.
 fn document_properties(app: &mut ui::App) -> Task<Message> {
     // The entry appears only with a document open, so there is
@@ -606,6 +687,10 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::LeftModeChanged { mode } => left_mode_changed(app, mode),
         Message::BookmarkAdded => bookmark_added(app),
         Message::BookmarkRemoved { index } => bookmark_removed(app, index),
+        Message::BookmarkClicked { index } => bookmark_clicked(app, index),
+        Message::BookmarkEditInput { title } => bookmark_edit_input(app, title),
+        Message::BookmarkEditSubmitted => bookmark_edit_submitted(app),
+        Message::BookmarkEditCanceled => bookmark_edit_canceled(app),
         Message::OpenFile => {
             // The picker blocks its own thread, not iced's event loop.
             open_file_picker()
@@ -623,8 +708,10 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 
 /// Full window layout. The pane scrollables report the user's scrolling,
 /// the left pane reports clicked thumbnails, the Bookmarks mode reports
-/// its add button and the pressed row's × (task 070), the file menu
-/// reports its
+/// its add button, the pressed row's × (task 070), a pressed row (a
+/// single press navigates; the double the app times into the row's
+/// rename, task 094), and the editing row's field — its typed title,
+/// Enter (save) and Esc (cancel) (task 094) — the file menu reports its
 /// "Open file…", recent and "Document properties…" entries, the search
 /// field and its "Aa" match-case toggle (task 071), the left pane's mode
 /// tabs (task 069), the main pane's zoom buttons, and the jump-to-page
@@ -655,6 +742,10 @@ pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
             |mode| Message::LeftModeChanged { mode },
             || Message::BookmarkAdded,
             |index| Message::BookmarkRemoved { index },
+            |index| Message::BookmarkClicked { index },
+            |title| Message::BookmarkEditInput { title },
+            || Message::BookmarkEditSubmitted,
+            || Message::BookmarkEditCanceled,
             |change| Message::Zoom { change },
             |text| Message::JumpField { text },
             |text| Message::JumpSubmitted { text },
@@ -931,6 +1022,10 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
     }
@@ -959,6 +1054,10 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -1502,6 +1601,59 @@ mod tests {
         let mut app = ui::App::new();
         let _task = update(&mut app, Message::BookmarkAdded);
         assert!(app.user_bookmarks().is_empty());
+    }
+
+    #[test]
+    fn update_bookmark_edit_submit_rejects_a_blank_title() {
+        // The Plan's rejected blank title (task 094): a whitespace-only
+        // submission ends the edit and leaves the title and the store
+        // untouched. Like the other bookmark tests it serializes on
+        // `BOOKMARK_STORE_LOCK`, owns the fixture's key, and leaves the
+        // file empty again.
+        let _guard = BOOKMARK_STORE_LOCK
+            .lock()
+            .expect("the bookmark store lock is not poisoned");
+        let a = fixture_path("bookmarks.pdf");
+        let ka = document_key(&a);
+        let file = user_bookmarks_file();
+        core::user_bookmarks::clear(&file, &ka);
+
+        let mut app = ui::App::new();
+        let _task = update(&mut app, Message::FileChosen { path: a.clone() });
+        let _task = update(&mut app, Message::BookmarkAdded);
+        assert_eq!(app.user_bookmarks()[0].title, "Page 1");
+        let file_before = std::fs::read(&file).expect("the file reads");
+
+        // The double press starts the edit (the first press navigates),
+        // and the draft follows the whitespace typing.
+        let _task = update(&mut app, Message::BookmarkClicked { index: 0 });
+        assert_eq!(app.editing_bookmark(), None, "the first press navigates");
+        let _task = update(&mut app, Message::BookmarkClicked { index: 0 });
+        assert_eq!(
+            app.editing_bookmark(),
+            Some(0),
+            "the second press starts the edit"
+        );
+        let _task = update(
+            &mut app,
+            Message::BookmarkEditInput {
+                title: "   ".into(),
+            },
+        );
+
+        // The blank submission: the edit ends, the title — and the
+        // store — kept.
+        let _task = update(&mut app, Message::BookmarkEditSubmitted);
+        assert_eq!(app.editing_bookmark(), None, "the edit ends");
+        assert_eq!(app.bookmark_draft(), "");
+        assert_eq!(app.user_bookmarks()[0].title, "Page 1");
+        assert_eq!(
+            std::fs::read(&file).expect("the file reads"),
+            file_before,
+            "the store is untouched"
+        );
+
+        core::user_bookmarks::clear(&file, &ka);
     }
 
     #[test]

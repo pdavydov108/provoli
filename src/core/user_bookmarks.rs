@@ -102,6 +102,34 @@ pub fn remove(file: &Path, path: &Path, index: usize) {
     write(file, &text);
 }
 
+/// Change the title of the bookmark at `index` in `path`'s list in
+/// `file` to `title` (task 094). An out of range index (or a document
+/// without bookmarks in `file`) is a no-op that leaves `file`
+/// untouched. A path that is not valid UTF-8 is skipped with a logged
+/// error, `file` left untouched.
+pub fn rename(file: &Path, path: &Path, index: usize, title: &str) {
+    let Some(key) = path.to_str() else {
+        tracing::error!(path = %path.display(), "bookmarks path is not valid UTF-8; not renamed");
+        return;
+    };
+    let mut map = load(file);
+    let Some(list) = map.get_mut(key) else {
+        return;
+    };
+    if index >= list.len() {
+        return;
+    }
+    list[index].title = title.to_string();
+    let text = match serde_yaml::to_string(&map) {
+        Ok(text) => text,
+        Err(e) => {
+            tracing::error!(%e, "failed to serialize bookmarks file");
+            return;
+        }
+    };
+    write(file, &text);
+}
+
 /// Remove all of `path`'s bookmarks from `file`, dropping the
 /// document's key. A document without bookmarks in `file` is a no-op
 /// that leaves `file` untouched. A path that is not valid UTF-8 is
@@ -273,6 +301,72 @@ mod tests {
         remove(&path, doc, 0);
         remove(&path, doc, 0);
         assert!(load(&path).is_empty());
+        finish(&path);
+    }
+
+    #[test]
+    fn rename_updates_the_title() {
+        let path = temp_file("rename");
+        let doc = Path::new("/tmp/provoli-a.pdf");
+        add(&path, doc, Some("First"), 0);
+        add(&path, doc, Some("Second"), 1);
+        rename(&path, doc, 0, "Renamed");
+        // The renamed entry's title changes; its page, and the other
+        // entry, are untouched.
+        assert_eq!(
+            load(&path)
+                .get("/tmp/provoli-a.pdf")
+                .expect("the document's entry"),
+            &[bookmark("Renamed", 0), bookmark("Second", 1)]
+        );
+        finish(&path);
+    }
+
+    #[test]
+    fn rename_out_of_range_leaves_the_file_untouched() {
+        let path = temp_file("rename-out-of-range");
+        let doc = Path::new("/tmp/provoli-a.pdf");
+        add(&path, doc, Some("First"), 0);
+        let before = std::fs::read(&path).expect("the file reads");
+        rename(&path, doc, 9, "Renamed");
+        assert_eq!(
+            std::fs::read(&path).expect("the file reads"),
+            before,
+            "an out of range index is a no-op"
+        );
+        finish(&path);
+    }
+
+    #[test]
+    fn rename_missing_document_leaves_the_file_untouched() {
+        let path = temp_file("rename-missing-doc");
+        add(&path, Path::new("/tmp/provoli-a.pdf"), Some("First"), 0);
+        let before = std::fs::read(&path).expect("the file reads");
+        rename(&path, Path::new("/tmp/provoli-none.pdf"), 0, "Renamed");
+        assert_eq!(
+            std::fs::read(&path).expect("the file reads"),
+            before,
+            "a document without bookmarks is a no-op"
+        );
+        finish(&path);
+    }
+
+    #[test]
+    fn rename_skips_non_utf8_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let path = temp_file("rename-non-utf8");
+        add(&path, Path::new("/tmp/provoli-valid.pdf"), Some("First"), 0);
+        let before = std::fs::read(&path).expect("the file reads");
+        // A filename with an invalid UTF-8 byte (legal on Linux):
+        // renamed nowhere, the existing entry untouched.
+        let invalid = Path::new(OsStr::from_bytes(b"/tmp/provoli-\xff.pdf"));
+        rename(&path, invalid, 0, "Renamed");
+        assert_eq!(
+            std::fs::read(&path).expect("the file reads"),
+            before,
+            "a non-UTF-8 path is a no-op"
+        );
         finish(&path);
     }
 

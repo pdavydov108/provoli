@@ -88,8 +88,10 @@ the accent: case-matching on carries the pane's neutral
 - Font: the theme font (task 090): the loaded COSMIC theme's
   `FontConfig` — "Open Sans" regular on the reference machine (the v1
   files carry no font file, so the COSMIC default) — baked into every
-  text via the `text()` helper (`src/ui/mod.rs`) and set on both text
-  inputs via `TextInput::font` (`src/ui/menu_bar.rs`).
+  text via the `text()` helper (`src/ui/mod.rs`) and set on all three
+  text inputs via `TextInput::font` (search and jump in
+  `src/ui/menu_bar.rs`, the bookmark-edit field in `src/ui/left_view.rs`,
+  task 094).
 - Base text size: iced default 16 px.
 - Fixed sizes in use:
 
@@ -156,7 +158,7 @@ fill and bright glyph; inactive tabs are fill-less with the muted glyph
 (task 080) — the active chip is the pane's only highlight.
 Content per mode: page thumbnails with 11 px page numbers (current page
 bright on a chip) · Bookmarks: fill-width "+ Add current page" button, rows
-of title / "p. N" / `×` remove (neutral secondary, task 086), or the "No bookmarks yet" hint · Outline:
+of title / "p. N" / `×` remove (neutral secondary, task 086), or the "No bookmarks yet" hint; a row's title is editable in place — a single press navigates to the row's page, the second press on the row within the double-click window replaces the title with the row's fill-width field, pre-filled with the title and focused, Enter saves the typed title (trimmed; a blank title is rejected, the row keeps its title) and Esc cancels the edit, leaving the title and the store untouched (task 094) · Outline:
 title / "p. N" rows, or the "No bookmarks" note.
 
 **Main pane**: pages as a continuous vertical column (10 px gaps); a pending

@@ -6,7 +6,9 @@ pub(crate) mod menu_bar;
 pub(crate) mod properties;
 pub mod theme;
 
-pub use left_view::{current_thumbnail_number_id, tab_button_id, tab_ink_nudge};
+pub use left_view::{
+    bookmark_edit_field_id, current_thumbnail_number_id, tab_button_id, tab_ink_nudge,
+};
 pub use menu_bar::{DOTS_INK_NUDGE, dots_trigger_id, jump_field_id, search_field_id};
 
 use std::clone::Clone;
@@ -14,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iced::widget::container;
 use iced::widget::image::Handle;
@@ -69,6 +72,19 @@ pub struct App {
     /// `*self = Self::new()` wipe in `load` empties it; the app reloads
     /// the incoming document's list after the load.
     user_bookmarks: Vec<crate::core::user_bookmarks::UserBookmark>,
+    /// The user bookmark being renamed (task 094): its row's index in
+    /// `user_bookmarks` (the storage file's order), while `None` no row
+    /// is in edit mode. `load`'s wipe empties it with the rest.
+    editing_bookmark: Option<usize>,
+    /// The title the user is typing into the editing row's field
+    /// (task 094): the field renders this value and each keystroke
+    /// updates it. Empty while no row is being edited.
+    bookmark_draft: String,
+    /// The last press on a user bookmark row (task 094) and its row,
+    /// for the double-click window: two presses on the same row within
+    /// `DOUBLE_CLICK_WINDOW` read as a double-click.
+    last_bookmark_press: Option<Instant>,
+    last_bookmark_press_row: Option<usize>,
     /// The recent files, newest first; the menu bar lists them and a press
     /// opens one. Loaded at startup and recorded on every open (task 022);
     /// capped at the core's maximum (5).
@@ -456,6 +472,10 @@ impl App {
             properties: None,
             bookmarks: Vec::new(),
             user_bookmarks: Vec::new(),
+            editing_bookmark: None,
+            bookmark_draft: String::new(),
+            last_bookmark_press: None,
+            last_bookmark_press_row: None,
             recents: Vec::new(),
             search: SearchState::default(),
             jump_field: None,
@@ -750,13 +770,104 @@ impl App {
     /// the state mirrors, so the caller can pass it straight to
     /// `core::user_bookmarks::remove`. `None` while the index is out of
     /// range.
+    ///
+    /// A removal shifts the rows after it, so the row being renamed
+    /// (task 094) keeps its index pointing at the same entry: the same
+    /// index, one lower when an earlier row is removed, gone when the
+    /// editing row itself is removed (its draft goes with it).
     pub fn remove_bookmark(
         &mut self,
         index: usize,
     ) -> Option<crate::core::user_bookmarks::UserBookmark> {
         let bookmark = self.user_bookmarks.get(index).cloned()?;
+        self.editing_bookmark = match self.editing_bookmark {
+            None => None,
+            Some(i) if i == index => {
+                self.bookmark_draft = String::new();
+                None
+            }
+            Some(i) if i > index => Some(i - 1),
+            Some(i) => Some(i),
+        };
         self.user_bookmarks.remove(index);
         Some(bookmark)
+    }
+
+    /// Start renaming the user bookmark at `index` (task 094): record
+    /// the row as the editing one and pre-fill its field with the
+    /// current title. The index is the storage file's, which the state
+    /// mirrors. `None` while the index is out of range.
+    pub fn start_bookmark_edit(
+        &mut self,
+        index: usize,
+    ) -> Option<crate::core::user_bookmarks::UserBookmark> {
+        let bookmark = self.user_bookmarks.get(index)?.clone();
+        self.editing_bookmark = Some(index);
+        self.bookmark_draft = bookmark.title.clone();
+        Some(bookmark)
+    }
+
+    /// Update the editing row's draft title as the user types (task
+    /// 094). A no-op while no row is being edited (a stale keystroke).
+    pub fn set_bookmark_draft(&mut self, title: String) {
+        if self.editing_bookmark.is_some() {
+            self.bookmark_draft = title;
+        }
+    }
+
+    /// Save the editing row's new title (task 094): set `title` on the
+    /// entry, end the edit, and return the entry's index (the storage
+    /// file's, which the caller persists with). `None` while no row is
+    /// being edited or its index is out of range.
+    pub fn rename_bookmark(&mut self, title: String) -> Option<usize> {
+        let index = self.editing_bookmark?;
+        let entry = self.user_bookmarks.get_mut(index)?;
+        entry.title = title;
+        self.editing_bookmark = None;
+        self.bookmark_draft = String::new();
+        Some(index)
+    }
+
+    /// Cancel the editing row (task 094): end the edit, leaving the
+    /// entry — and the store — untouched.
+    pub fn cancel_bookmark_edit(&mut self) {
+        self.editing_bookmark = None;
+        self.bookmark_draft = String::new();
+    }
+
+    /// A press on the user bookmark row `index` (tasks 070/094):
+    /// `true` when two presses on the same row fall within
+    /// `DOUBLE_CLICK_WINDOW` — the row's title starts editing, and the
+    /// press note resets so the next press starts a fresh pair —
+    /// `false` for a single press, which the caller navigates on.
+    pub fn bookmark_pressed(&mut self, index: usize) -> bool {
+        let now = Instant::now();
+        let double = self
+            .last_bookmark_press
+            .zip(self.last_bookmark_press_row)
+            .is_some_and(|(time, row)| {
+                row == index && now.duration_since(time) <= DOUBLE_CLICK_WINDOW
+            });
+        if double {
+            self.last_bookmark_press = None;
+            self.last_bookmark_press_row = None;
+        } else {
+            self.last_bookmark_press = Some(now);
+            self.last_bookmark_press_row = Some(index);
+        }
+        double
+    }
+
+    /// The user bookmark being renamed (task 094): its row's index in
+    /// the storage file's order, while `None` no row is in edit mode.
+    pub fn editing_bookmark(&self) -> Option<usize> {
+        self.editing_bookmark
+    }
+
+    /// The title the user is typing into the editing row's field (task
+    /// 094); empty while no row is being edited.
+    pub fn bookmark_draft(&self) -> &str {
+        &self.bookmark_draft
     }
 
     /// The recent files, newest first; the menu bar lists them.
@@ -1605,6 +1716,10 @@ impl App {
         on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
         on_bookmark_add: impl Fn() -> M + 'a,
         on_bookmark_remove: impl Fn(usize) -> M + 'a,
+        on_bookmark_click: impl Fn(usize) -> M + 'a,
+        on_bookmark_edit_input: impl Fn(String) -> M + 'a,
+        on_bookmark_edit_submit: impl Fn() -> M + 'a,
+        on_bookmark_edit_cancel: impl Fn() -> M + 'a,
         on_zoom: impl Fn(Zoom) -> M + 'a + Clone,
         on_jump_input: impl Fn(String) -> M + 'a,
         on_jump_submit: impl Fn(String) -> M + 'a,
@@ -1630,6 +1745,8 @@ impl App {
                 &self.thumbnails,
                 self.bookmarks(),
                 self.user_bookmarks(),
+                self.editing_bookmark,
+                &self.bookmark_draft,
                 &self.pages,
                 self.search.matches(),
                 &self.search,
@@ -1641,6 +1758,10 @@ impl App {
                 on_left_mode_select,
                 on_bookmark_add,
                 on_bookmark_remove,
+                on_bookmark_click,
+                on_bookmark_edit_input,
+                on_bookmark_edit_submit,
+                on_bookmark_edit_cancel,
                 on_main_scroll,
                 on_zoom,
                 on_pane_resize
@@ -1695,6 +1816,8 @@ fn panes_row<'a, M: 'a + Clone>(
     thumbnails: &'a [ThumbnailState],
     bookmarks: &'a [crate::core::bookmarks::Bookmark],
     user_bookmarks: &'a [crate::core::user_bookmarks::UserBookmark],
+    user_bookmark_editing: Option<usize>,
+    user_bookmark_draft: &'a str,
     pages: &'a [PageState],
     matches: &'a [crate::core::search::Match],
     search: &'a SearchState,
@@ -1706,6 +1829,10 @@ fn panes_row<'a, M: 'a + Clone>(
     on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
     on_bookmark_add: impl Fn() -> M + 'a,
     on_bookmark_remove: impl Fn(usize) -> M + 'a,
+    on_bookmark_click: impl Fn(usize) -> M + 'a,
+    on_bookmark_edit_input: impl Fn(String) -> M + 'a,
+    on_bookmark_edit_submit: impl Fn() -> M + 'a,
+    on_bookmark_edit_cancel: impl Fn() -> M + 'a,
     on_main_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
@@ -1718,6 +1845,10 @@ fn panes_row<'a, M: 'a + Clone>(
     let left_mode_select = Rc::new(on_left_mode_select);
     let bookmark_add = Rc::new(on_bookmark_add);
     let bookmark_remove = Rc::new(on_bookmark_remove);
+    let bookmark_click = Rc::new(on_bookmark_click);
+    let bookmark_edit_input = Rc::new(on_bookmark_edit_input);
+    let bookmark_edit_submit = Rc::new(on_bookmark_edit_submit);
+    let bookmark_edit_cancel = Rc::new(on_bookmark_edit_cancel);
     let main_scroll = Rc::new(on_main_scroll);
     let zoom_change = Rc::new(on_zoom);
 
@@ -1730,17 +1861,27 @@ fn panes_row<'a, M: 'a + Clone>(
             let mode_select = Rc::clone(&left_mode_select);
             let bookmark_add = Rc::clone(&bookmark_add);
             let bookmark_remove = Rc::clone(&bookmark_remove);
+            let bookmark_click = Rc::clone(&bookmark_click);
+            let bookmark_edit_input = Rc::clone(&bookmark_edit_input);
+            let bookmark_edit_submit = Rc::clone(&bookmark_edit_submit);
+            let bookmark_edit_cancel = Rc::clone(&bookmark_edit_cancel);
             pane_grid::Content::new(left_view::left_view(
                 mode,
                 thumbnails,
                 bookmarks,
                 user_bookmarks,
+                user_bookmark_editing,
+                user_bookmark_draft,
                 current_page,
                 move |offset, viewport_height| scroll(offset, viewport_height),
                 move |page| click(page),
                 move |mode| mode_select(mode),
                 move || bookmark_add(),
                 move |index| bookmark_remove(index),
+                move |index| bookmark_click(index),
+                move |title| bookmark_edit_input(title),
+                move || bookmark_edit_submit(),
+                move || bookmark_edit_cancel(),
             ))
         }
         Pane::Main => {
@@ -1850,6 +1991,10 @@ pub(crate) const THUMBNAIL_NUMBER_GAP: f32 = 2.0;
 pub(crate) const THUMBNAIL_NUMBER_HEIGHT: f32 = 14.0;
 /// Vertical gap between entries in the left pane's bookmark list.
 pub(crate) const BOOKMARK_SPACING: u32 = 4;
+/// The window within which two presses on the same user bookmark row
+/// read as a double-click (task 094): iced 0.14 has no double-click
+/// event, so the row's presses are timed in the app state.
+const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(300);
 /// How far below its top a page may be and still count as the page at the
 /// top of a viewport, when comparing scroll offsets.
 const OFFSET_TOLERANCE: f32 = 1.0;
@@ -1977,6 +2122,10 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2041,6 +2190,10 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -2109,6 +2262,10 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2152,6 +2309,10 @@ mod tests {
             |_| "mode",
             || "bookmark_added",
             |_| "bookmark_removed",
+            |_| "bookmark_clicked",
+            |_| "bookmark_edit_input",
+            || "bookmark_edit_submitted",
+            || "bookmark_edit_canceled",
             |_| "zoom",
             |_| "jump_input",
             |_| "jump_submit",
@@ -2199,6 +2360,10 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -2323,6 +2488,10 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
     }
@@ -2346,6 +2515,10 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -2372,6 +2545,10 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -2402,6 +2579,10 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            || (),
+            || (),
+            |_| (),
+            |_| (),
             |_| (),
         );
     }
@@ -2426,6 +2607,10 @@ mod tests {
             |_| (),
             || (),
             |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_| (),
             |_| (),
             |_| (),
@@ -4008,5 +4193,99 @@ mod tests {
         assert_eq!(app.user_bookmarks()[0].title, "Page 1");
         assert!(app.remove_bookmark(0).is_some());
         assert!(app.remove_bookmark(0).is_none(), "out of range");
+    }
+
+    /// An app with two user bookmarks, for the rename tests (task
+    /// 094) — the state's mirror of the storage file's order.
+    fn renamed_app() -> App {
+        let mut app = two_page_app();
+        app.add_bookmark().expect("the first bookmark");
+        app.jump_to_page(2).expect("the page exists");
+        app.add_bookmark().expect("the second bookmark");
+        app
+    }
+
+    #[test]
+    fn bookmark_edit_starts_saves_and_cancels() {
+        // Start: the row is the editing one, its draft pre-filled
+        // with the title.
+        let mut app = renamed_app();
+        let bookmark = app.start_bookmark_edit(0).expect("the entry exists");
+        assert_eq!(bookmark.title, "Page 1");
+        assert_eq!(app.editing_bookmark(), Some(0));
+        assert_eq!(app.bookmark_draft(), "Page 1");
+
+        // Type: the draft follows the field.
+        app.set_bookmark_draft("Intro".to_string());
+        assert_eq!(app.bookmark_draft(), "Intro");
+
+        // Save: the entry's title changes, the edit ends, and the
+        // storage index comes back for the caller to persist.
+        let index = app.rename_bookmark("Intro".to_string()).expect("the edit");
+        assert_eq!(index, 0);
+        assert_eq!(app.user_bookmarks()[0].title, "Intro");
+        assert_eq!(app.editing_bookmark(), None);
+        assert_eq!(app.bookmark_draft(), "");
+
+        // Cancel: the edit ends, the entry — and its title — kept.
+        app.start_bookmark_edit(1).expect("the second entry");
+        app.set_bookmark_draft("Anything".to_string());
+        app.cancel_bookmark_edit();
+        assert_eq!(app.editing_bookmark(), None);
+        assert_eq!(app.bookmark_draft(), "");
+        assert_eq!(app.user_bookmarks()[1].title, "Page 2");
+
+        // A stale keystroke or submit (no row in edit) is a no-op.
+        app.set_bookmark_draft("Stale".to_string());
+        assert_eq!(app.bookmark_draft(), "");
+        assert!(app.rename_bookmark("Stale".to_string()).is_none());
+    }
+
+    #[test]
+    fn start_bookmark_edit_out_of_range_starts_nothing() {
+        let mut app = renamed_app();
+        assert!(app.start_bookmark_edit(9).is_none());
+        assert_eq!(app.editing_bookmark(), None);
+        assert_eq!(app.bookmark_draft(), "");
+    }
+
+    #[test]
+    fn bookmark_pressed_times_the_double_click() {
+        let mut app = renamed_app();
+        // The first press is a single one (the caller navigates); the
+        // second press on the same row, within the window, is the
+        // double (the caller starts the edit).
+        assert!(!app.bookmark_pressed(0));
+        assert!(app.bookmark_pressed(0));
+
+        // The press note reset with the double: the next press starts
+        // a fresh pair.
+        assert!(!app.bookmark_pressed(0));
+
+        // A press on a different row is not the double: it starts its
+        // own pair.
+        assert!(!app.bookmark_pressed(1));
+
+        // Past the window, the pair is stale: the press is a single
+        // one again.
+        app.bookmark_pressed(0);
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        assert!(!app.bookmark_pressed(0));
+    }
+
+    #[test]
+    fn remove_bookmark_keeps_the_editing_row_pointing_at_its_entry() {
+        let mut app = renamed_app();
+        // The editing row keeps its entry as an earlier row goes away.
+        app.start_bookmark_edit(1).expect("the second entry");
+        app.remove_bookmark(0).expect("the first entry");
+        assert_eq!(app.editing_bookmark(), Some(0));
+        assert_eq!(app.user_bookmarks()[0].title, "Page 2");
+
+        // Removing the editing row itself ends the edit, its draft
+        // with it.
+        app.remove_bookmark(0).expect("the editing entry");
+        assert_eq!(app.editing_bookmark(), None);
+        assert_eq!(app.bookmark_draft(), "");
     }
 }
