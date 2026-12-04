@@ -425,6 +425,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An unknown key inside a file is silently skipped (serde's
+    /// derive, no `deny_unknown_fields`): the file still parses and
+    /// its present fields are unchanged — the drift behavior pinned
+    /// by tasks/done/089.md's corrected note.
+    #[test]
+    fn load_ignores_unknown_keys_in_a_file() {
+        let dir = fixture_config_dir("unknown-keys");
+        write_dark_theme(
+            &dir,
+            &[(
+                "accent",
+                &format!(
+                    "( base: {}, hover: {}, futuristic_glow: {}, label: \"drift\" )",
+                    tuple(0.4, 0.5, 0.6, 1.0),
+                    tuple(0.3, 0.4, 0.5, 1.0),
+                    tuple(1.0, 1.0, 1.0, 1.0),
+                ),
+            )],
+        );
+
+        let theme = load(&dir).expect("the file still loads with unknown keys");
+        let accent = theme.accent.expect("the accent file parsed");
+        assert_eq!(
+            accent.base,
+            color(0.4, 0.5, 0.6, 1.0),
+            "a present field is untouched by the unknown keys"
+        );
+        assert_eq!(
+            accent.hover,
+            color(0.3, 0.4, 0.5, 1.0),
+            "the other present field is untouched too"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn load_parses_the_layer_containers() {
         let dir = fixture_config_dir("containers");
