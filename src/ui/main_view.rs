@@ -12,12 +12,12 @@ use iced::widget::canvas::{Canvas, Program};
 use iced::widget::container::Container;
 use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
-use iced::widget::{Column, Stack, canvas, text};
+use iced::widget::{Column, Stack, canvas};
 use iced::{Alignment, ContentFit, Element, Event, Point, Rectangle, Size, Vector};
 
 use crate::core::search::Match;
 
-use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_style};
+use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_style, text};
 
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.

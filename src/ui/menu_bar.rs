@@ -7,12 +7,13 @@
 use std::path::{Path, PathBuf};
 
 use iced::widget::button::Style as ButtonStyle;
+use iced::widget::text::Text;
 use iced::widget::tooltip::Position;
-use iced::widget::{Button, Container, Row, Space, TextInput, button, container, text, tooltip};
-use iced::{Alignment, Background, Color, Length, Padding};
+use iced::widget::{Button, Container, Row, Space, TextInput, button, container, tooltip};
+use iced::{Alignment, Background, Border, Color, Length, Padding, Shadow};
 use iced_aw::menu::{DrawPath, Item, Menu, MenuBar};
 
-use super::{App, HIGHLIGHT_COLOR, SearchStep, Zoom, pane_style};
+use super::{App, HIGHLIGHT_COLOR, SearchStep, Zoom, pane_style, text};
 
 /// The [`Id`](iced::widget::Id) of the search field, used to command a
 /// focus when the search opens.
@@ -179,7 +180,7 @@ fn file_menu<'a, M: 'a + Clone>(
 /// its height with the label centered (the button lays its content
 /// top-left).
 fn file_menu_row<'a, M: 'a + Clone>(
-    label: text::Text<'a>,
+    label: Text<'a>,
     on_press: M,
 ) -> button::Button<'a, M, iced::Theme, iced::Renderer> {
     button(label)
@@ -190,25 +191,36 @@ fn file_menu_row<'a, M: 'a + Clone>(
 }
 
 /// The dropdown rows' style (task 087): the bar's secondary button with
-/// its at-rest fill removed — fill-less rows, the neutral secondary
-/// hover and press fills on interaction. The menu's own `path` fill never
-/// covers plain rows (it tracks the open submenu's path only), so the
-/// row's hover fill comes from its own style. At rest the fill is gone,
-/// so the label drops back to the theme's text color (the secondary
-/// style's `text_color` is derived for readability on the secondary base
-/// fill — near-black, unreadable on the dark panel once that fill is
-/// removed); on hover/press the light secondary fill is back, so the
-/// style's Pair-derived dark text is kept there.
+/// its at-rest fill removed — fill-less rows, the hover and press fills
+/// on interaction. The menu's own `path` fill never covers plain rows
+/// (it tracks the open submenu's path only), so the row's hover fill
+/// comes from its own style: the theme's `component.hover` (task 090).
+/// At rest the fill is gone, and the theme's hover token is a mid-dark
+/// gray, so the label uses the theme's light text in both states (the
+/// secondary style's `text_color` is derived for readability on its
+/// light base fill — near-black, below 4.5:1 on both the dark panel and
+/// the mid-dark hover token); the pressed fill stays the secondary's
+/// light base, so its Pair-derived dark text is kept there. The rows'
+/// rounding is the theme's small radius (task 090): the button style has
+/// no radius field, so it rides on the border, which rounds the hover
+/// fill as well.
 fn file_menu_row_style(theme: &iced::Theme, status: iced::widget::button::Status) -> ButtonStyle {
     let base = iced::widget::button::secondary(theme, status);
-    match status {
+    let mut style = match status {
         iced::widget::button::Status::Active => ButtonStyle {
             background: None,
             text_color: theme.extended_palette().background.base.text,
             ..base
         },
+        iced::widget::button::Status::Hovered => ButtonStyle {
+            background: Some(Background::Color(super::theme::tokens().menu_hover)),
+            text_color: theme.extended_palette().background.base.text,
+            ..base
+        },
         _ => base,
-    }
+    };
+    style.border.radius = super::theme::tokens().menu_radius.into();
+    style
 }
 
 /// The dropdown's 1 px divider between groups (task 087): a plain item
@@ -223,18 +235,27 @@ fn menu_divider<'a, M: 'a + Clone>() -> Item<'a, M, iced::Theme, iced::Renderer>
 }
 
 /// The ⋮ dropdown's style (task 087): COSMIC-style — the panel is one
-/// step lighter than the bar it drops from (`MENU_PANEL_COLOR`), and the
+/// step lighter than the bar it drops from (`MENU_PANEL_COLOR`), the
 /// `path` fill — the quad the menu paints over the ⋮ trigger while the
 /// menu is open — is the pane's neutral highlight chip, not the accent
 /// tint the default class derives (the secondary hover gray the rows use
-/// would swallow the light ⋮ glyph). Everything else keeps the default
-/// class: the 8 px panel radius, the 10 px blur shadow, the 6 px hover
-/// radius, and the palette background as the bar (trigger) background.
+/// would swallow the light ⋮ glyph), and the panel is outlined with the
+/// theme's 1 px `divider` instead of the class's 10 px blur shadow
+/// (task 090) — COSMIC panels carry no shadow. Everything else keeps the
+/// default class: the 8 px panel radius, the 6 px hover radius, and the
+/// palette background as the bar (trigger) background.
 fn file_menu_style(theme: &iced::Theme, status: iced_aw::style::Status) -> iced_aw::menu::Style {
+    let base = iced_aw::menu::primary(theme, status);
     iced_aw::menu::Style {
         menu_background: Background::Color(MENU_PANEL_COLOR),
+        menu_border: Border {
+            width: 1.0,
+            color: super::theme::tokens().menu_divider,
+            ..base.menu_border
+        },
+        menu_shadow: Shadow::default(),
         path: Background::Color(HIGHLIGHT_COLOR),
-        ..iced_aw::menu::primary(theme, status)
+        ..base
     }
 }
 
@@ -330,6 +351,7 @@ fn jump_field<'a, M: 'a + Clone>(
 ) -> TextInput<'a, M> {
     let value = app.jump_field_text();
     TextInput::new(JUMP_PLACEHOLDER, &value)
+        .font(super::theme::tokens().font)
         .id(jump_field_id())
         .width(JUMP_FIELD_WIDTH)
         .on_input(on_jump_input)
@@ -398,6 +420,7 @@ fn open_search<'a, M: 'a + Clone>(
         .push(zoom_buttons(zoom, on_zoom))
         .push(
             TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
+                .font(super::theme::tokens().font)
                 .id(search_field_id())
                 .width(SEARCH_FIELD_WIDTH)
                 .on_input(on_input),
@@ -516,7 +539,7 @@ const JUMP_PLACEHOLDER: &str = "Go to page…";
 
 #[cfg(test)]
 mod tests {
-    use super::{file_name, jump_field_id, search_field_id};
+    use super::{file_menu_row_style, file_menu_style, file_name, jump_field_id, search_field_id};
     use std::path::Path;
 
     #[test]
@@ -539,5 +562,51 @@ mod tests {
         // The tests find the field by this exact id: repeated calls must
         // return the same id.
         assert_eq!(jump_field_id(), jump_field_id());
+    }
+
+    /// The dropdown panel is outlined with the theme's 1 px divider and
+    /// carries no shadow (task 090): COSMIC panels have no blur.
+    #[test]
+    fn file_menu_panel_is_outlined_without_a_shadow() {
+        let style = file_menu_style(&iced::Theme::Dark, iced_aw::style::Status::Active);
+        assert_eq!(style.menu_border.width, 1.0, "the 1 px panel outline");
+        assert_eq!(
+            style.menu_border.color,
+            crate::ui::theme::tokens().menu_divider,
+            "the theme's divider is the outline color"
+        );
+        assert_eq!(style.menu_shadow, iced::Shadow::default(), "no shadow");
+    }
+
+    /// The dropdown rows hover with the theme's `component.hover` fill
+    /// and the theme's light text on it (the secondary's Pair-derived
+    /// dark text is below 4.5:1 on the mid-dark token), keep their
+    /// fill-less at rest, and are rounded at the theme's small radius
+    /// (task 090).
+    #[test]
+    fn file_menu_rows_hover_with_the_theme_token_and_radius() {
+        let theme = iced::Theme::Dark;
+        let hover = file_menu_row_style(&theme, iced::widget::button::Status::Hovered);
+        assert_eq!(
+            hover.background,
+            Some(iced::Background::Color(
+                crate::ui::theme::tokens().menu_hover
+            )),
+            "the theme's component hover is the row fill"
+        );
+        assert_eq!(
+            hover.text_color,
+            theme.extended_palette().background.base.text,
+            "the light text keeps the label readable on the token"
+        );
+        let at_rest = file_menu_row_style(&theme, iced::widget::button::Status::Active);
+        assert!(at_rest.background.is_none(), "the at-rest row is fill-less");
+        for style in [hover, at_rest] {
+            assert_eq!(
+                style.border.radius,
+                crate::ui::theme::tokens().menu_radius.into(),
+                "the theme's small radius rounds the row"
+            );
+        }
     }
 }

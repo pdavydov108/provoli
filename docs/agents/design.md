@@ -39,6 +39,8 @@ All surfaces are neutral grays. Values and their defining constants:
 | `CURRENT_THUMBNAIL_NUMBER_COLOR` | `#e0e0e0` | Current page number | `src/ui/left_view.rs` |
 | `TAB_ACTIVE_TEXT_COLOR` | `#e0e0e0` (alias of the above) | Active mode-tab glyph | `src/ui/left_view.rs` |
 | `HIGHLIGHT_COLOR` (search) | `rgba(255, 255, 0, 0.5)` | Search match highlights, main pane (a private const of the same name, distinct from the pane's gray chip above) | `src/ui/main_view.rs` |
+| File-menu panel border (task 090) | theme token: the `primary` container's `divider` (fallback `HIGHLIGHT_COLOR`) | The ⋮ dropdown's 1 px outline — the built-in 10 px blur shadow is dropped | `src/ui/theme.rs` (`theme::Tokens`) |
+| File-menu row hover (task 090) | theme token: the `primary` container's `component.hover` (fallback `HIGHLIGHT_COLOR`) | The ⋮ dropdown rows' hover fill (the pressed fill stays the secondary's) | `src/ui/theme.rs` (`theme::Tokens`) |
 
 **Chrome — custom theme (task 080):** the app sets a custom iced `Theme`
 (`src/ui/theme.rs`, loaded once at boot), so the window background, all
@@ -62,8 +64,13 @@ render from it instead of iced's blue-purple default. Two sources:
   "Open Sans" — the v1 files carry no font file) — into iced-free
   structs in `core::cosmic` (RON-parsed via `ron`; a missing or
   unparseable file leaves its part `None`/default). The palette
-  mapping above still consumes only background + accent; the rest
-  is data for task 090 (theme font, menu border/hover).
+  mapping above consumes background + accent; task 090 consumes the
+  rest of the set the UI needs — the interface font (Type) and the
+  file menu's panel border color (`primary` container's `divider`),
+  row hover fill (`primary` container's `component.hover`) and row
+  radius (`radius_s`) — resolved once into `theme::Tokens`
+  (`src/ui/theme.rs`), with the built-in `HIGHLIGHT_COLOR` / no
+  rounding fallback while the theme or its part is absent.
 
 **Button style — one accent action per view (task 086):** the palette
 primary (the system accent) is reserved for the view's single main
@@ -78,7 +85,11 @@ the accent: case-matching on carries the pane's neutral
 
 ## Type
 
-- Font: iced default (system fonts via fontdb).
+- Font: the theme font (task 090): the loaded COSMIC theme's
+  `FontConfig` — "Open Sans" regular on the reference machine (the v1
+  files carry no font file, so the COSMIC default) — baked into every
+  text via the `text()` helper (`src/ui/mod.rs`) and set on both text
+  inputs via `TextInput::font` (`src/ui/menu_bar.rs`).
 - Base text size: iced default 16 px.
 - Fixed sizes in use:
 
@@ -113,6 +124,7 @@ the accent: case-matching on carries the pane's neutral
 | `ROW_SPACING` | 4 px | Properties rows |
 | `DOTS_PADDING_X` / `DOTS_PADDING_Y` | 6 px / 14 px | File-menu trigger click zone (task 088 splits the 14 px vertically as 6 / 22 around `DOTS_INK_NUDGE` 8 px — per-axis sums unchanged, zone unchanged) |
 | `FILE_MENU_WIDTH` / `FILE_MENU_SPACING` | 200 px / 5 px | Dropdown |
+| File-menu row radius (task 090) | theme token: `radius_s` (8 px on the reference machine; 0 while the theme is absent) | The ⋮ dropdown rows' rounding (the button style has no radius field, so it rides on the border) |
 
 Fixed element widths: search field 200 px, jump-to-page field 120 px,
 properties panel 360 px (labels 90 px). Left pane: default 160 px, minimum
@@ -134,7 +146,7 @@ scale-label button showing the current scale as a whole percentage
 button when closed;
 field + `Aa` case toggle + `‹` `›` step + `×` close when open · jump-to-page
 field, right-aligned, mirrors `current / total`, placeholder
-"Go to page…" (task 082). The bar's buttons are neutral (secondary) except the Search toggle, which keeps the accent (primary) — one accent action per view; the search's `Aa` carries a neutral `HIGHLIGHT_COLOR` chip while case-matching is on (task 086). The ⋮ dropdown is COSMIC-style (task 087): the panel is `MENU_PANEL_COLOR` — one step lighter than the bar it drops from — with fill-less ~38 px rows (the theme's light text at rest; the Pair-derived dark text on the light hover/press fill), a 1 px `#3a3a3a` divider (the pane's `HIGHLIGHT_COLOR` chip, `src/ui/mod.rs`) between the "Open file…" / recents / "Document properties…" groups, and a neutral fill on the hovered row (`palette.secondary.strong`) and the pressed row (`secondary.base`) — both light gray, each with the Pair-derived dark text; while the menu is open the ⋮ trigger itself carries a neutral `HIGHLIGHT_COLOR` chip.
+"Go to page…" (task 082). The bar's buttons are neutral (secondary) except the Search toggle, which keeps the accent (primary) — one accent action per view; the search's `Aa` carries a neutral `HIGHLIGHT_COLOR` chip while case-matching is on (task 086). The ⋮ dropdown is COSMIC-style (task 087): the panel is `MENU_PANEL_COLOR` — one step lighter than the bar it drops from — outlined by a 1 px border in the theme's `divider` color and carrying no shadow (task 090; the built-in 10 px blur shadow is dropped), with fill-less ~38 px rows rounded at the theme's `radius_s` (task 090; the theme's light text at rest and on the hover fill — the hover token is a mid-dark gray, so the Pair-derived dark text is below 4.5:1 on it — and the Pair-derived dark text on the pressed fill, which stays light), a 1 px `#3a3a3a` divider (the pane's `HIGHLIGHT_COLOR` chip, `src/ui/mod.rs`) between the "Open file…" / recents / "Document properties…" groups, and a fill on the hovered row — the theme's `component.hover` (task 090) — and the pressed row (`secondary.base`), with the light theme text and the Pair-derived dark text respectively; while the menu is open the ⋮ trigger itself carries a neutral `HIGHLIGHT_COLOR` chip.
 
 **Left pane** (160 px default): mode-tabs row with three equal-width tabs —
 `▦` Pages, `★` Bookmarks, `☰` Outline; the active tab gets the `#3a3a3a`
@@ -257,4 +269,7 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
      groups.~~ — fixed by task 087 (the dropdown keeps the iced_aw
     `MenuBar`; `src/ui/menu_bar.rs` styles the panel `MENU_PANEL_COLOR`,
     the rows fill-less with the bar's secondary hover gray on hover, and
-    1 px dividers separate the groups).
+    1 px dividers separate the groups); the border/shadow half — the
+    panel's 1 px `divider`-colored outline with no shadow, the token
+    hover fill and the `radius_s` row rounding — is closed by
+    task 090.

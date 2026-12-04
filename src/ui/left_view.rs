@@ -17,11 +17,11 @@ use iced::widget::container::Container;
 use iced::widget::image::Image;
 use iced::widget::scrollable::{Scrollable, Viewport};
 use iced::widget::tooltip::Position;
-use iced::widget::{Row, column, row, space, text, tooltip};
+use iced::widget::{Row, column, row, space, tooltip};
 
 use super::{
     BOOKMARK_SPACING, LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT,
-    THUMBNAIL_SPACING, ThumbnailState, pane_style,
+    THUMBNAIL_SPACING, ThumbnailState, pane_style, text,
 };
 
 /// The fill of a pending thumbnail's loading indicator: the same light

@@ -18,11 +18,12 @@ use iced::advanced::widget::Operation;
 use iced::advanced::widget::tree::{self, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
 use iced::widget::tooltip::Position;
-use iced::widget::{Column, Container, MouseArea, Row, Space, button, text, tooltip};
+use iced::widget::{Column, Container, MouseArea, Row, Space, button, tooltip};
 use iced::{Alignment, Color, Element, Event, Length, Point, Rectangle, Size, Vector};
 
 use super::menu_bar;
 use super::pane_style;
+use super::text;
 use crate::core::properties::Properties;
 
 /// The document-properties popup: `content` wrapped so that, while

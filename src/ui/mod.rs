@@ -18,6 +18,7 @@ use std::sync::Arc;
 use iced::widget::container;
 use iced::widget::image::Handle;
 use iced::widget::pane_grid;
+use iced::widget::text::{IntoFragment, Text};
 use iced::widget::{Column, column};
 use iced::{Background, Color, Length};
 
@@ -1766,6 +1767,12 @@ pub(crate) fn pane_style(color: Color) -> container::Style {
         background: Some(Background::Color(color)),
         ..container::Style::default()
     }
+}
+
+/// Text in the interface font (task 090): iced's text widget with the
+/// theme's font baked in, so call sites don't repeat it.
+pub(crate) fn text<'a>(content: impl IntoFragment<'a>) -> Text<'a> {
+    iced::widget::text(content).font(theme::tokens().font)
 }
 
 /// The (width, height) in pixels of every page at `scale`, for the pane
