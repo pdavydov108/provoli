@@ -1434,21 +1434,33 @@ fn ui_mode_tabs_switch_modes() {
 }
 
 /// Opening a file records it in the recents, the file menu lists the
-/// recents (task 065), and pressing a listed file reopens it.
+/// recents (task 065) in the "Recents" submenu, which opens on cursor
+/// hover (task 093), and pressing a listed file reopens it.
 #[test]
 fn ui_recents_roundtrip() {
     let sample = harness::fixtures_dir().join("sample.pdf");
     let bookmarks = harness::fixtures_dir().join("bookmarks.pdf");
 
-    // Booting records the file: the file menu lists it.
+    // Booting records the file: the file menu's Recents submenu lists
+    // it, and only after the submenu is opened on hover — the recents
+    // are not rows of the file menu itself. (The other direction — the
+    // recent absent while the submenu is closed — cannot be asserted
+    // with `find`: iced_aw 0.14.1's menu overlay builds the submenu's
+    // state tree lazily and its `operate` panics on the closed one;
+    // see the task's Notes.)
     let mut harness = harness::Harness::boot("sample.pdf");
     assert_eq!(file_names(harness.app.recents()), ["sample.pdf"]);
     {
         let mut sim = harness::view_simulator(&harness.app);
         sim.click("⋮").expect("the file menu's trigger");
         assert!(
+            sim.find("Recents").is_ok(),
+            "the recents are grouped behind the Recents row"
+        );
+        open_recents(&mut sim);
+        assert!(
             sim.find("sample.pdf").is_ok(),
-            "the file menu lists the open file"
+            "hovering the row opens the submenu"
         );
     }
 
@@ -1471,6 +1483,7 @@ fn ui_recents_roundtrip() {
     {
         let mut sim = harness::view_simulator(&harness.app);
         sim.click("⋮").expect("the file menu's trigger");
+        open_recents(&mut sim);
         assert!(sim.find("bookmarks.pdf").is_ok());
         assert!(sim.find("sample.pdf").is_ok());
     }
@@ -1480,6 +1493,7 @@ fn ui_recents_roundtrip() {
     // the front again.
     let mut sim = harness::view_simulator(&harness.app);
     sim.click("⋮").expect("the file menu's trigger");
+    open_recents(&mut sim);
     sim.click("sample.pdf").expect("the listed file");
     let messages = sim.into_messages().collect::<Vec<_>>();
     let [Message::FileChosen { path }] = messages.as_slice() else {
@@ -1540,10 +1554,11 @@ fn ui_recents_cap() {
         ]
     );
 
-    // The file menu (task 065) shows exactly those: the evicted files
-    // are gone.
+    // The file menu's Recents submenu (tasks 065/093) shows exactly
+    // those: the evicted files are gone.
     let mut sim = harness::view_simulator(&harness.app);
     sim.click("⋮").expect("the file menu's trigger");
+    open_recents(&mut sim);
     for name in [
         "recent-6.pdf",
         "recent-5.pdf",
@@ -1564,6 +1579,37 @@ fn ui_recents_cap() {
 
     // Leave no copies behind: the next run removes this dir first anyway.
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Task 093: with no recents, the ⋮ menu has no "Recents" row (and no
+/// divider for it) — "Open file…" is the only entry while no document
+/// is open.
+#[test]
+fn ui_recents_row_absent_without_recents() {
+    // Boot with the (per-test) recents store removed: an app without a
+    // document and without recents.
+    let _home = harness::HomeGuard::new();
+    let _ = std::fs::remove_file(harness::recents_file());
+    let (app, _task) = app::boot();
+    let mut sim = harness::view_simulator(&app);
+    sim.click("⋮").expect("the file menu's trigger");
+    assert!(sim.find("Open file…").is_ok(), "the menu still opens");
+    assert!(sim.find("Recents").is_err(), "no recents, no Recents row");
+}
+
+/// Task 093: point at the "Recents" row's center and fire the cursor
+/// move that opens its submenu — iced_aw runs `try_open_menu` on
+/// `CursorMoved` while the menu is open — leaving the cursor there.
+/// The menu must already be open.
+fn open_recents(sim: &mut Simulator<'_, Message>) {
+    let row = sim.find("Recents").expect("the Recents row");
+    let Some(center) = row.visible_bounds().map(|bounds| bounds.center()) else {
+        panic!("the Recents row is visible")
+    };
+    sim.point_at(center);
+    sim.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: center,
+    })]);
 }
 
 /// Task 059: the menu bar's zoom buttons change the main pane's render
@@ -2075,12 +2121,14 @@ fn file_menu_recent_opens_the_file() {
     let sample = harness::fixtures_dir().join("sample.pdf");
     harness.app.record_recent(&harness::recents_file(), &sample);
 
-    // Open the file menu and press the recent entry: it reports exactly
-    // the open message naming that file — nothing else, the trigger's
-    // own press reports no message.
+    // Open the file menu, hover the Recents row open (task 093), and
+    // press the recent entry: it reports exactly the open message
+    // naming that file — nothing else, the trigger's own press reports
+    // no message.
     let messages: Vec<Message> = {
         let mut sim = harness::view_simulator(&harness.app);
         sim.click("⋮").expect("the file menu's trigger");
+        open_recents(&mut sim);
         sim.click("sample.pdf").expect("the recent entry");
         sim.into_messages().collect()
     };

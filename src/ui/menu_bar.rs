@@ -103,14 +103,17 @@ pub fn menu_bar<'a, M: 'a + Clone>(
 }
 
 /// The three-dots file menu (task 065): the ⋮ trigger in the top-left,
-/// whose dropdown holds "Open file…", the recent files (newest first),
-/// and — while a document is open — "Document properties…" (task 066).
+/// whose dropdown holds "Open file…", the recent files (newest first)
+/// in a "Recents" submenu that opens on cursor hover (task 093), and —
+/// while a document is open — "Document properties…" (task 066).
 /// `on_open` reports "Open file…"; `on_recent` reports a pressed recent
 /// entry; `on_properties` reports "Document properties…". The bar keeps
 /// its open/close state in the widget tree (iced_aw 0.14), so the app
-/// holds none; `close_on_item_click(true)` on both levels gives the
+/// holds none; `close_on_item_click(true)` on the menus gives the
 /// standard behavior — a press on an entry closes the menu, and
-/// re-pressing the trigger toggles it.
+/// re-pressing the trigger toggles it (the "Recents" header opts out
+/// with `close_on_click(false)`: it opens its submenu on hover, and a
+/// click on it must not close the dropdown).
 fn file_menu<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
@@ -126,14 +129,35 @@ fn file_menu<'a, M: 'a + Clone>(
     // exists.
     if !app.recents().is_empty() {
         items.push(menu_divider());
-    }
-    // The callback takes the path by value, so each entry's message is
-    // pre-built with its own copy of the PathBuf.
-    for path in app.recents() {
-        items.push(Item::new(file_menu_row(
-            text(file_name(path)),
-            on_recent(path.clone()),
-        )));
+        // The recents live in a submenu behind the "Recents" row (task
+        // 093): iced_aw opens it on a cursor move while the menu is
+        // open (`try_open_menu` on `CursorMoved`) — the usual recents
+        // gesture. `close_on_click(false)`: without it a click on the
+        // header falls through to the menu's `close_on_item_click` and
+        // closes the whole dropdown.
+        items.push(
+            Item::with_menu(
+                recents_header(),
+                // The callback takes the path by value, so each
+                // entry's message is pre-built with its own copy of
+                // the PathBuf.
+                Menu::new(
+                    app.recents()
+                        .iter()
+                        .map(|path| {
+                            Item::new(file_menu_row(
+                                text(file_name(path)),
+                                on_recent(path.clone()),
+                            ))
+                        })
+                        .collect(),
+                )
+                .width(FILE_MENU_WIDTH)
+                .spacing(FILE_MENU_SPACING)
+                .close_on_item_click(true),
+            )
+            .close_on_click(false),
+        );
     }
     // Only with a document open: there is nothing to show otherwise.
     if app.document().is_some() {
@@ -190,11 +214,28 @@ fn file_menu_row<'a, M: 'a + Clone>(
         .width(Length::Fill)
 }
 
+/// The "Recents" submenu's header row (task 093): plain text, not a
+/// button — in iced 0.14 a button without `on_press` is always
+/// `Status::Disabled` and never shows its hover fill. The row chips
+/// through the menu's `path` fill while its submenu is open (the same
+/// chip the ⋮ trigger gets); the submenu opens on the very cursor move
+/// that reaches the row, so the two are indistinguishable in use. The
+/// fill width and padding match `file_menu_row`'s, so the row's height
+/// and label placement agree with the other rows; the text color is
+/// the theme's default, which the rows use explicitly.
+fn recents_header<'a, M: 'a + Clone>() -> Container<'a, M> {
+    Container::new(text(RECENTS_TEXT))
+        .width(Length::Fill)
+        .padding(FILE_MENU_ROW_PADDING)
+}
+
 /// The dropdown rows' style (task 087): the bar's secondary button with
 /// its at-rest fill removed — fill-less rows, the hover and press fills
-/// on interaction. The menu's own `path` fill never covers plain rows
-/// (it tracks the open submenu's path only), so the row's hover fill
-/// comes from its own style: the theme's `component.hover` (task 090).
+/// on interaction. The menu's own `path` fill never covers these button
+/// rows (it tracks the open submenu's path only — the ⋮ trigger and the
+/// "Recents" header, which are plain elements the menu chips itself),
+/// so the row's hover fill comes from its own style: the theme's
+/// `component.hover` (task 090).
 /// At rest the fill is gone, and the theme's hover token is a mid-dark
 /// gray, so the label uses the theme's light text in both states (the
 /// secondary style's `text_color` is derived for readability on its
@@ -237,13 +278,17 @@ fn menu_divider<'a, M: 'a + Clone>() -> Item<'a, M, iced::Theme, iced::Renderer>
 /// The ⋮ dropdown's style (task 087): COSMIC-style — the panel is one
 /// step lighter than the bar it drops from (`MENU_PANEL_COLOR`), the
 /// `path` fill — the quad the menu paints over the ⋮ trigger while the
-/// menu is open — is the pane's neutral highlight chip, not the accent
-/// tint the default class derives (the secondary hover gray the rows use
-/// would swallow the light ⋮ glyph), and the panel is outlined with the
-/// theme's 1 px `divider` instead of the class's 10 px blur shadow
-/// (task 090) — COSMIC panels carry no shadow. Everything else keeps the
-/// default class: the 8 px panel radius, the 6 px hover radius, and the
-/// palette background as the bar (trigger) background.
+/// menu is open, and over the "Recents" header while its submenu is
+/// open (task 093) — is the pane's neutral highlight chip, not the
+/// accent tint the default class derives (the secondary hover gray the
+/// rows use would swallow the light ⋮ glyph), and the panel is outlined
+/// with the theme's 1 px `divider` instead of the class's 10 px blur
+/// shadow (task 090) — COSMIC panels carry no shadow. The `path` chip's
+/// rounding is the theme's small radius (task 090), so it agrees with
+/// the rows' — the default class's 6 px hover radius would mismatch
+/// their 8 px (or the theme's) on the "Recents" header. Everything else
+/// keeps the default class: the 8 px panel radius and the palette
+/// background as the bar (trigger) background.
 fn file_menu_style(theme: &iced::Theme, status: iced_aw::style::Status) -> iced_aw::menu::Style {
     let base = iced_aw::menu::primary(theme, status);
     iced_aw::menu::Style {
@@ -255,6 +300,10 @@ fn file_menu_style(theme: &iced::Theme, status: iced_aw::style::Status) -> iced_
         },
         menu_shadow: Shadow::default(),
         path: Background::Color(HIGHLIGHT_COLOR),
+        path_border: Border {
+            radius: super::theme::tokens().menu_radius.into(),
+            ..base.path_border
+        },
         ..base
     }
 }
@@ -505,6 +554,8 @@ const DOTS_TOOLTIP: &str = "File menu";
 const OPEN_FILE_TEXT: &str = "Open file…";
 /// The "Document properties…" entry's text (task 066).
 const PROPERTIES_TEXT: &str = "Document properties…";
+/// The recents submenu's header row's text (task 093).
+const RECENTS_TEXT: &str = "Recents";
 /// The file menu's dropdown width (task 065): the `Menu`'s default
 /// (`Length::Fill`) resolves against the viewport in a vertical menu,
 /// spanning nearly the whole window.

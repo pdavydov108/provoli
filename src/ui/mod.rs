@@ -2008,8 +2008,9 @@ mod tests {
     #[test]
     fn file_menu_items() {
         // The file menu (task 065) lists "Open file…" and the recent
-        // files — up to 5, newest first. Record 6: the core keeps the
-        // newest 5, and the menu lists exactly those, in order.
+        // files behind the "Recents" row's submenu (task 093) — up to
+        // 5, newest first. Record 6: the core keeps the newest 5, and
+        // the submenu lists exactly those, in order.
         use iced_test::simulator;
 
         let file = temp_file("file-menu-items");
@@ -2051,6 +2052,18 @@ mod tests {
             ui.find("Open file…").is_ok(),
             "the menu opens with Open file…"
         );
+        // Task 093: the recents sit behind the "Recents" row's submenu —
+        // hover the row open before the entries are listed.
+        let center = ui
+            .find("Recents")
+            .expect("the Recents row")
+            .visible_bounds()
+            .map(|bounds| bounds.center())
+            .expect("the Recents row is visible");
+        ui.point_at(center);
+        ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+            position: center,
+        })]);
         // The 5 the core keeps, newest first...
         let mut previous = ui
             .find("newest.pdf")
