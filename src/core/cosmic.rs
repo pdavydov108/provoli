@@ -177,7 +177,7 @@ pub struct FontConfig {
 
 impl FontConfig {
     /// The COSMIC default font family.
-    fn default_family() -> String {
+    pub fn default_family() -> String {
         "Open Sans".to_string()
     }
 

@@ -46,8 +46,8 @@ fn config_dir() -> PathBuf {
 /// static, so the tokens are static.
 pub(crate) struct Tokens {
     /// The interface font: the theme's `FontConfig` family, weight and
-    /// style — the COSMIC default, "Open Sans" regular, while the theme
-    /// (or its font file) is absent.
+    /// style — the core's `FontConfig` default (task 092) while the
+    /// theme (or its font file) is absent.
     pub font: Font,
     /// The file menu's panel border color: the `primary` container's
     /// `divider`, the built-in highlight while the theme (or its
@@ -87,18 +87,15 @@ pub(crate) fn tokens() -> &'static Tokens {
 }
 
 /// The interface font of the loaded theme (task 090): the theme's
-/// `FontConfig` family, weight and style — the COSMIC defaults while
-/// the theme is absent. The family is the one `String` the theme holds
-/// that outlives nothing; the theme is loaded once and never reloaded,
-/// so it is leaked to the `'static` lifetime `Family::Name` needs.
+/// `FontConfig` family, weight and style — the built-in `FontConfig`
+/// (the COSMIC defaults, task 092: the core is the single source for
+/// them) while the theme is absent. The family is the one `String`
+/// the config holds that outlives nothing; the theme is loaded once
+/// and never reloaded, so it is leaked to the `'static` lifetime
+/// `Family::Name` needs.
 fn font_of(theme: Option<&cosmic::CosmicTheme>) -> Font {
-    let Some(theme) = theme else {
-        return Font {
-            family: Family::Name(DEFAULT_FONT_FAMILY),
-            ..Font::DEFAULT
-        };
-    };
-    let config = &theme.font;
+    let default = cosmic::FontConfig::default();
+    let config = theme.map(|theme| &theme.font).unwrap_or(&default);
     Font {
         family: Family::Name(Box::leak(config.family.clone().into_boxed_str())),
         weight: weight_of(config.weight),
@@ -220,11 +217,6 @@ pub(crate) fn color(cosmic: CosmicColor) -> Color {
     Color::from_rgba(cosmic.red, cosmic.green, cosmic.blue, cosmic.alpha)
 }
 
-/// The COSMIC default interface font family (matching
-/// `core::cosmic::FontConfig`'s default): the v1 files carry no font
-/// file on the reference machine, so this is what the UI renders.
-const DEFAULT_FONT_FAMILY: &str = "Open Sans";
-
 /// The built-in dark palette: the grays in docs/agents/design.md — the
 /// pane background, the muted and bright text colors — with a neutral
 /// gray primary, so the chrome that uses it (buttons, inputs) never
@@ -327,12 +319,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Without a theme, the interface font is the COSMIC default:
-    /// "Open Sans", regular weight, upright.
+    /// Without a theme, the interface font is the COSMIC default: the
+    /// core's `FontConfig` default family (no literal here, task 092),
+    /// regular weight, upright.
     #[test]
     fn font_defaults_to_open_sans_without_a_theme() {
         let font = font_of(None);
-        assert_eq!(font.family, Family::Name("Open Sans"), "the default family");
+        assert_eq!(
+            font.family,
+            // The same leak `font_of` performs: the variant holds a
+            // `'static` reference.
+            Family::Name(Box::leak(
+                cosmic::FontConfig::default_family().into_boxed_str(),
+            )),
+            "the family is the core's default"
+        );
         assert_eq!(font.weight, Weight::Normal, "the regular weight");
         assert_eq!(font.style, iced::font::Style::Normal, "the upright style");
     }

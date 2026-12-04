@@ -710,8 +710,10 @@ mod tests {
     /// The dropdown rows hover with the theme's `component.hover` fill
     /// and the theme's light text on it (the secondary's Pair-derived
     /// dark text is below 4.5:1 on the mid-dark token), keep their
-    /// fill-less at rest, and are rounded at the theme's small radius
-    /// (task 090).
+    /// fill-less at rest with the theme's light text, keep the
+    /// secondary's light pressed fill and its Pair-derived dark text,
+    /// and are rounded at the theme's small radius (task 090; the
+    /// full state table pinned, task 092).
     #[test]
     fn file_menu_rows_hover_with_the_theme_token_and_radius() {
         let theme = iced::Theme::Dark;
@@ -730,7 +732,25 @@ mod tests {
         );
         let at_rest = file_menu_row_style(&theme, iced::widget::button::Status::Active);
         assert!(at_rest.background.is_none(), "the at-rest row is fill-less");
-        for style in [hover, at_rest] {
+        assert_eq!(
+            at_rest.text_color,
+            theme.extended_palette().background.base.text,
+            "the light text at rest, as on the hover"
+        );
+        // The pressed arm is the untouched secondary: its light base
+        // fill, with the Pair-derived dark text.
+        let pressed = file_menu_row_style(&theme, iced::widget::button::Status::Pressed);
+        let secondary_base = theme.extended_palette().secondary.base;
+        assert_eq!(
+            pressed.background,
+            Some(iced::Background::Color(secondary_base.color)),
+            "the pressed fill is the secondary's light base"
+        );
+        assert_eq!(
+            pressed.text_color, secondary_base.text,
+            "the Pair-derived dark text stays on the pressed fill"
+        );
+        for style in [hover, at_rest, pressed] {
             assert_eq!(
                 style.border.radius,
                 crate::ui::theme::tokens().menu_radius.into(),
