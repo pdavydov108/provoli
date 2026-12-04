@@ -1,4 +1,5 @@
-//! The top menu bar: the three-dots file menu (task 065), zoom buttons,
+//! The top menu bar: the "File" menu (task 065; the trigger is a text
+//! label and the zoom controls are rows in its dropdown, task 099),
 //! search toggle, search field, next/previous result buttons, and the
 //! jump-to-page field. (The left pane's mode tabs sit at the top of the
 //! left pane, task 069; the search's result indicator floats on the main
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::button::Style as ButtonStyle;
 use iced::widget::text::Text;
 use iced::widget::tooltip::Position;
-use iced::widget::{Button, Container, Row, Space, TextInput, button, container, tooltip};
+use iced::widget::{Button, Container, Row, Space, TextInput, button, tooltip};
 use iced::{Alignment, Background, Border, Color, Length, Padding, Shadow};
 use iced_aw::menu::{DrawPath, Item, Menu, MenuBar};
 
@@ -27,20 +28,13 @@ pub fn jump_field_id() -> iced::widget::Id {
     iced::widget::Id::new("jump-field")
 }
 
-/// The [`Id`](iced::widget::Id) of the file-menu's ⋮ trigger (task 088),
-/// used to find it in the tests.
-pub fn dots_trigger_id() -> iced::widget::Id {
-    iced::widget::Id::new("file-menu-trigger")
-}
-
-/// The top menu bar: the three-dots file menu (task 065), the zoom
-/// buttons, the search controls, and — right-aligned — the
-/// jump-to-page field. `zoom` is the main pane's current scale, shown as
-/// the zoom cluster's scale label (task 083); `on_open` reports the file
-/// menu's "Open file…" entry; `on_recent` reports a pressed recent
-/// entry; `on_properties` reports the file menu's "Document
-/// properties…" entry (task 066); `on_zoom` reports the main pane's
-/// `+`/`−`/scale buttons (task 059); `on_toggle` reports the search open
+/// The top menu bar: the "File" menu (task 065; task 099), the search
+/// controls, and — right-aligned — the jump-to-page field. `on_open`
+/// reports the file menu's "Open file…" entry; `on_recent` reports a
+/// pressed recent entry; `on_properties` reports the file menu's
+/// "Document properties…" entry (task 066); `on_zoom` reports the
+/// file menu's zoom rows (task 099 moved them out of the bar; the
+/// zooming itself is task 059's); `on_toggle` reports the search open
 /// and close buttons;
 /// `on_input` reports the field's text on every change; `on_step`
 /// reports the next/previous result buttons; `on_case_sensitive`
@@ -56,7 +50,6 @@ pub fn dots_trigger_id() -> iced::widget::Id {
 )]
 pub fn menu_bar<'a, M: 'a + Clone>(
     app: &'a App,
-    zoom: f32,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
@@ -71,7 +64,6 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     let controls = if app.search().is_open() {
         open_search(
             app,
-            zoom,
             on_open,
             on_recent,
             on_properties,
@@ -86,7 +78,6 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     } else {
         closed_search(
             app,
-            zoom,
             on_open,
             on_recent,
             on_properties,
@@ -102,23 +93,26 @@ pub fn menu_bar<'a, M: 'a + Clone>(
         .style(|_| pane_style(BAR_COLOR))
 }
 
-/// The three-dots file menu (task 065): the ⋮ trigger in the top-left,
-/// whose dropdown holds "Open file…", the recent files (newest first)
-/// in a "Recents" submenu that opens on cursor hover (task 093), and —
-/// while a document is open — "Document properties…" (task 066).
-/// `on_open` reports "Open file…"; `on_recent` reports a pressed recent
-/// entry; `on_properties` reports "Document properties…". The bar keeps
-/// its open/close state in the widget tree (iced_aw 0.14), so the app
-/// holds none; `close_on_item_click(true)` on the menus gives the
-/// standard behavior — a press on an entry closes the menu, and
-/// re-pressing the trigger toggles it (the "Recents" header opts out
-/// with `close_on_click(false)`: it opens its submenu on hover, and a
-/// click on it must not close the dropdown).
+/// The "File" menu (task 065): the "File" text label at the bar's left
+/// end — COSMIC Files' top-row convention, replacing the ⋮ icon (task
+/// 099), whose dropdown holds "Open file…", the recent files (newest
+/// first) in a "Recents" submenu that opens on cursor hover (task 093),
+/// — while a document is open — "Document properties…" (task 066), and
+/// the zoom rows (task 099 moved them out of the bar). `on_open`
+/// reports "Open file…"; `on_recent` reports a pressed recent entry;
+/// `on_properties` reports "Document properties…"; `on_zoom` reports
+/// the zoom rows. The bar keeps its open/close state in the widget
+/// tree (iced_aw 0.14), so the app holds none; `close_on_item_click(true)`
+/// on the menus gives the standard behavior — a press on an entry
+/// closes the menu, and re-pressing the trigger toggles it (the
+/// "Recents" header opts out with `close_on_click(false)`: it opens its
+/// submenu on hover, and a click on it must not close the dropdown).
 fn file_menu<'a, M: 'a + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
+    on_zoom: impl Fn(Zoom) -> M + 'a,
 ) -> MenuBar<'a, M, iced::Theme, iced::Renderer> {
     // The rows are fill-less (task 087): no accent chrome of their own,
     // a neutral fill only while hovered or pressed (see
@@ -168,24 +162,15 @@ fn file_menu<'a, M: 'a + Clone>(
             on_properties(),
         )));
     }
+    // The zoom group (task 099): the main pane's zoom controls moved
+    // out of the bar into the menu. It is always present and always
+    // last, so the leading divider is unconditional.
+    items.extend(zoom_group_items(on_zoom));
     // The trigger is plain text, not a button: a button without `on_press`
     // renders disabled, and the bar itself handles the trigger's press.
-    // The trigger is icon-only, so its tooltip names it (task 085).
+    // It is the "File" label (task 099), so it needs no tooltip.
     MenuBar::new(vec![Item::with_menu(
-        tooltip(
-            container(text(DOTS).size(DOTS_SIZE))
-                // task 088: the vertical padding is split asymmetrically,
-                // lifting the glyph's line box (and with it the ink) to
-                // the zone's center — see `DOTS_INK_NUDGE`.
-                .padding(
-                    Padding::new(DOTS_PADDING_X)
-                        .top(DOTS_PADDING_Y - DOTS_INK_NUDGE)
-                        .bottom(DOTS_PADDING_Y + DOTS_INK_NUDGE),
-                )
-                .id(dots_trigger_id()),
-            text(DOTS_TOOLTIP),
-            Position::Top,
-        ),
+        text(FILE_MENU_LABEL),
         Menu::new(items)
             .width(FILE_MENU_WIDTH)
             .spacing(FILE_MENU_SPACING)
@@ -194,11 +179,26 @@ fn file_menu<'a, M: 'a + Clone>(
     )])
     .style(file_menu_style)
     // `Backdrop` makes the menu paint the style's `path` fill over the
-    // ⋮ trigger while the menu is open (the default `FakeHovering` paints
-    // no trigger quad; for the plain rows the fill comes from their own
-    // style — the menu's `path` tracks the open submenu's path only).
+    // "File" label while the menu is open (the default `FakeHovering`
+    // paints no trigger quad; for the plain rows the fill comes from
+    // their own style — the menu's `path` tracks the open submenu's path
+    // only).
     .draw_path(DrawPath::Backdrop)
     .close_on_item_click(true)
+}
+
+/// The zoom group's items (task 099): the divider plus the main
+/// pane's zoom rows — "Zoom in" / "Zoom out" / "Reset zoom to 100%" —
+/// as flat rows in the menu. `on_zoom` reports a pressed row.
+fn zoom_group_items<'a, M: 'a + Clone>(
+    on_zoom: impl Fn(Zoom) -> M + 'a,
+) -> Vec<Item<'a, M, iced::Theme, iced::Renderer>> {
+    vec![
+        menu_divider(),
+        Item::new(file_menu_row(text(ZOOM_IN_TEXT), on_zoom(Zoom::In))),
+        Item::new(file_menu_row(text(ZOOM_OUT_TEXT), on_zoom(Zoom::Out))),
+        Item::new(file_menu_row(text(ZOOM_RESET_TEXT), on_zoom(Zoom::Reset))),
+    ]
 }
 
 /// One of the dropdown's rows (task 087): a button spanning the menu's
@@ -229,12 +229,12 @@ fn file_menu_row<'a, M: 'a + Clone>(
 /// button — in iced 0.14 a button without `on_press` is always
 /// `Status::Disabled` and never shows its hover fill. The row chips
 /// through the menu's `path` fill while its submenu is open (the same
-/// chip the ⋮ trigger gets); the submenu opens on the very cursor move
-/// that reaches the row, so the two are indistinguishable in use. The
-/// row's geometry matches `file_menu_row`'s (task 097: 36 px, the 14 px
-/// label centered by the row), so its height and label placement agree
-/// with the other rows; the text color is the theme's default, which
-/// the rows use explicitly. The row ends in the right-aligned ▶
+/// chip the "File" label gets); the submenu opens on the very cursor
+/// move that reaches the row, so the two are indistinguishable in use.
+/// The row's geometry matches `file_menu_row`'s (task 097: 36 px, the
+/// 14 px label centered by the row), so its height and label placement
+/// agree with the other rows; the text color is the theme's default,
+/// which the rows use explicitly. The row ends in the right-aligned ▶
 /// submenu indicator (task 097) — the established Unicode glyph
 /// convention for COSMIC's `pan-end-symbolic` icon — in the theme's
 /// text color at 75 % alpha (COSMIC's keybinds' muted tone).
@@ -274,10 +274,10 @@ fn recents_arrow_color() -> Color {
 /// The dropdown rows' style (task 087): the bar's secondary button with
 /// its at-rest fill removed — fill-less rows, the hover and press fills
 /// on interaction. The menu's own `path` fill never covers these button
-/// rows (it tracks the open submenu's path only — the ⋮ trigger and the
-/// "Recents" header, which are plain elements the menu chips itself),
-/// so the row's hover fill comes from its own style: the theme's
-/// `component.hover` (task 090).
+/// rows (it tracks the open submenu's path only — the "File" label and
+/// the "Recents" header, which are plain elements, so the menu chips
+/// them itself), and the row's hover fill comes from its own style:
+/// the theme's `component.hover` (task 090).
 /// At rest the fill is gone, and the theme's hover token is a mid-dark
 /// gray, so the label uses the theme's light text in both states (the
 /// secondary style's `text_color` is derived for readability on its
@@ -317,13 +317,14 @@ fn menu_divider<'a, M: 'a + Clone>() -> Item<'a, M, iced::Theme, iced::Renderer>
     )
 }
 
-/// The ⋮ dropdown's style (task 087): COSMIC-style — the panel is one
-/// step lighter than the bar it drops from (`MENU_PANEL_COLOR`), the
-/// `path` fill — the quad the menu paints over the ⋮ trigger while the
-/// menu is open, and over the "Recents" header while its submenu is
-/// open (task 093) — is the pane's neutral highlight chip, not the
-/// accent tint the default class derives (the secondary hover gray the
-/// rows use would swallow the light ⋮ glyph), and the panel is outlined
+/// The "File" dropdown's style (task 087): COSMIC-style — the panel is
+/// one step lighter than the bar it drops from (`MENU_PANEL_COLOR`),
+/// the `path` fill — the quad the menu paints over the "File" label
+/// while the menu is open, and over the "Recents" header while its
+/// submenu is open (task 093) — is the pane's neutral highlight chip,
+/// not the accent tint the default class derives (the secondary hover
+/// gray the rows use would clash with the bar's text), and the panel is
+/// outlined
 /// with the theme's 1 px `divider` instead of the class's 10 px blur
 /// shadow (task 090) — COSMIC panels carry no shadow. The `path` chip's
 /// rounding is the theme's small radius (task 090), so it agrees with
@@ -392,43 +393,6 @@ fn case_toggle_style(
     }
 }
 
-/// The main pane's zoom buttons (task 059): `+` grows the scale by a
-/// step, `−` shrinks it, and the third button resets it. The third
-/// button's label is the current scale as a whole percentage (task 083) —
-/// `200%` at the default, `225%` after a zoom-in — so the scale is no
-/// longer invisible; pressing it keeps the reset behavior. The left pane
-/// never zooms.
-fn zoom_buttons<'a, M: 'a + Clone>(zoom: f32, on_zoom: impl Fn(Zoom) -> M + 'a) -> Row<'a, M> {
-    // The scale is always a whole multiple of 25 % (step 0.25, min 0.5),
-    // so no rounding is needed. The buttons are icon-only, so their
-    // tooltips name them (task 085); zooming is a complementary action, so
-    // they read neutral (secondary), not the accent (task 086).
-    Row::new()
-        .push(tooltip(
-            button(text("+"))
-                .on_press(on_zoom(Zoom::In))
-                .style(iced::widget::button::secondary),
-            text("Zoom in"),
-            Position::Top,
-        ))
-        .push(tooltip(
-            button(text("−"))
-                .on_press(on_zoom(Zoom::Out))
-                .style(iced::widget::button::secondary),
-            text("Zoom out"),
-            Position::Top,
-        ))
-        .push(tooltip(
-            button(text(format!("{:.0}%", zoom * 100.0)))
-                .on_press(on_zoom(Zoom::Reset))
-                .style(iced::widget::button::secondary),
-            text("Reset zoom to 100%"),
-            Position::Top,
-        ))
-        .spacing(10)
-        .align_y(Alignment::Center)
-}
-
 /// The menu bar's jump-to-page field (task 060): the current page over the
 /// total, editable; submitting scrolls both panes to the typed page. The
 /// value is `app.jump_field_text()` — what the user is typing, else the
@@ -449,16 +413,15 @@ fn jump_field<'a, M: 'a + Clone>(
         .on_submit(on_jump_submit(value))
 }
 
-/// The bar while search is closed: the three-dots file menu, the zoom
-/// buttons, the button that opens the search, and — right-aligned — the
-/// jump-to-page field.
+/// The bar while search is closed: the "File" menu (its zoom rows are
+/// in the dropdown, task 099), the button that opens the search, and —
+/// right-aligned — the jump-to-page field.
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
 )]
 fn closed_search<'a, M: 'a + Clone>(
     app: &'a App,
-    zoom: f32,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
@@ -468,8 +431,7 @@ fn closed_search<'a, M: 'a + Clone>(
     on_jump_submit: impl Fn(String) -> M + 'a,
 ) -> Row<'a, M> {
     Row::new()
-        .push(file_menu(app, on_open, on_recent, on_properties))
-        .push(zoom_buttons(zoom, on_zoom))
+        .push(file_menu(app, on_open, on_recent, on_properties, on_zoom))
         .push(tooltip(
             button(text("Search")).on_press(on_toggle()),
             text("Search in document"),
@@ -483,18 +445,17 @@ fn closed_search<'a, M: 'a + Clone>(
         .height(Length::Fixed(BAR_HEIGHT))
 }
 
-/// The bar while search is open: the three-dots file menu, the zoom
-/// buttons, the field, the "Aa" match-case toggle (task 071), the
-/// next/previous buttons, the button that closes it, and —
-/// right-aligned — the jump-to-page field. (The result indicator floats
-/// on the main pane while the search is open, task 067.)
+/// The bar while search is open: the "File" menu (its zoom rows are in
+/// the dropdown, task 099), the field, the "Aa" match-case toggle
+/// (task 071), the next/previous buttons, the button that closes it,
+/// and — right-aligned — the jump-to-page field. (The result indicator
+/// floats on the main pane while the search is open, task 067.)
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
 )]
 fn open_search<'a, M: 'a + Clone>(
     app: &'a App,
-    zoom: f32,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
     on_properties: impl Fn() -> M + 'a,
@@ -507,8 +468,7 @@ fn open_search<'a, M: 'a + Clone>(
     on_jump_submit: impl Fn(String) -> M + 'a,
 ) -> Row<'a, M> {
     Row::new()
-        .push(file_menu(app, on_open, on_recent, on_properties))
-        .push(zoom_buttons(zoom, on_zoom))
+        .push(file_menu(app, on_open, on_recent, on_properties, on_zoom))
         .push(
             TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
                 .font(super::theme::tokens().font)
@@ -568,38 +528,23 @@ const BAR_PADDING: f32 = 10.0;
 /// properties popup's panel (task 066) anchors below it.
 pub const MENU_BAR_TOTAL_HEIGHT: Length = Length::Fixed(BAR_HEIGHT + 2.0 * BAR_PADDING);
 const BAR_COLOR: Color = Color::from_rgb8(0x2e, 0x2e, 0x2e);
-/// The file menu's trigger glyph (task 065).
-const DOTS: &str = "⋮";
-/// The trigger glyph's text size: larger than the bar's default so the
-/// dots read as a button.
-const DOTS_SIZE: f32 = 20.0;
-/// The trigger's horizontal padding: the clickable ⋮ zone; the bar's
-/// background (its default style) spans it as the trigger's chrome at
-/// rest, and the style's `path` chip covers it while the menu is open
-/// (task 087).
-const DOTS_PADDING_X: f32 = 6.0;
-/// The trigger's base vertical padding (task 065): the zone's natural
-/// height is the glyph's line box plus both sides; task 088 splits it
-/// asymmetrically around it (see `DOTS_INK_NUDGE`), the sum unchanged.
-const DOTS_PADDING_Y: f32 = 14.0;
-/// The ⋮ trigger's ink nudge (task 088): the ⋮'s ink sits 8 px below
-/// the center of its line box (the fallback font that provides U+22EE
-/// draws the dots low in the line box — none of iced's bundled fonts
-/// have the glyph), so the line box — and with it the ink — is lifted
-/// this many pixels above the zone's center, which puts the ink in the
-/// zone's center.
-pub const DOTS_INK_NUDGE: f32 = 8.0;
-/// The trigger's tooltip (task 085): the dots are icon-only, so the
-/// tooltip names them.
-const DOTS_TOOLTIP: &str = "File menu";
+/// The file menu's trigger label (task 099): the "File" text label,
+/// replacing the ⋮ icon (task 065) — COSMIC Files' top-row convention.
+/// It is plain text, so no ink nudge or tooltip is needed.
+const FILE_MENU_LABEL: &str = "File";
 /// The "Open file…" entry's text (task 065).
 const OPEN_FILE_TEXT: &str = "Open file…";
 /// The "Document properties…" entry's text (task 066).
 const PROPERTIES_TEXT: &str = "Document properties…";
+/// The zoom rows' text (task 099): the main pane's zoom controls, moved
+/// out of the bar into the menu as flat rows.
+const ZOOM_IN_TEXT: &str = "Zoom in";
+const ZOOM_OUT_TEXT: &str = "Zoom out";
+const ZOOM_RESET_TEXT: &str = "Reset zoom to 100%";
 /// The recents submenu's header row's text (task 093).
 const RECENTS_TEXT: &str = "Recents";
 /// The "Recents" row's right-aligned submenu indicator (task 097): the
-/// established Unicode glyph convention (⋮, ×, ★) standing in for
+/// established Unicode glyph convention (×, ★) standing in for
 /// COSMIC's 16 px `pan-end-symbolic` icon.
 const RECENTS_ARROW: &str = "▶";
 /// The "Recents" arrow's alpha (task 097): COSMIC renders its menu

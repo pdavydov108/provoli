@@ -18,9 +18,8 @@ use std::path::PathBuf;
 use iced_test::{Simulator, runtime, selector::Target};
 use provoli::app::{self, Message};
 use provoli::ui::{
-    App, DOTS_INK_NUDGE, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom,
-    bookmark_edit_field_id, current_thumbnail_number_id, dots_trigger_id, jump_field_id,
-    search_field_id, tab_button_id, tab_ink_nudge,
+    App, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, bookmark_edit_field_id,
+    current_thumbnail_number_id, jump_field_id, search_field_id, tab_button_id, tab_ink_nudge,
 };
 
 /// The main-pane page indices in `messages`, as a set: the renders land
@@ -1625,7 +1624,7 @@ fn ui_recents_roundtrip() {
     assert_eq!(file_names(harness.app.recents()), ["sample.pdf"]);
     {
         let mut sim = harness::view_simulator(&harness.app);
-        sim.click("⋮").expect("the file menu's trigger");
+        sim.click("File").expect("the file menu's trigger");
         assert!(
             sim.find("Recents").is_ok(),
             "the recents are grouped behind the Recents row"
@@ -1655,7 +1654,7 @@ fn ui_recents_roundtrip() {
     );
     {
         let mut sim = harness::view_simulator(&harness.app);
-        sim.click("⋮").expect("the file menu's trigger");
+        sim.click("File").expect("the file menu's trigger");
         open_recents(&mut sim);
         assert!(sim.find("bookmarks.pdf").is_ok());
         assert!(sim.find("sample.pdf").is_ok());
@@ -1665,7 +1664,7 @@ fn ui_recents_roundtrip() {
     // open, and the real `update` loads the document, moving the file to
     // the front again.
     let mut sim = harness::view_simulator(&harness.app);
-    sim.click("⋮").expect("the file menu's trigger");
+    sim.click("File").expect("the file menu's trigger");
     open_recents(&mut sim);
     sim.click("sample.pdf").expect("the listed file");
     let messages = sim.into_messages().collect::<Vec<_>>();
@@ -1730,7 +1729,7 @@ fn ui_recents_cap() {
     // The file menu's Recents submenu (tasks 065/093) shows exactly
     // those: the evicted files are gone.
     let mut sim = harness::view_simulator(&harness.app);
-    sim.click("⋮").expect("the file menu's trigger");
+    sim.click("File").expect("the file menu's trigger");
     open_recents(&mut sim);
     for name in [
         "recent-6.pdf",
@@ -1765,7 +1764,7 @@ fn ui_recents_row_absent_without_recents() {
     let _ = std::fs::remove_file(harness::recents_file());
     let (app, _task) = app::boot();
     let mut sim = harness::view_simulator(&app);
-    sim.click("⋮").expect("the file menu's trigger");
+    sim.click("File").expect("the file menu's trigger");
     assert!(sim.find("Open file…").is_ok(), "the menu still opens");
     assert!(sim.find("Recents").is_err(), "no recents, no Recents row");
     assert!(sim.find("▶").is_err(), "no Recents row, no submenu arrow");
@@ -1780,7 +1779,7 @@ fn ui_recents_row_absent_without_recents() {
 fn ui_recents_row_shows_the_submenu_arrow() {
     let harness = harness::Harness::boot("sample.pdf");
     let mut sim = harness::view_simulator(&harness.app);
-    sim.click("⋮").expect("the file menu's trigger");
+    sim.click("File").expect("the file menu's trigger");
     let row = sim.find("Recents").expect("the Recents row");
     let arrow = sim.find("▶").expect("the row's submenu arrow");
     let (row, arrow) = (row.bounds(), arrow.bounds());
@@ -1811,23 +1810,28 @@ fn open_recents(sim: &mut Simulator<'_, Message>) {
     })]);
 }
 
-/// Task 059: the menu bar's zoom buttons change the main pane's render
+/// Task 059: the file menu's zoom rows change the main pane's render
 /// scale, and the real `update` re-renders the visible pages at it.
+/// (Task 099 moved the zoom controls out of the bar into the menu.)
 #[test]
 fn zoom_button_rerenders_visible_pages() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
     assert_eq!(harness.app.pages_rendered(), 3);
 
-    // The menu bar carries the zoom buttons; the reset button's label is
-    // the current scale, the default 200 % (task 083).
+    // The zoom rows live in the "File" menu's dropdown; the bar itself
+    // carries no zoom controls (task 099).
     let mut sim = harness::view_simulator(&harness.app);
-    assert!(sim.find("+").is_ok(), "zoom in");
-    assert!(sim.find("−").is_ok(), "zoom out");
-    assert!(sim.find("200%").is_ok(), "reset, labeled with the scale");
+    assert!(sim.find("+").is_err(), "no zoom buttons in the bar");
+    assert!(sim.find("200%").is_err(), "no scale label in the bar");
+    sim.click("File").expect("the file menu's trigger");
+    assert!(sim.find("Zoom in").is_ok(), "zoom in");
+    assert!(sim.find("Zoom out").is_ok(), "zoom out");
+    assert!(sim.find("Reset zoom to 100%").is_ok(), "reset");
 
-    // Clicking "+" produces the zoom message through the real view.
-    sim.click("+").expect("the zoom in button");
+    // Clicking "Zoom in" produces the zoom message through the real
+    // view.
+    sim.click("Zoom in").expect("the zoom in row");
     let messages = sim.into_messages().collect::<Vec<_>>();
     let [Message::Zoom { change }] = messages.as_slice() else {
         panic!(
@@ -1836,6 +1840,22 @@ fn zoom_button_rerenders_visible_pages() {
         )
     };
     assert_eq!(*change, Zoom::In);
+
+    // "Zoom out" reports its message the same way (the menu closed on
+    // the item's press, so it opens again for this press).
+    let messages = {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.click("File").expect("the file menu's trigger");
+        sim.click("Zoom out").expect("the zoom out row");
+        sim.into_messages().collect::<Vec<_>>()
+    };
+    let [Message::Zoom { change }] = messages.as_slice() else {
+        panic!(
+            "the click produces exactly the zoom message, got {} message(s)",
+            messages.len()
+        )
+    };
+    assert_eq!(*change, Zoom::Out);
 
     // The real `update` re-prepares the pages at the new scale and
     // re-renders the viewport's range — the re-prepare cleared the
@@ -1885,36 +1905,36 @@ fn zoom_reset() {
     assert_eq!(content.height, 10.0 * 792.0 + 9.0 * 10.0);
 }
 
-/// Task 083: the zoom cluster's third button is labeled with the current
-/// scale as a whole percentage; pressing it keeps the reset behavior.
+/// Task 099: the zoom rows' labels are static — the reset row names the
+/// 100 % target (the bar's scale label left with task 083's zoom
+/// cluster) — and pressing the reset row keeps the reset behavior.
 #[test]
-fn zoom_scale_label_shows_the_current_scale() {
+fn file_menu_zoom_rows_are_static_and_reset_works() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
 
-    // Boot is the default scale: the label reads 200%.
-    {
-        let mut sim = harness::view_simulator(&harness.app);
-        assert!(sim.find("200%").is_ok(), "the default scale label");
-    }
-
-    // One zoom-in moves the label to 225%, and the old label is gone;
-    // pressing the label reports exactly the reset.
+    // One zoom-in: the scale is no longer the default, but the rows'
+    // labels do not follow it (they never did — the scale label was the
+    // bar's, task 083).
     let _task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
     let messages: Vec<Message> = {
         let mut sim = harness::view_simulator(&harness.app);
-        assert!(sim.find("225%").is_ok(), "the zoomed scale label");
-        assert!(sim.find("200%").is_err(), "the old label is gone");
-        sim.click("225%").expect("the scale label");
+        assert!(sim.find("225%").is_err(), "no scale label in the bar");
+        sim.click("File").expect("the file menu's trigger");
+        assert!(
+            sim.find("Reset zoom to 100%").is_ok(),
+            "the reset row names the 100 % target"
+        );
+        sim.click("Reset zoom to 100%").expect("the reset row");
         sim.into_messages().collect()
     };
     let [Message::Zoom { change }] = messages.as_slice() else {
         panic!(
-            "the scale label reports exactly the zoom message, got {} message(s)",
+            "the reset row reports exactly the zoom message, got {} message(s)",
             messages.len()
         )
     };
-    assert_eq!(*change, Zoom::Reset, "pressing the label keeps the reset");
+    assert_eq!(*change, Zoom::Reset, "pressing the row keeps the reset");
     let task = app::update(
         &mut harness.app,
         Message::Zoom {
@@ -1923,12 +1943,6 @@ fn zoom_scale_label_shows_the_current_scale() {
     );
     harness::feed_task(&mut harness.app, task);
     assert_eq!(harness.app.zoom(), 1.0);
-
-    // The reset scale: the label reads 100%.
-    {
-        let mut sim = harness::view_simulator(&harness.app);
-        assert!(sim.find("100%").is_ok(), "the reset scale label");
-    }
 }
 
 /// Task 059: while Ctrl is held, a wheel over the main pane zooms
@@ -2326,7 +2340,7 @@ fn file_menu_recent_opens_the_file() {
     // no message.
     let messages: Vec<Message> = {
         let mut sim = harness::view_simulator(&harness.app);
-        sim.click("⋮").expect("the file menu's trigger");
+        sim.click("File").expect("the file menu's trigger");
         open_recents(&mut sim);
         sim.click("sample.pdf").expect("the recent entry");
         sim.into_messages().collect()
@@ -2365,7 +2379,7 @@ fn properties_popup_opens_and_closes() {
     {
         let app = App::new();
         let mut sim = harness::view_simulator(&app);
-        sim.click("⋮").expect("the file menu's trigger");
+        sim.click("File").expect("the file menu's trigger");
         assert!(
             sim.find("Open file…").is_ok(),
             "the file menu lists the open entry"
@@ -2383,7 +2397,7 @@ fn properties_popup_opens_and_closes() {
     // message.
     let messages: Vec<Message> = {
         let mut sim = harness::view_simulator(&harness.app);
-        sim.click("⋮").expect("the file menu's trigger");
+        sim.click("File").expect("the file menu's trigger");
         sim.click("Document properties…")
             .expect("the properties entry");
         sim.into_messages().collect()
@@ -2461,7 +2475,7 @@ fn properties_popup_opens_and_closes() {
     let _task = app::update(&mut harness.app, Message::DocumentProperties);
     let messages: Vec<Message> = {
         let mut sim = harness::view_simulator(&harness.app);
-        sim.click("⋮").expect("the file menu's trigger");
+        sim.click("File").expect("the file menu's trigger");
         sim.into_messages().collect()
     };
     let [Message::PropertiesClosed] = messages.as_slice() else {
@@ -2523,13 +2537,14 @@ fn hover_over(sim: &mut Simulator<'_, Message>, control: &str, leave_at: iced::P
 }
 
 /// Task 085: hovering the icon-only controls without their own hover
-/// styling — the ⋮ trigger (plain text) and the three mode tabs (whose
-/// tab style ignores the cursor status) — renders their tooltip, and
-/// leaving restores the baseline frame exactly: the tooltip is not
-/// stuck open. (The tooltip's label itself is not findable in the sim —
-/// iced 0.14's tooltip overlay exposes no operation, so the rendered
-/// frame is the observable; the labels are pinned by the diff, task
-/// Acceptance, and the Notes.)
+/// styling — the three mode tabs (whose tab style ignores the cursor
+/// status) — renders their tooltip, and leaving restores the baseline
+/// frame exactly: the tooltip is not stuck open. (The ⋮ trigger used to
+/// be listed here too, but task 099 replaced it with the plain "File"
+/// label, which carries no tooltip. The tooltip's label itself is not
+/// findable in the sim — iced 0.14's tooltip overlay exposes no
+/// operation, so the rendered frame is the observable; the labels are
+/// pinned by the diff, task Acceptance, and the Notes.)
 #[test]
 fn tooltips_render_on_hover_and_clear_on_leave() {
     const LEAVE_AT: iced::Point = iced::Point::new(500.0, 400.0);
@@ -2549,7 +2564,7 @@ fn tooltips_render_on_hover_and_clear_on_leave() {
     let hash_file = std::env::temp_dir().join(&hash_base);
     let baseline = sim.snapshot(&theme).expect("snapshot");
     assert!(baseline.matches_hash(&hash_file).expect("hash"));
-    for control in ["⋮", "▦", "★", "☰"] {
+    for control in ["▦", "★", "☰"] {
         // Hover: the frame gains the tooltip.
         let target = sim.find(control).expect("the control");
         let center = target.visible_bounds().expect("visible").center();
@@ -2599,11 +2614,15 @@ fn remove_temp_files_prefixed(prefix: &str) {
 fn icon_controls_stay_findable_through_their_tooltips() {
     const LEAVE_AT: iced::Point = iced::Point::new(500.0, 400.0);
 
-    // Closed bar + mode tabs (the empty app, default 200 % zoom).
+    // Closed bar + mode tabs (the empty app). Task 099 removed the ⋮
+    // trigger (now the plain "File" label, no tooltip) and the zoom
+    // buttons (now rows in the "File" menu, not bar controls), so the
+    // tooltip-wrapped bar controls are the Search button and the mode
+    // tabs.
     {
         let app = App::new();
         let mut sim = harness::view_simulator(&app);
-        for control in ["⋮", "+", "−", "200%", "Search", "▦", "★", "☰"] {
+        for control in ["Search", "▦", "★", "☰"] {
             hover_over(&mut sim, control, LEAVE_AT);
             assert!(
                 sim.find(control).is_ok(),
@@ -2669,22 +2688,22 @@ fn jump_field_placeholder_guides() {
     );
 }
 
-/// The ⋮ trigger's and the mode tabs' glyphs are centered in their
-/// buttons (task 088). The fallback fonts that provide the glyphs draw
-/// the ink off-center in the line box (none of iced's bundled fonts
-/// have them), so each line box sits its glyph's ink nudge
-/// (`DOTS_INK_NUDGE`, `tab_ink_nudge`) away from its zone's center
-/// rather than in it; the test asserts that offset. The ink's
+/// The mode tabs' glyphs are centered in their buttons (task 088). The
+/// fallback fonts that provide the glyphs draw the ink off-center in
+/// the line box (none of iced's bundled fonts have them), so each line
+/// box sits its glyph's ink nudge (`tab_ink_nudge`) away from its zone's
+/// center rather than in it; the test asserts that offset. The ink's
 /// centering — font-specific — is verified on the task's screenshot
-/// (task 088's Notes).
+/// (task 088's Notes). (The ⋮ trigger's case was removed with the
+/// glyph itself, task 099: the "File" label is plain text, centered by
+/// iced like any label.)
 #[test]
-fn dots_and_tab_glyphs_center_in_their_buttons() {
+fn tab_glyphs_center_in_their_buttons() {
     const TOLERANCE: f32 = 2.0;
 
     let app = App::new();
     let mut sim = harness::view_simulator(&app);
-    let cases: [(&str, iced::widget::Id, f32); 4] = [
-        ("⋮", dots_trigger_id(), DOTS_INK_NUDGE),
+    let cases: [(&str, iced::widget::Id, f32); 3] = [
         (
             "▦",
             tab_button_id(LeftMode::Pages),

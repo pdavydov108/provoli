@@ -39,8 +39,8 @@ All surfaces are neutral grays. Values and their defining constants:
 | `CURRENT_THUMBNAIL_NUMBER_COLOR` | `#e0e0e0` | Current page number | `src/ui/left_view.rs` |
 | `TAB_ACTIVE_TEXT_COLOR` | `#e0e0e0` (alias of the above) | Active mode-tab glyph | `src/ui/left_view.rs` |
 | `HIGHLIGHT_COLOR` (search) | `rgba(255, 255, 0, 0.5)` | Search match highlights, main pane (a private const of the same name, distinct from the pane's gray chip above) | `src/ui/main_view.rs` |
-| File-menu panel border (task 090) | theme token: the `primary` container's `divider` (fallback `HIGHLIGHT_COLOR`) | The ⋮ dropdown's 1 px outline — the built-in 10 px blur shadow is dropped | `src/ui/theme.rs` (`theme::Tokens`) |
-| File-menu row hover (task 090) | theme token: the `primary` container's `component.hover` (fallback `HIGHLIGHT_COLOR`) | The ⋮ dropdown rows' hover fill (the pressed fill stays the secondary's) | `src/ui/theme.rs` (`theme::Tokens`) |
+| File-menu panel border (task 090) | theme token: the `primary` container's `divider` (fallback `HIGHLIGHT_COLOR`) | The "File" menu's 1 px outline — the built-in 10 px blur shadow is dropped | `src/ui/theme.rs` (`theme::Tokens`) |
+| File-menu row hover (task 090) | theme token: the `primary` container's `component.hover` (fallback `HIGHLIGHT_COLOR`) | The "File" menu rows' hover fill (the pressed fill stays the secondary's) | `src/ui/theme.rs` (`theme::Tokens`) |
 
 **Chrome — custom theme (task 080):** the app sets a custom iced `Theme`
 (`src/ui/theme.rs`, loaded once at boot), so the window background, all
@@ -79,9 +79,9 @@ render from it instead of iced's blue-purple default. Two sources:
 **Button style — one accent action per view (task 086):** the palette
 primary (the system accent) is reserved for the view's single main
 action. Only the menu bar's **Search** toggle uses the default
-(primary) class; every other menu-bar button — the zoom cluster
-(`+` `−` scale label), the search's `Aa` `‹` `›` `×` — and the
-close/remove `×` controls (the properties panel, the bookmark rows) use
+(primary) class; every other menu-bar button — the search's
+`Aa` `‹` `›` `×` — and the close/remove `×` controls (the properties
+panel, the bookmark rows) use
 iced's `button::secondary` (a neutral fill derived from the background,
 never the accent). The search's `Aa` keeps its on/off signal without
 the accent: case-matching on carries the pane's neutral
@@ -106,7 +106,6 @@ the accent: case-matching on carries the pane's neutral
 | 14 px | Search counter; properties labels; file-menu dropdown row labels (`FILE_MENU_TEXT_SIZE`, task 097 — the COSMIC Body size) |
 | 16 px | Everything default; main-pane loading note; properties title and values |
 | 16 px | Mode-tab glyphs (`TAB_GLYPH_SIZE`) |
-| 20 px | File-menu trigger glyph `⋮` |
 
 ## Spacing & geometry
 
@@ -129,12 +128,11 @@ the accent: case-matching on carries the pane's neutral
 | `header_spacing()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties header → first row |
 | `panel_padding()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties panel |
 | `row_spacing()` (task 098) | theme token: `space_xxxs` (4 px at the Standard scale) | Properties rows |
-| `DOTS_PADDING_X` / `DOTS_PADDING_Y` | 6 px / 14 px | File-menu trigger click zone (task 088 splits the 14 px vertically as 6 / 22 around `DOTS_INK_NUDGE` 8 px — per-axis sums unchanged, zone unchanged) |
 | `FILE_MENU_WIDTH` / `FILE_MENU_SPACING` | 200 px / 0 px | Dropdown; the rows are contiguous — the hover fill and the 1 px dividers run edge to edge (task 097) |
 | `FILE_MENU_ROW_HEIGHT` | 36 px | Dropdown row height (task 097, the COSMIC `menu_button` standard) |
 | `FILE_MENU_ROW_PADDING` | 4 px / 16 px | Dropdown row padding, down / across (task 097 — the label's vertical centering is an inner `height(Fill)` row's, not the padding's) |
 | Dropdown menu padding (task 097) | 0 px | iced_aw's `Menu` default of 5 px is dropped; with zero spacing the fill and dividers touch the panel's edges |
-| File-menu row radius (task 090) | theme token: `radius_s` (8 px on the reference machine; 0 while the theme is absent) | The ⋮ dropdown rows' rounding (the button style has no radius field, so it rides on the border) |
+| File-menu row radius (task 090) | theme token: `radius_s` (8 px on the reference machine; 0 while the theme is absent) | The "File" menu rows' rounding (the button style has no radius field, so it rides on the border) |
 
 The remaining spacing values stay fixed (task 098): the 10 px ones
 (`BAR_PADDING`, `PANE_ROW_SPACING`, `PAGE_SPACING`,
@@ -142,9 +140,9 @@ The remaining spacing values stay fixed (task 098): the 10 px ones
 10 px call sites) exist on no COSMIC density scale (the nearest
 tokens are 8 and 12), as does the 2 px `THUMBNAIL_NUMBER_GAP` —
 mapping any of them would drift the app at the Standard scale. The
-hit areas (`PANE_DIVIDER_LEEWAY`, the `DOTS_*` padding) and the
-file-menu geometry (task 097 — COSMIC's menu rows are 36 px fixed
-regardless of density) do not follow the density either.
+hit areas (`PANE_DIVIDER_LEEWAY`) and the file-menu geometry
+(task 097 — COSMIC's menu rows are 36 px fixed regardless of
+density) do not follow the density either.
 
 Fixed element widths: search field 200 px, jump-to-page field 120 px,
 properties panel 360 px (labels 90 px). Left pane: default 160 px, minimum
@@ -158,17 +156,20 @@ document open, `<file name> — Provoli` with one — the name only, never the
 full path; re-evaluated on every render (task 084, `src/ui/mod.rs`
 `App::window_title()` + the `TitleFn` closure in `src/main.rs`).
 
-**Menu bar** (40 px + 10 px padding): file menu trigger `⋮` (plain text, not
-a button) with a 200 px dropdown ("Open file…", a "Recents" row — absent
-while the recents list is empty — whose 200 px submenu opens on hover and
-lists the recents, up to 5, newest first, task 093, "Document properties…"
-while a document is open) · zoom cluster `+` `−` and a
-scale-label button showing the current scale as a whole percentage
-(`200%` default; pressing it resets to 100 %, task 083) · search: toggle
+**Menu bar** (40 px + 10 px padding): file menu trigger `File` (plain text,
+not a button — COSMIC Files' top-row convention, task 099, replacing
+task 065's ⋮ icon) with a 200 px dropdown ("Open file…", a "Recents"
+row — absent while the recents list is empty — whose 200 px submenu
+opens on hover and lists the recents, up to 5, newest first, task 093,
+"Document properties…" while a document is open, then — after a
+divider — the zoom rows "Zoom in" / "Zoom out" / "Reset zoom to 100%",
+task 099: the zoom controls moved out of the bar into the menu, and the
+current scale is no longer shown anywhere in the bar, superseding
+task 083's scale label) · search: toggle
 button when closed;
 field + `Aa` case toggle + `‹` `›` step + `×` close when open · jump-to-page
 field, right-aligned, mirrors `current / total`, placeholder
-"Go to page…" (task 082). The bar's buttons are neutral (secondary) except the Search toggle, which keeps the accent (primary) — one accent action per view; the search's `Aa` carries a neutral `HIGHLIGHT_COLOR` chip while case-matching is on (task 086). The ⋮ dropdown is COSMIC-style (task 087): the panel is `MENU_PANEL_COLOR` — one step lighter than the bar it drops from — outlined by a 1 px border in the theme's `divider` color and carrying no shadow (task 090; the built-in 10 px blur shadow is dropped), with fill-less 36 px rows of 14 px labels (task 097, the COSMIC `menu_button` standard) rounded at the theme's `radius_s` (task 090; the theme's light text at rest and on the hover fill — the hover token is a mid-dark gray, so the Pair-derived dark text is below 4.5:1 on it — and the Pair-derived dark text on the pressed fill, which stays light), at zero item spacing and zero panel padding (task 097) so the hover fill and the 1 px dividers run edge to edge, a 1 px `#3a3a3a` divider (the pane's `HIGHLIGHT_COLOR` chip, `src/ui/mod.rs`) between the "Open file…" / "Recents" / "Document properties…" groups, and a fill on the hovered row — the theme's `component.hover` (task 090) — and the pressed row (`secondary.base`), with the light theme text and the Pair-derived dark text respectively; while the menu is open the ⋮ trigger itself carries a neutral `HIGHLIGHT_COLOR` chip. The "Recents" row is plain text, not a button — a button without a press action is always `Disabled` in iced 0.14 and would never take the hover — and it carries `.close_on_click(false)` so a click on the submenu's parent does not close the whole menu (task 093); it ends in a right-aligned ▶ submenu indicator (task 097, the established Unicode stand-in for COSMIC's `pan-end-symbolic` icon) in the theme's text color at 75 % alpha — COSMIC's muted keybind tone; while its submenu is open the menu paints the `path` fill (already `HIGHLIGHT_COLOR`) over the parent row, rounded at the theme's `radius_s` via the style's `path_border` override (the built-in chip's 6 px radius would not match the rows' 8 px). The submenu panel reuses `file_menu_style` — the same `MENU_PANEL_COLOR` fill, 1 px `divider` border, no shadow — and lists the recents newest first with the same row style.
+"Go to page…" (task 082). The bar's buttons are neutral (secondary) except the Search toggle, which keeps the accent (primary) — one accent action per view; the search's `Aa` carries a neutral `HIGHLIGHT_COLOR` chip while case-matching is on (task 086). The "File" dropdown is COSMIC-style (task 087): the panel is `MENU_PANEL_COLOR` — one step lighter than the bar it drops from — outlined by a 1 px border in the theme's `divider` color and carrying no shadow (task 090; the built-in 10 px blur shadow is dropped), with fill-less 36 px rows of 14 px labels (task 097, the COSMIC `menu_button` standard) rounded at the theme's `radius_s` (task 090; the theme's light text at rest and on the hover fill — the hover token is a mid-dark gray, so the Pair-derived dark text is below 4.5:1 on it — and the Pair-derived dark text on the pressed fill, which stays light), at zero item spacing and zero panel padding (task 097) so the hover fill and the 1 px dividers run edge to edge, a 1 px `#3a3a3a` divider (the pane's `HIGHLIGHT_COLOR` chip, `src/ui/mod.rs`) between the "Open file…" / "Recents" / "Document properties…" / zoom groups, and a fill on the hovered row — the theme's `component.hover` (task 090) — and the pressed row (`secondary.base`), with the light theme text and the Pair-derived dark text respectively; while the menu is open the "File" label itself carries a neutral `HIGHLIGHT_COLOR` chip. iced_aw 0.14 has no hover state for the trigger, so the "File" label reads plain at rest (COSMIC highlights menu labels on hover too — documented deviation, task 099). The "Recents" row is plain text, not a button — a button without a press action is always `Disabled` in iced 0.14 and would never take the hover — and it carries `.close_on_click(false)` so a click on the submenu's parent does not close the whole menu (task 093); it ends in a right-aligned ▶ submenu indicator (task 097, the established Unicode stand-in for COSMIC's `pan-end-symbolic` icon) in the theme's text color at 75 % alpha — COSMIC's muted keybind tone; while its submenu is open the menu paints the `path` fill (already `HIGHLIGHT_COLOR`) over the parent row, rounded at the theme's `radius_s` via the style's `path_border` override (the built-in chip's 6 px radius would not match the rows' 8 px). The submenu panel reuses `file_menu_style` — the same `MENU_PANEL_COLOR` fill, 1 px `divider` border, no shadow — and lists the recents newest first with the same row style.
 
 **Left pane** (160 px default): mode-tabs row with three equal-width tabs —
 `▦` Pages, `★` Bookmarks, `☰` Outline; the active tab gets the `#3a3a3a`

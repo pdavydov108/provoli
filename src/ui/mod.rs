@@ -9,7 +9,7 @@ pub mod theme;
 pub use left_view::{
     bookmark_edit_field_id, current_thumbnail_number_id, tab_button_id, tab_ink_nudge,
 };
-pub use menu_bar::{DOTS_INK_NUDGE, dots_trigger_id, jump_field_id, search_field_id};
+pub use menu_bar::{jump_field_id, search_field_id};
 
 use std::clone::Clone;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1727,7 +1727,6 @@ impl App {
         column![
             menu_bar::menu_bar(
                 self,
-                self.zoom(),
                 on_open,
                 on_recent,
                 on_properties,
@@ -2133,12 +2132,12 @@ mod tests {
         );
         let mut ui = simulator(element);
 
-        // The menu bar: the file menu's trigger (task 065) and the
-        // button that opens the search. The menu's entries are not in
-        // the tree while the menu is closed. The left pane's mode tabs
-        // (task 069) sit at the top of the left pane, not in the menu
-        // bar.
-        assert!(ui.find("⋮").is_ok(), "file menu trigger");
+        // The menu bar: the file menu's "File" label (task 065; the ⋮ icon
+        // became the label, task 099) and the button that opens the
+        // search. The menu's entries are not in the tree while the menu
+        // is closed. The left pane's mode tabs (task 069) sit at the top
+        // of the left pane, not in the menu bar.
+        assert!(ui.find("File").is_ok(), "file menu trigger");
         assert!(ui.find("Open file…").is_err(), "menu closed");
         assert!(ui.find("Search").is_ok(), "search button");
         assert!(ui.find("▦").is_ok(), "pages tab");
@@ -2202,7 +2201,7 @@ mod tests {
             |_| (),
         );
         let mut ui = simulator(element);
-        ui.click("⋮").expect("the file menu's trigger");
+        ui.click("File").expect("the file menu's trigger");
 
         // Task 097: the COSMIC menu geometry, pinned through the layout —
         // the label's line box is 14 px × the default 1.3 line height =
@@ -2258,8 +2257,9 @@ mod tests {
     #[test]
     fn file_menu_without_recents() {
         // With no recent files (task 065) — no document open — the file
-        // menu holds only "Open file…": the "Document properties…"
-        // entry (task 066) appears only with a document open.
+        // menu holds "Open file…" and the zoom rows (task 099): the
+        // "Document properties…" entry (task 066) appears only with a
+        // document open.
         use iced_test::simulator;
 
         let app = App::new();
@@ -2287,7 +2287,7 @@ mod tests {
             |_| (),
         );
         let mut ui = simulator(element);
-        ui.click("⋮").expect("the file menu's trigger");
+        ui.click("File").expect("the file menu's trigger");
 
         assert!(
             ui.find("Open file…").is_ok(),
@@ -2300,6 +2300,10 @@ mod tests {
         assert!(
             ui.find("Document properties…").is_err(),
             "no properties entry without a document"
+        );
+        assert!(
+            ui.find("Zoom in").is_ok(),
+            "the zoom rows stand on their own, divider and all"
         );
     }
 
@@ -2336,7 +2340,7 @@ mod tests {
             |_| "jump_submit",
         );
         let mut ui = simulator(element);
-        ui.click("⋮").expect("the file menu's trigger");
+        ui.click("File").expect("the file menu's trigger");
         ui.click("Open file…").expect("the entry");
 
         let messages = ui.into_messages().collect::<Vec<_>>();
