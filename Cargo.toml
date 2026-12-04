@@ -20,6 +20,10 @@ noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
 # Direct dep for the `#[derive(Serialize, Deserialize)]` on the layout
 # state (task 062): already in the tree via noyalib — no new crates.
 serde = { version = "1", features = ["derive"] }
+# The COSMIC v1 theme token files are RON (task 089): parsing them
+# per-field (missing/partial files tolerated) needs a RON parser;
+# small, pure rust, serde-based.
+ron = "0.12"
 # The three-dots file menu (task 065): iced 0.14 has no menu widget.
 # `menu`/`quad` features add zero extra dependencies; iced_aw 0.14.1 is
 # built for iced 0.14 (matches the lockfile).

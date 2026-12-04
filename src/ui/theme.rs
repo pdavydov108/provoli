@@ -39,16 +39,12 @@ pub(crate) fn build_theme(cosmic: Option<cosmic::CosmicTheme>) -> Theme {
     let palette = match cosmic {
         Some(theme) if theme.is_dark => Palette {
             background: theme
-                .colors
-                .get("background")
-                .copied()
-                .map(color)
+                .background
+                .map(|container| color(container.base))
                 .unwrap_or(DARK_PALETTE.background),
             primary: theme
-                .colors
-                .get("accent")
-                .copied()
-                .map(color)
+                .accent
+                .map(|component| color(component.base))
                 .unwrap_or(DARK_PALETTE.primary),
             ..DARK_PALETTE
         },

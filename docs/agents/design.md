@@ -53,6 +53,17 @@ render from it instead of iced's blue-purple default. Two sources:
   the button fill is the system accent (green `#689D6A` on the
   reference machine). A light system, or missing/unparseable files,
   keep the built-in palette (Provoli stays dark).
+- **Full token set (task 089):** the same reader now loads the whole
+  v1 token set — the `background`/`primary`/`secondary` layer
+  containers (each with a 12-color `component` block), the twelve
+  role components, the spacing scale (`space_xxxs`…`space_xxxl`),
+  the corner-radius scale (`radius_0`…`radius_xl`), the
+  high-contrast flag and the interface font (defaulting to
+  "Open Sans" — the v1 files carry no font file) — into iced-free
+  structs in `core::cosmic` (RON-parsed via `ron`; a missing or
+  unparseable file leaves its part `None`/default). The palette
+  mapping above still consumes only background + accent; the rest
+  is data for task 090 (theme font, menu border/hover).
 
 **Button style — one accent action per view (task 086):** the palette
 primary (the system accent) is reserved for the view's single main
