@@ -393,6 +393,51 @@ fn case_toggle_style(
     }
 }
 
+/// The open search's field (task 100): a `TextInput` with the magnifier
+/// as its leading icon — COSMIC Files' search, where the icon sits inside
+/// the field's left end. The field keeps `search_field_id()` (the
+/// on-open focus command targets it, task 011) and the bar's right
+/// alignment (its `Aa` `‹` `›` `×` follow it; the jump field stays at the
+/// very right). `on_input` reports the typed query on every change.
+fn search_field<'a, M: 'a + Clone>(
+    app: &'a App,
+    on_input: impl Fn(String) -> M + 'a,
+) -> TextInput<'a, M> {
+    TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
+        .font(super::theme::tokens().font)
+        .icon(iced::widget::text_input::Icon {
+            font: super::theme::tokens().font,
+            code_point: SEARCH_ICON,
+            size: None,
+            spacing: SEARCH_ICON_SPACING,
+            side: iced::widget::text_input::Side::Left,
+        })
+        .id(search_field_id())
+        .width(SEARCH_FIELD_WIDTH)
+        .style(search_field_style)
+        .on_input(on_input)
+}
+
+/// The open search field's style (task 100): the view's single accent
+/// element is the focused field, so `Status::Focused` keeps iced's
+/// default accent outline (COSMIC's green border while focused). The
+/// other states sit the field flat in the bar: the bar's own surface
+/// (the default's `#242424` pane color would read as a darker notch in
+/// the `#2e2e2e` bar) with the default's neutral outline.
+fn search_field_style(
+    theme: &iced::Theme,
+    status: iced::widget::text_input::Status,
+) -> iced::widget::text_input::Style {
+    let base = iced::widget::text_input::default(theme, status);
+    match status {
+        iced::widget::text_input::Status::Focused { .. } => base,
+        _ => iced::widget::text_input::Style {
+            background: iced::Background::Color(BAR_COLOR),
+            ..base
+        },
+    }
+}
+
 /// The menu bar's jump-to-page field (task 060): the current page over the
 /// total, editable; submitting scrolls both panes to the typed page. The
 /// value is `app.jump_field_text()` — what the user is typing, else the
@@ -414,8 +459,9 @@ fn jump_field<'a, M: 'a + Clone>(
 }
 
 /// The bar while search is closed: the "File" menu (its zoom rows are
-/// in the dropdown, task 099), the button that opens the search, and —
-/// right-aligned — the jump-to-page field.
+/// in the dropdown, task 099), and — right-aligned at the bar's right
+/// end, COSMIC Files' top-row convention (task 100) — the magnifier
+/// that opens the search and the jump-to-page field.
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
@@ -432,13 +478,22 @@ fn closed_search<'a, M: 'a + Clone>(
 ) -> Row<'a, M> {
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties, on_zoom))
+        // Right-aligned: the fill space takes the remaining width, so
+        // the search and the jump field sit at the bar's right end —
+        // COSMIC Files' top-row convention (task 100).
+        .push(Space::new().width(Length::Fill))
+        // The magnifier (task 100): COSMIC Files' search, at the bar's
+        // right end. It is icon-only, so its tooltip names it (task
+        // 085), and it reads neutral — the accent is now the focused
+        // search field, not a button fill (task 086's "one accent
+        // action" rule).
         .push(tooltip(
-            button(text("Search")).on_press(on_toggle()),
-            text("Search in document"),
+            button(text(SEARCH_ICON))
+                .on_press(on_toggle())
+                .style(iced::widget::button::secondary),
+            text(SEARCH_ICON_TOOLTIP),
             Position::Top,
         ))
-        // Right-aligned: the fill space takes the remaining width.
-        .push(Space::new().width(Length::Fill))
         .push(jump_field(app, on_jump_input, on_jump_submit))
         .spacing(10)
         .align_y(Alignment::Center)
@@ -446,10 +501,13 @@ fn closed_search<'a, M: 'a + Clone>(
 }
 
 /// The bar while search is open: the "File" menu (its zoom rows are in
-/// the dropdown, task 099), the field, the "Aa" match-case toggle
-/// (task 071), the next/previous buttons, the button that closes it,
-/// and — right-aligned — the jump-to-page field. (The result indicator
-/// floats on the main pane while the search is open, task 067.)
+/// the dropdown, task 099), and — right-aligned at the bar's right end
+/// in place of the closed magnifier, growing left from it (COSMIC
+/// Files' top-row convention, task 100) — the field (the magnifier as
+/// its leading icon), the "Aa" match-case toggle (task 071), the
+/// next/previous buttons, the button that closes it, and the
+/// jump-to-page field. (The result indicator floats on the main pane
+/// while the search is open, task 067.)
 #[allow(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
@@ -469,13 +527,12 @@ fn open_search<'a, M: 'a + Clone>(
 ) -> Row<'a, M> {
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties, on_zoom))
-        .push(
-            TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
-                .font(super::theme::tokens().font)
-                .id(search_field_id())
-                .width(SEARCH_FIELD_WIDTH)
-                .on_input(on_input),
-        )
+        // Right-aligned: the fill space takes the remaining width, so
+        // the field and its controls sit at the bar's right end — in
+        // place of the closed bar's magnifier, growing left from it
+        // (COSMIC Files' top-row convention, task 100).
+        .push(Space::new().width(Length::Fill))
+        .push(search_field(app, on_input))
         .push(case_toggle(
             app.search().case_sensitive(),
             on_case_sensitive,
@@ -503,8 +560,6 @@ fn open_search<'a, M: 'a + Clone>(
             text("Close search"),
             Position::Top,
         ))
-        // Right-aligned: the fill space takes the remaining width.
-        .push(Space::new().width(Length::Fill))
         .push(jump_field(app, on_jump_input, on_jump_submit))
         .spacing(10)
         .align_y(Alignment::Center)
@@ -574,6 +629,19 @@ const FILE_MENU_TEXT_SIZE: f32 = 14.0;
 /// standard — 16 across, 4 down: the label's vertical centering is the
 /// row's (a `height(Fill)` row, `align_y(Center)`), not the padding's.
 const FILE_MENU_ROW_PADDING: [f32; 2] = [4.0, 16.0];
+/// The search's magnifier glyph (task 100): the bar's closed-state icon
+/// and the open field's leading icon — COSMIC's symbolic search icon.
+/// U+1F50D renders monochrome on the reference system (fontdb picks
+/// `Noto Sans Symbols2` over `Noto Color Emoji`), so it reads like the
+/// established Unicode-glyph convention (the ★, ▶ precedent); the
+/// colored U+1F50E draws as an emoji and is rejected.
+const SEARCH_ICON: char = '\u{1F50D}';
+/// The open field's magnifier icon's spacing from the typed text
+/// (task 100).
+const SEARCH_ICON_SPACING: f32 = 8.0;
+/// The magnifier button's tooltip (task 085): the icon is glyph-only, so
+/// the tooltip names it.
+const SEARCH_ICON_TOOLTIP: &str = "Search in document";
 const SEARCH_FIELD_WIDTH: Length = Length::Fixed(200.0);
 const SEARCH_PLACEHOLDER: &str = "Search…";
 /// The search's match-case toggle's label (task 071): highlighted while

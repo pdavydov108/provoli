@@ -2133,13 +2133,13 @@ mod tests {
         let mut ui = simulator(element);
 
         // The menu bar: the file menu's "File" label (task 065; the ⋮ icon
-        // became the label, task 099) and the button that opens the
-        // search. The menu's entries are not in the tree while the menu
-        // is closed. The left pane's mode tabs (task 069) sit at the top
-        // of the left pane, not in the menu bar.
+        // became the label, task 099) and the magnifier that opens the
+        // search (task 100). The menu's entries are not in the tree while
+        // the menu is closed. The left pane's mode tabs (task 069) sit at
+        // the top of the left pane, not in the menu bar.
         assert!(ui.find("File").is_ok(), "file menu trigger");
         assert!(ui.find("Open file…").is_err(), "menu closed");
-        assert!(ui.find("Search").is_ok(), "search button");
+        assert!(ui.find("\u{1F50D}").is_ok(), "search magnifier");
         assert!(ui.find("▦").is_ok(), "pages tab");
         assert!(ui.find("★").is_ok(), "bookmarks tab");
         assert!(ui.find("☰").is_ok(), "outline tab");

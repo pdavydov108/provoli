@@ -577,7 +577,8 @@ fn ui_search_navigate() {
     assert_eq!(harness.app.page_tops(Pane::Main).len(), 2);
 
     // Open the field: it appears in the menu bar with no results yet, and
-    // the "Search" button that opened it is replaced by the controls.
+    // the magnifier that opened it moves into the field's left end — it is
+    // no longer a bar control (task 100).
     let _task = app::update(&mut harness.app, Message::SearchToggled);
     assert_eq!(harness.app.search().current_position(), None);
     {
@@ -590,7 +591,10 @@ fn ui_search_navigate() {
             sim.find("no results").is_ok(),
             "an open field shows no results"
         );
-        assert!(sim.find("Search").is_err(), "the open button is gone");
+        assert!(
+            sim.find("\u{1F50D}").is_err(),
+            "the magnifier is in the field, not the bar"
+        );
     }
 
     // Type the query: the fixture has two matches, one per page, in
@@ -652,6 +656,113 @@ fn ui_search_navigate() {
     }
 }
 
+/// A gap between the "File" label and the magnifier that proves the
+/// magnifier is right-aligned (the fill space, not the file menu, takes
+/// the width between them). A magnifier next to "File" would leave a gap
+/// of the bar's spacing (10 px); right-aligned it leaves hundreds.
+const SEARCH_RIGHT_END_GAP: f32 = 200.0;
+
+/// The search works like COSMIC Files (task 100): the magnifier at the
+/// bar's right end opens the field in its place — the magnifier inside the
+/// field's left end, the field focused, the `Aa` `‹` `›` `×` controls to
+/// its right — and `×` closes it, restoring the magnifier.
+#[test]
+fn ui_search_magnifier_opens_and_closes() {
+    // Closed bar: the magnifier is the bar's right-end control (before the
+    // jump field), not the "Search" text it used to be.
+    let app = App::new();
+    {
+        let mut sim = harness::view_simulator(&app);
+        let icon = sim.find("\u{1F50D}").expect("the magnifier");
+        let jump = sim.find(jump_field_id()).expect("the jump field");
+        assert!(
+            icon.bounds().x < jump.bounds().x,
+            "the magnifier sits before the jump field: icon {:?} vs jump {:?}",
+            icon.bounds(),
+            jump.bounds()
+        );
+        // Right end: the fill space — not the file menu — takes the width
+        // between the "File" label and the magnifier.
+        let file = sim.find("File").expect("the file menu label");
+        let gap = icon.bounds().x - (file.bounds().x + file.bounds().width);
+        assert!(
+            gap > SEARCH_RIGHT_END_GAP,
+            "the magnifier is right-aligned, not next to 'File': gap {gap}"
+        );
+        assert!(sim.find("Search").is_err(), "no 'Search' text in the bar");
+    }
+
+    // Clicking the magnifier reports the toggle; opening the search issues
+    // the field's focus command (the focused field is the view's single
+    // accent element, task 100).
+    let mut app = App::new();
+    let open = {
+        let mut sim = harness::view_simulator(&app);
+        sim.click("\u{1F50D}").expect("the magnifier");
+        sim.into_messages().collect::<Vec<_>>()
+    };
+    let [Message::SearchToggled] = open.as_slice() else {
+        panic!(
+            "the magnifier's press reports the toggle, got {} message(s)",
+            open.len()
+        )
+    };
+    let open_task = app::update(&mut app, Message::SearchToggled);
+    assert!(
+        runtime::task::into_stream(open_task).is_some(),
+        "opening the search focuses the field"
+    );
+
+    // Open bar: the field is present, its `Aa` `‹` `›` `×` controls sit to
+    // its right in order, and the magnifier is in the field, not the bar.
+    {
+        let mut sim = harness::view_simulator(&app);
+        let mut previous_x = sim
+            .find(search_field_id())
+            .expect("the field is present")
+            .bounds()
+            .x;
+        for control in ["Aa", "‹", "›", "×"] {
+            let bounds = sim.find(control).expect(control).bounds();
+            assert!(
+                bounds.x > previous_x,
+                "{control} sits to the right of the field / prior control: \
+                 {previous_x} vs {bounds:?}"
+            );
+            previous_x = bounds.x;
+        }
+        assert!(
+            sim.find("\u{1F50D}").is_err(),
+            "the magnifier is in the field, not the bar"
+        );
+    }
+
+    // The open bar's `×` closes the search, restoring the magnifier;
+    // closing issues no command.
+    let close = {
+        let mut sim = harness::view_simulator(&app);
+        sim.click("×").expect("the close button");
+        sim.into_messages().collect::<Vec<_>>()
+    };
+    let [Message::SearchToggled] = close.as_slice() else {
+        panic!(
+            "the close button's press reports the toggle, got {} message(s)",
+            close.len()
+        )
+    };
+    let close_task = app::update(&mut app, Message::SearchToggled);
+    assert!(!app.search().is_open(), "the search is closed");
+    assert!(
+        runtime::task::into_stream(close_task).is_none(),
+        "closing the search issues no command"
+    );
+    {
+        let mut sim = harness::view_simulator(&app);
+        assert!(sim.find("\u{1F50D}").is_ok(), "the magnifier is back");
+        assert!(sim.find(search_field_id()).is_err(), "the field is gone");
+    }
+}
+
 /// An active search shows its highlights (the matches the main view draws);
 /// closing the search removes them all and returns the menu bar to its
 /// closed layout.
@@ -700,7 +811,10 @@ fn ui_search_highlights_clear() {
     {
         let mut sim = harness::view_simulator(&harness.app);
         assert!(sim.find(search_field_id()).is_err(), "the field is gone");
-        assert!(sim.find("Search").is_ok(), "the open button is back");
+        assert!(
+            sim.find("\u{1F50D}").is_ok(),
+            "the magnifier is back in the bar"
+        );
     }
 }
 
@@ -2616,13 +2730,14 @@ fn icon_controls_stay_findable_through_their_tooltips() {
 
     // Closed bar + mode tabs (the empty app). Task 099 removed the ⋮
     // trigger (now the plain "File" label, no tooltip) and the zoom
-    // buttons (now rows in the "File" menu, not bar controls), so the
-    // tooltip-wrapped bar controls are the Search button and the mode
-    // tabs.
+    // buttons (now rows in the "File" menu, not bar controls), and task
+    // 100 made the "Search" button the magnifier icon (still
+    // tooltip-wrapped, now found by its glyph), so the tooltip-wrapped
+    // bar controls are the magnifier and the mode tabs.
     {
         let app = App::new();
         let mut sim = harness::view_simulator(&app);
-        for control in ["Search", "▦", "★", "☰"] {
+        for control in ["\u{1F50D}", "▦", "★", "☰"] {
             hover_over(&mut sim, control, LEAVE_AT);
             assert!(
                 sim.find(control).is_ok(),
