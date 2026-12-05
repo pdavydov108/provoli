@@ -140,7 +140,10 @@ reference window).
 with no document open, `<file name> — Provoli` with one — the name only,
 never the full path; re-evaluated on every render (task 084, `src/ui/mod.rs`
 `App::window_title()`, reported to the cosmic runtime via
-`set_window_title` after each `update`, task 101).
+`set_window_title` after each `update` (task 101), and to the header's
+centered title via `set_header_title` from the same string (task 109 —
+the runtime keeps the two fields separate and does not sync them; the
+title renders in the header's own `text::heading` style, 14 px bold).
 
 **Header** (the COSMIC header, task 102): the top row is the real COSMIC
 header drawn by the runtime — title in the center, the window's close /

@@ -325,12 +325,14 @@ impl cosmic::Application for App {
             return cosmic::task::message(cosmic::Action::Surface(action));
         }
         let task = update(&mut self.inner, message);
-        // The window title follows the open document (task 084): the
-        // cosmic runtime sets it from our report.
-        Task::batch([
-            task.map(cosmic::Action::App),
-            self.set_window_title(self.inner.window_title()),
-        ])
+        // Both titles follow the open document: the OS window title
+        // (task 084) and the header bar's centered title (task 109) —
+        // separate fields the runtime does not sync, so set them from
+        // the same string (the clone because each setter takes
+        // ownership).
+        let title = self.inner.window_title();
+        self.set_header_title(title.clone());
+        Task::batch([task.map(cosmic::Action::App), self.set_window_title(title)])
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -1706,6 +1708,37 @@ mod tests {
         assert_eq!(app.window_title(), "sample.pdf — Provoli");
         assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
         Ok(())
+    }
+
+    #[test]
+    fn update_sets_the_header_title_without_a_document() {
+        use cosmic::Application;
+
+        // The runtime draws the header's centered title from
+        // `core.window.header_title` — separate from the OS window
+        // title, and the runtime does not sync the two (task 109).
+        let mut app = App::init(cosmic::Core::default(), Flags { path: None }).0;
+
+        let _task = app.update(Message::SearchToggled);
+
+        assert_eq!(app.core().window.header_title, "Provoli");
+    }
+
+    #[test]
+    fn update_sets_the_header_title_to_the_loaded_document() {
+        use cosmic::Application;
+
+        let mut app = App::init(
+            cosmic::Core::default(),
+            Flags {
+                path: Some(fixture_path("sample.pdf")),
+            },
+        )
+        .0;
+
+        let _task = app.update(Message::SearchToggled);
+
+        assert_eq!(app.core().window.header_title, "sample.pdf — Provoli");
     }
 
     #[test]
