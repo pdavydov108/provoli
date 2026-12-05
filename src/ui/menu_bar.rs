@@ -9,9 +9,8 @@
 
 use std::path::Path;
 
-use cosmic::Apply;
 use cosmic::iced::widget::tooltip::Position;
-use cosmic::iced::widget::{TextInput, text, tooltip};
+use cosmic::iced::widget::{Container, Stack, TextInput, text, tooltip};
 use cosmic::iced::{Background, Length};
 use cosmic::widget::button::Catalog;
 
@@ -30,9 +29,10 @@ pub fn jump_field_id() -> cosmic::iced::widget::Id {
 }
 
 /// The COSMIC header's end region (task 102): the search's magnifier —
-/// or, while the search is open, the field (the magnifier as its leading
-/// icon) with the "Aa" match-case toggle (task 071), the next/previous
-/// result buttons, and the close button — then the jump-to-page field,
+/// or, while the search is open, the field (the magnifier as a passive
+/// overlay, task 106) with the "Aa" match-case toggle (task 071), the
+/// next/previous result buttons, and the close button — then the
+/// jump-to-page field,
 /// at the header's right end (task 100's convention; the header packs
 /// its `end` elements right, so the open field sits in place of the
 /// closed magnifier and grows left from it, the header's own spacing
@@ -55,7 +55,7 @@ pub fn header_end<'a, M: 'a + 'static + Clone>(
 ) -> Vec<cosmic::Element<'a, M>> {
     let mut elements = Vec::new();
     if app.search().is_open() {
-        elements.push(cosmic::Element::from(search_field(app, on_input)));
+        elements.push(search_field(app, on_input));
         elements.push(cosmic::Element::from(case_toggle(
             app.search().case_sensitive(),
             on_case_sensitive,
@@ -162,32 +162,108 @@ fn case_toggle_highlight(style: &mut cosmic::widget::button::Style) {
     style.background = Some(Background::Color(HIGHLIGHT_COLOR));
 }
 
-/// The open search's field (task 100; the icon follows the theme now,
-/// task 102): the platform's `TextInput` — it alone carries a leading
-/// icon — with the symbolic search icon inside the field's left end
-/// (the pinned `text_input::search_input`'s own convention: the 16 px
-/// icon in a container with 8 px padding). The field keeps
+/// The open search's field (task 100; the icon follows the theme,
+/// task 102; the placeholder, task 106): the platform's `TextInput`,
+/// styled with the platform's own `Search` class. The field keeps
 /// `search_field_id()` (the on-open focus command targets it, task
 /// 011) and the header's right alignment (its `Aa` `‹` `›` `×` follow
 /// it; the jump field stays at the very right). `on_input` reports the
 /// typed query on every change.
+///
+/// The magnifier is drawn as a passive overlay
+/// (`search_icon_overlay`), not the widget's `leading_icon`: the icon
+/// forces the field's intrinsic height to 48 px, but the header only
+/// offers 32 px, so the vendored widget clamps the field's box yet
+/// leaves its children at the 48 px positions — stranding the typed
+/// text, the cursor and the icon below the frame's center. Without a
+/// leading icon the widget re-centers its text under the clamp, and the
+/// field's left padding (`SEARCH_TEXT_LEFT_PADDING`) reserves the space
+/// the overlaid magnifier occupies.
+///
+/// The platform widget hard-codes its placeholder's alignment to the
+/// left (no setter or appearance field), so the field's own placeholder
+/// is empty and, while the query is empty, a centered stand-in is
+/// layered over it: [`search_placeholder_overlay`].
 fn search_field<'a, M: 'a + 'static + Clone>(
     app: &'a App,
     on_input: impl Fn(String) -> M + 'a,
-) -> cosmic::widget::text_input::TextInput<'a, M> {
-    cosmic::widget::text_input::TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
+) -> cosmic::Element<'a, M> {
+    let spacing = f32::from(cosmic::theme::active().cosmic().space_xxs());
+    let field = cosmic::widget::text_input::TextInput::new("", app.search().query())
         .font(cosmic::font::default())
-        .leading_icon(
-            search_icon()
-                .size(SEARCH_ICON_SIZE)
-                .apply(cosmic::widget::container)
-                .padding(SEARCH_ICON_PADDING)
-                .into(),
-        )
+        .padding(cosmic::iced::Padding {
+            top: spacing,
+            right: spacing,
+            bottom: spacing,
+            left: SEARCH_TEXT_LEFT_PADDING,
+        })
         .id(search_field_id())
         .width(SEARCH_FIELD_WIDTH)
-        .on_input(on_input)
+        .style(cosmic::theme::TextInput::Search)
+        .on_input(on_input);
+    let mut layers = vec![cosmic::Element::from(field)];
+    layers.push(search_icon_overlay().into());
+    if app.search().query().is_empty() {
+        layers.push(search_placeholder_overlay().into());
+    }
+    cosmic::Element::from(Stack::with_children(layers))
 }
+
+/// The search field's magnifier (task 106): drawn as a passive overlay
+/// layer, not the widget's `leading_icon` — see `search_field` for why.
+/// It sits `SEARCH_ICON_X` from the field's left edge, vertically
+/// centered in the frame: a fill layer aligned left and centered
+/// vertically, so it tracks the field's height. It captures no events,
+/// so the mouse and keyboard still reach the field below it.
+fn search_icon_overlay<'a, M: 'a + 'static>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
+    Container::new(search_icon().size(SEARCH_ICON_SIZE))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_y(Length::Fill)
+        .padding(cosmic::iced::padding::left(SEARCH_ICON_X))
+}
+
+/// The search field's centered placeholder stand-in (task 106): while
+/// the query is empty, `SEARCH_PLACEHOLDER` centered in the field —
+/// the theme's own placeholder color for the field's `Search` class at
+/// the field's font size, the `empty_hint` pattern (task 081). A fill
+/// layer: it captures no events, so the mouse and keyboard still reach
+/// the field below it.
+fn search_placeholder_overlay<'a, M: 'a>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
+    Container::new(
+        text(SEARCH_PLACEHOLDER)
+            .font(cosmic::font::default())
+            .size(SEARCH_FIELD_TEXT_SIZE)
+            .class(cosmic::theme::Text::Color(search_placeholder_color())),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+}
+
+/// The stand-in's color: the theme's placeholder color for the field's
+/// own `Search` class — the value the platform widget itself would
+/// draw the placeholder in (identical across its states), so the
+/// stand-in matches it exactly.
+fn search_placeholder_color() -> cosmic::iced::Color {
+    // Fully-qualified on purpose: the module's `button::Catalog`
+    // import defines `active`/`hovered`/… methods of the same names
+    // for `Theme`, and a trait import (at any scope) would make the
+    // call ambiguous.
+    cosmic::widget::text_input::StyleSheet::active(
+        &cosmic::theme::active(),
+        &cosmic::theme::TextInput::Search,
+    )
+    .placeholder_color
+}
+
+/// The field's text size: the renderer's default (the field sets none),
+/// which the field's typed text — and this stand-in, matching it — render
+/// at. It mirrors the app's `default_text_size` (`14.0`,
+/// `cosmic::app::Settings::default()`): keep the two in sync if the
+/// app's default changes, or the stand-in drifts from the typed text.
+const SEARCH_FIELD_TEXT_SIZE: f32 = 14.0;
 
 /// The header's jump-to-page field (task 060): the current page over the
 /// total, editable; submitting scrolls both panes to the typed page. The
@@ -244,12 +320,15 @@ pub const FILE_MENU_WIDTH: u16 = 200;
 /// theme and following its color (task 100's U+1F50D stand-in is gone:
 /// the headless renderer drew it in a color no theme chose).
 const SEARCH_ICON_NAME: &str = "system-search-symbolic";
-/// The open field's magnifier's size (task 102; the pinned
-/// `text_input::search_input`'s convention).
+/// The open field's magnifier's size (task 102).
 const SEARCH_ICON_SIZE: u16 = 16;
-/// The open field's magnifier's padding from the field's edge (task
-/// 102; the pinned `text_input::search_input`'s convention).
-const SEARCH_ICON_PADDING: u16 = 8;
+/// The open field's magnifier's distance from the field's left edge
+/// (task 106): the overlay's position, matching the field's former
+/// `leading_icon`.
+const SEARCH_ICON_X: f32 = 16.0;
+/// The open field's left padding (task 106): reserves the space the
+/// overlaid magnifier occupies, so the typed text begins to its right.
+const SEARCH_TEXT_LEFT_PADDING: f32 = 48.0;
 /// The magnifier button's tooltip (task 085): the button is icon-only,
 /// so the tooltip names it.
 const SEARCH_ICON_TOOLTIP: &str = "Search in document";
@@ -261,6 +340,9 @@ fn search_icon() -> cosmic::widget::icon::Named {
     cosmic::widget::icon::from_name(SEARCH_ICON_NAME)
 }
 const SEARCH_FIELD_WIDTH: Length = Length::Fixed(200.0);
+/// The open field's placeholder (task 106): drawn by the centered
+/// stand-in overlay, not by the field itself (whose own placeholder is
+/// empty — the platform widget would left-align it).
 const SEARCH_PLACEHOLDER: &str = "Search…";
 /// The search's match-case toggle's label (task 071): highlighted while
 /// matching distinguishes case.
