@@ -1,18 +1,21 @@
 # Provoli Design
 
 Source of truth for Provoli's visual design: colors, type, spacing, and
-components. As-built reference (generated 2026-12-03) — when code and this
-file disagree, the code wins until a design task updates this file.
+components. As-built reference (final pass 2026-12-05, after tasks
+101–103) — when code and this file disagree, the code wins until a
+design task updates this file.
 
 ## Principles
 
 - Dark, flat, minimal. No gradients, no shadows, no iconography library —
-  plain text glyphs are the icons.
-- Two-surface hierarchy: dark panes sit on a slightly lighter bar; floating
-  elements (chips, panels) are one more step lighter.
+  plain text glyphs are the icons, plus the platform's own symbolic
+  icons where COSMIC provides them (the search magnifier, task 102).
+- Two-surface hierarchy: dark panes sit under the COSMIC header (whose
+  chrome is the runtime's, task 102); floating elements (chips, panels)
+  are one more step lighter.
 - Neutral gray surfaces; the chromatic elements are the system accent
-  (loaded from COSMIC when present — the focused search field's
-  outline, see Colors → Chrome) and the yellow search highlight.
+  (the active COSMIC theme's — the focused search field's outline, see
+  Colors → Chrome) and the yellow search highlight.
 - Compatible with COSMIC DE dark: neutral surfaces; the only accent is
   the system's own (Colors → Chrome).
 
@@ -38,62 +41,52 @@ All surfaces are neutral grays. Values and their defining constants:
 | `TAB_ACTIVE_TEXT_COLOR` | `#e0e0e0` (alias of the above) | Active mode-tab glyph | `src/ui/left_view.rs` |
 | `HIGHLIGHT_COLOR` (search) | `rgba(255, 255, 0, 0.5)` | Search match highlights, main pane (a private const of the same name, distinct from the pane's gray chip above) | `src/ui/main_view.rs` |
 
-**Chrome — custom theme (task 080):** the app sets a custom iced `Theme`
-(`src/ui/theme.rs`, loaded once at boot), so the window background, all
-buttons, both text inputs, scrollbars, and the iced_aw menu dropdown
-render from it instead of iced's blue-purple default. Two sources:
-- **Built-in (fallback):** flat gray — background `#242424`
-  (`PANE_COLOR`), text `#e0e0e0`, primary `#4a4a4a` (button fills),
-  muted `#8f8f8f` for the remaining state colors.
-- **COSMIC DE dark (when present):** `src/core/cosmic.rs` parses
-  `~/.config/cosmic/…` and substitutes COSMIC's `background` and
-  `accent` for the built-in background and primary — on such systems
-  the focused search field's outline is the system accent (green
-  `#689D6A` on the reference machine). A light system, or
-  missing/unparseable files, keep the built-in palette (Provoli stays
-  dark).
-- **Full token set (task 089):** the same reader now loads the whole
-  v1 token set — the `background`/`primary`/`secondary` layer
-  containers (each with a 12-color `component` block), the twelve
-  role components, the spacing scale (`space_xxxs`…`space_xxxl`),
-  the corner-radius scale (`radius_0`…`radius_xl`), the
-  high-contrast flag and the interface font (defaulting to
-  "Open Sans" — the v1 files carry no font file) — into iced-free
-  structs in `core::cosmic` (RON-parsed via `ron`; a missing or
-  unparseable file leaves its part `None`/default). The palette
-  mapping above consumes background + accent; task 090 consumes the
-  rest of the set the UI needs — the interface font (Type) and the
-  file menu's panel border color (`primary` container's `divider`),
-  row hover fill (`primary` container's `component.hover`) and row
-  radius (`radius_s`) — resolved once into `theme::Tokens`
-  (`src/ui/theme.rs`), with the built-in `HIGHLIGHT_COLOR` / no
-  rounding fallback while the theme or its part is absent. Task 098
-  consumes the spacing scale as well — COSMIC's interface density
-  materializes in the `spacing` file — the density-driven spacing
-  (Spacing & geometry) reads its tokens, falling back to the built-in
-  Standard scale while the theme (or its file) is absent.
+**Chrome — the COSMIC theme (task 080; task 101):** the app runs on
+libcosmic's own theme: `cosmic::theme::Theme::system_dark()` set from
+`Settings` at boot, process-global, so the window background, all
+buttons, both text inputs, scrollbars, and the File menu all render
+from it. Task 080's hand-built iced `Theme` (`src/ui/theme.rs`) and
+the v1 files' RON parse (`core::cosmic`) are gone (task 101) — the
+cosmic-theme crate loads the v1 theme files itself, and the theme's
+values reach the widgets through the platform:
+- **The system's COSMIC theme (when present):** the COSMIC DE dark
+  files — the focused search field's outline is the system accent
+  (green `#689D6A` on the reference machine), the interface font is
+  the theme's (Type), and the density-driven spacing (Spacing &
+  geometry) reads the theme's spacing scale — COSMIC's interface
+  density materializes in the `spacing` file (task 098's contract),
+  so switching density in the settings changes the app.
+- **The built-in fallback:** while the system theme is absent,
+  cosmic-theme's own dark defaults apply.
+The app stays dark regardless (always-dark, task 080's decision —
+following the system light mode is a possible follow-up). `src/ui/theme.rs`
+is now just the `spacing()` accessor the density-driven values read
+the active theme's scale through (task 101).
 
-**Button style — one accent action per view (task 086, task 100):** the
-palette primary (the system accent) is reserved for the view's single
-main action. Task 100 made it the **focused search field's outline**
-(iced's default `Status::Focused` text-input border, the accent), not a
-button fill: every header button — the closed-header magnifier, the
+**Button style — one accent action per view (task 086, task 100,
+task 102):** the theme primary (the system accent) is reserved for the
+view's single main action. Task 100 made it the **focused search
+field's outline** (the theme's focused text-input border — the
+platform `TextInput`'s default class, task 102), not a button
+fill: every header button — the closed-header magnifier, the
 search's `Aa` `‹` `›` `×` — and the close/remove `×` controls (the
-properties panel, the bookmark rows) use the cosmic standard button (a
-neutral fill derived from the background, never the accent). The
+properties panel, the bookmark rows) use the cosmic standard
+button (a neutral fill derived from the background, never the
+accent). The
 search's `Aa` keeps its on/off signal without the accent: case-matching
 on carries the pane's neutral `HIGHLIGHT_COLOR` chip, off is plain
 standard.
 
 ## Type
 
-- Font: the theme font (task 090): the loaded COSMIC theme's
-  `FontConfig` — "Open Sans" regular on the reference machine (the v1
-  files carry no font file, so the COSMIC default) — baked into every
-  text via the `text()` helper (`src/ui/mod.rs`) and set on all three
-  text inputs via `TextInput::font` (search and jump in
-  `src/ui/menu_bar.rs`, the bookmark-edit field in `src/ui/left_view.rs`,
-  task 094).
+- Font: the active theme's interface font (task 090; task 101):
+  libcosmic sets it from the theme at boot, so the `text()` helper
+  (`src/ui/mod.rs`) is plain iced text — "Open Sans" regular on the
+  reference machine (the v1 files carry no font file, so the COSMIC
+  default). The header's two inputs set it explicitly via
+  `TextInput::font(cosmic::font::default())` (`src/ui/menu_bar.rs`);
+  the bookmark-edit field (`src/ui/left_view.rs`, task 094) relies on
+  the active theme.
 - Base text size: iced default 16 px.
 - Fixed sizes in use:
 
@@ -171,10 +164,11 @@ while a document is open, then — after a divider — the zoom rows
 "Zoom in" / "Zoom out" / "Reset zoom to 100%", task 099: the zoom
 controls live in the menu, and the current scale is not shown in the
 bar (superseding task 083's scale label). The menu's responsive
-collapse is tracked by the runtime under a stable bar id (`MENU_ID`);
-its state travels the app's `Message::Surface` channel, re-emitted as
-`cosmic::Action::Surface` for the runtime to intercept (the pinned
-libcosmic's own `examples/application` pattern). End region (task 102;
+collapse is tracked by the runtime under a stable bar id
+(`menu_bar_id()`, task 102); its state travels the app's
+`Message::Surface` channel, re-emitted as `cosmic::Action::Surface`
+for the runtime to intercept (the pinned libcosmic's own
+`examples/application` pattern). End region (task 102;
 `src/ui/menu_bar.rs` `header_end`): the search, COSMIC Files' style
 (task 100) — the platform's own symbolic search icon
 (`system-search-symbolic`, resolved against the system icon theme —
@@ -210,8 +204,9 @@ page reserves its exact pixel size with a `#2f2f2f` fill and centered
 "Page N — loading…" note; search matches get translucent yellow rectangles;
 while search is open, a `#3a3a3a` counter chip floats in the top-left corner
 ("N of M results" / "no results"). With no document open, a centered muted
-hint replaces the page column: "No document open — open a file from the ⋮
-menu" (`PENDING_PAGE_TEXT_COLOR`, task 081).
+hint replaces the page column: "No document open — open a file from the
+File menu" (`PENDING_PAGE_TEXT_COLOR`, task 081; the wording follows the
+menu's "File" trigger, task 103).
 
 **Properties popup**: invisible full-viewport backdrop (any press closes),
 panel anchored at the content's top — directly under the COSMIC header,
@@ -225,14 +220,15 @@ per document.
 
 ## States
 
-- **Default / hover / focus**: the custom theme (task 080) — button
-  fills are all neutral secondary; the focus accent is the search
-  field's `Status::Focused` outline in the palette primary (the
-  system accent when COSMIC is loaded) (tasks 086, 100).
+- **Default / hover / focus**: the active COSMIC theme (task 101) —
+  button fills are all neutral secondary; the focus accent is the
+  search field's focused outline in the theme primary (the system
+  accent — the platform `TextInput`'s default class, task 102)
+  (tasks 086, 100).
 - **Loading**: pending page/thumbnail placeholders (see above).
 - **Empty**: with no document, the main pane shows a centered muted
-  hint pointing at the `⋮` menu (task 081); the left pane is still
-  blank. Jump field shows the
+  hint pointing at the header's "File" menu (task 081; task 103); the
+  left pane is still blank. Jump field shows the
   "Go to page…" placeholder and does nothing. Bookmarks mode shows "No
   bookmarks yet"; Outline mode shows "No bookmarks".
 - **Error**: no in-UI error state. Open/render/search failures are logged
@@ -286,7 +282,9 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    title stayed "Provoli"; nothing in the UI labeled the current
    file.~~ — fixed by task 084 (the title is now
    "<file name> — Provoli", `App::window_title()` in
-   `src/ui/mod.rs` + the `TitleFn` closure in `src/main.rs`).
+   `src/ui/mod.rs`, reported to the runtime's window title from
+   `src/app.rs` — task 101 replaced the then-current `TitleFn` closure in
+   `src/main.rs`).
 9. ~~**Icon-only controls carry ambiguous accessible names.** `⋮`, `+`, `−`,
    `‹`, `›`, `×`, the tab glyphs, and the row `×` are single glyphs with no
    tooltip or label; meaning rests on position.~~ — theme side fixed by

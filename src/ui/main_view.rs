@@ -135,7 +135,10 @@ fn counter_padding() -> f32 {
 /// the viewport, and the hint would sit at the top.
 fn empty_hint<'a, M: 'a>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
     Container::new(
-        text("No document open — open a file from the ⋮ menu")
+        // The menu's trigger is the "File" label (task 099), in the
+        // COSMIC header (task 102) — the ⋮ the hint used to name is
+        // gone.
+        text("No document open — open a file from the File menu")
             .class(cosmic::theme::Text::Color(PENDING_PAGE_TEXT_COLOR)),
     )
     .width(Length::Fill)
