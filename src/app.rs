@@ -94,19 +94,20 @@ pub enum Message {
     /// The user pressed Esc while a row was being edited (task 094):
     /// cancel the edit — the title and the store are untouched.
     BookmarkEditCanceled,
-    /// The user zoomed the main pane — the menu bar's `+`/`−`/`100%`
-    /// buttons or Ctrl+wheel over it.
+    /// The user zoomed the main pane — the File menu's zoom rows
+    /// (task 099) or Ctrl+wheel over it.
     Zoom {
         change: ui::Zoom,
     },
-    /// The user typed `text` into the menu bar's jump-to-page field
-    /// (task 060): the field shows it until it is submitted or a scroll
-    /// report makes it mirror the scroll state again.
+    /// The user typed `text` into the header's jump-to-page field
+    /// (task 060; task 102 moved it into the header): the field shows it
+    /// until it is submitted or a scroll report makes it mirror the
+    /// scroll state again.
     JumpField {
         text: String,
     },
-    /// The user submitted the menu bar's jump-to-page field (task 060)
-    /// with `text`: scroll both panes to the page it names.
+    /// The user submitted the header's jump-to-page field (task 060;
+    /// task 102) with `text`: scroll both panes to the page it names.
     JumpSubmitted {
         text: String,
     },
@@ -123,6 +124,13 @@ pub enum Message {
     /// pressed a recent-files entry: open it, replacing the loaded document.
     FileChosen {
         path: PathBuf,
+    },
+    /// The user pressed the header File menu's `index`-th recent entry
+    /// (task 102): the menu's actions must be `Copy`, so the entry is
+    /// referenced by its index in the recents list as displayed; the app
+    /// resolves it against that list.
+    RecentOpened {
+        index: usize,
     },
     /// The user cancelled the file picker.
     FilePickerCancelled,
@@ -143,6 +151,12 @@ pub enum Message {
     /// The debounced-save tick fired (task 063): persist the layout state if
     /// it changed.
     SaveDue,
+    /// The cosmic header's surface channel (task 102): the header's menu
+    /// bar reports its responsive state through it; the message is
+    /// re-emitted as `cosmic::Action::Surface` for the runtime to
+    /// intercept (the pinned libcosmic's own examples handle it the same
+    /// way).
+    Surface(cosmic::surface::Action<Message>),
 }
 
 /// How often the debounced save runs (task 063): a resize or a zoom marks the
@@ -161,6 +175,116 @@ const APP_ID: &str = "dev.pablo.provoli";
 #[derive(Clone, Debug, Default)]
 pub struct Flags {
     pub path: Option<PathBuf>,
+}
+
+/// The header File menu's action (task 102): the cosmic menu's items route
+/// every press through a `Copy` action, so the recents entries carry their
+/// index in the recents list as displayed — the app resolves it against
+/// that list in `update`. The action's message is the app's `Message`
+/// itself, so the menu publishes it directly; only the header's responsive
+/// state travels the `Surface` channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HeaderAction {
+    /// The "Open file…" entry: pick a file.
+    OpenFile,
+    /// The `index`-th recent entry: open it (its path, as displayed).
+    Recent(usize),
+    /// The "Document properties…" entry: open the properties popup.
+    DocumentProperties,
+    /// A zoom row (task 099 moved them into the menu).
+    Zoom(ui::Zoom),
+}
+
+impl cosmic::widget::menu::Action for HeaderAction {
+    type Message = Message;
+
+    fn message(&self) -> Message {
+        match self {
+            HeaderAction::OpenFile => Message::OpenFile,
+            HeaderAction::Recent(index) => Message::RecentOpened { index: *index },
+            HeaderAction::DocumentProperties => Message::DocumentProperties,
+            HeaderAction::Zoom(change) => Message::Zoom { change: *change },
+        }
+    }
+}
+
+/// The header's menu bar's id (task 102): stable across builds, so the
+/// responsive menu bar's state (its collapse, tracked by the runtime under
+/// this id) survives view rebuilds.
+fn menu_bar_id() -> cosmic::iced::id::Id {
+    static ID: std::sync::OnceLock<cosmic::iced::id::Id> = std::sync::OnceLock::new();
+    ID.get_or_init(|| cosmic::iced::id::Id::new("file-menu"))
+        .clone()
+}
+
+/// The header File menu's items (task 102): "Open file…", the recent
+/// files (newest first) in a "Recents" folder that opens on cursor hover,
+/// — while a document is open — "Document properties…" (task 066), and
+/// the zoom rows (task 099). Task 101's in-content rows, now typed on
+/// the header's [`HeaderAction`]; the widget's own `Item`s give the
+/// rows the menu's geometry, icons, and middle-ellipsis for free.
+fn file_menu_items(
+    app: &ui::App,
+) -> Vec<(
+    String,
+    Vec<cosmic::widget::menu::Item<HeaderAction, String>>,
+)> {
+    use cosmic::widget::menu::Item;
+
+    let mut items = vec![Item::Button(
+        ui::menu_bar::OPEN_FILE_TEXT.into(),
+        None,
+        HeaderAction::OpenFile,
+    )];
+    if !app.recents().is_empty() {
+        items.push(Item::Divider);
+        // The action carries the index, not the path: the app resolves
+        // it against the recents list as displayed.
+        items.push(Item::Folder(
+            ui::menu_bar::RECENTS_TEXT.into(),
+            app.recents()
+                .iter()
+                .enumerate()
+                .map(|(index, path)| {
+                    Item::Button(
+                        ui::menu_bar::file_name(path),
+                        None,
+                        HeaderAction::Recent(index),
+                    )
+                })
+                .collect(),
+        ));
+    }
+    // Only with a document open: there is nothing to show otherwise.
+    if app.document().is_some() {
+        items.push(Item::Divider);
+        items.push(Item::Button(
+            ui::menu_bar::PROPERTIES_TEXT.into(),
+            None,
+            HeaderAction::DocumentProperties,
+        ));
+    }
+    // The zoom group (task 099): always present and always last, so the
+    // leading divider is unconditional.
+    items.extend([
+        Item::Divider,
+        Item::Button(
+            ui::menu_bar::ZOOM_IN_TEXT.into(),
+            None,
+            HeaderAction::Zoom(ui::Zoom::In),
+        ),
+        Item::Button(
+            ui::menu_bar::ZOOM_OUT_TEXT.into(),
+            None,
+            HeaderAction::Zoom(ui::Zoom::Out),
+        ),
+        Item::Button(
+            ui::menu_bar::ZOOM_RESET_TEXT.into(),
+            None,
+            HeaderAction::Zoom(ui::Zoom::Reset),
+        ),
+    ]);
+    vec![(ui::menu_bar::FILE_MENU_LABEL.into(), items)]
 }
 
 /// The cosmic application (task 101): the COSMIC core, and the app state
@@ -194,6 +318,12 @@ impl cosmic::Application for App {
     }
 
     fn update(&mut self, message: Message) -> cosmic::app::Task<Message> {
+        if let Message::Surface(action) = message {
+            // The header's surface channel (task 102): the runtime
+            // intercepts it — the menu bar's responsive state is tracked
+            // there, not in the app.
+            return cosmic::task::message(cosmic::Action::Surface(action));
+        }
         let task = update(&mut self.inner, message);
         // The window title follows the open document (task 084): the
         // cosmic runtime sets it from our report.
@@ -209,6 +339,42 @@ impl cosmic::Application for App {
 
     fn view(&self) -> cosmic::Element<'_, Message> {
         view(&self.inner)
+    }
+
+    /// The COSMIC header's start region (task 102): the File menu — the
+    /// in-content bar of task 101, now hosted by the real header. The
+    /// menu publishes its [`HeaderAction`]s as app messages directly; the
+    /// `Surface` channel carries only its responsive state.
+    fn header_start(&self) -> Vec<cosmic::Element<'_, Message>> {
+        use cosmic::widget::menu::ItemWidth;
+
+        vec![
+            cosmic::widget::responsive_menu_bar()
+                .item_width(ItemWidth::Uniform(ui::menu_bar::FILE_MENU_WIDTH))
+                .into_element(
+                    self.core(),
+                    &std::collections::HashMap::new(),
+                    menu_bar_id(),
+                    Message::Surface,
+                    file_menu_items(&self.inner),
+                ),
+        ]
+    }
+
+    /// The COSMIC header's end region (task 102): the search's magnifier
+    /// — or, while open, the field with its "Aa" ‹ › × — and the
+    /// jump-to-page field, at the header's right end (task 100's
+    /// convention, now the header's own).
+    fn header_end(&self) -> Vec<cosmic::Element<'_, Message>> {
+        ui::menu_bar::header_end(
+            &self.inner,
+            || Message::SearchToggled,
+            |query| Message::QueryChanged { query },
+            |step| Message::SearchStep { step },
+            |case_sensitive| Message::SearchCaseToggled { case_sensitive },
+            |text| Message::JumpField { text },
+            |text| Message::JumpSubmitted { text },
+        )
     }
 }
 
@@ -753,31 +919,40 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::DocumentProperties => document_properties(app),
         Message::PropertiesClosed => properties_closed(app),
         Message::FileChosen { path } => open_chosen(app, path),
+        Message::RecentOpened { index } => {
+            // The menu's action carried the index, not the path (task
+            // 102): resolve it against the recents list as displayed.
+            match app.recents().get(index).cloned() {
+                Some(path) => open_chosen(app, path),
+                None => Task::none(),
+            }
+        }
         Message::FilePickerCancelled => Task::none(),
         Message::WindowResized { size } => window_resized(app, size),
         Message::WindowMoved { position } => window_moved(app, position),
         Message::PaneResized(event) => pane_resized(app, event),
         Message::SaveDue => save_due(app),
+        // The header's channel is intercepted by the `Application` impl
+        // (task 102) before it reaches the app state — unreachable here.
+        Message::Surface(_) => Task::none(),
     }
 }
 
-/// Full window layout. The pane scrollables report the user's scrolling,
-/// the left pane reports clicked thumbnails, the Bookmarks mode reports
-/// its add button, the pressed row's × (task 070), a pressed row (a
-/// single press navigates; the double the app times into the row's
-/// rename, task 094), and the editing row's field — its typed title,
-/// Enter (save) and Esc (cancel) (task 094) — the file menu reports its
-/// "Open file…", recent and "Document properties…" entries, the search
-/// field and its "Aa" match-case toggle (task 071), the left pane's mode
-/// tabs (task 069), the main pane's zoom buttons, and the jump-to-page
-/// field; the properties popup's backdrop (task 066) reports its close;
-/// all other messages come from the background render task.
+/// Full window layout (task 102): the panes only — the top row is the
+/// COSMIC header (the File menu, the search and the jump field), built by
+/// the `Application` impl's `header_start`/`header_end`. The pane
+/// scrollables report the user's scrolling, the left pane reports clicked
+/// thumbnails, the Bookmarks mode reports its add button, the pressed
+/// row's × (task 070), a pressed row (a single press navigates; the
+/// double the app times into the row's rename, task 094), and the editing
+/// row's field — its typed title, Enter (save) and Esc (cancel) (task
+/// 094) — the left pane's mode tabs (task 069), and the main pane's
+/// zoom; the properties popup's backdrop (task 066) reports its close;
+/// all other messages come from the background render task or the header
+/// (its menu's [`HeaderAction`]s, its search and jump fields).
 pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
     ui::properties::popup(
         app.view(
-            || Message::OpenFile,
-            |path| Message::FileChosen { path },
-            || Message::DocumentProperties,
             |offset, viewport_height| Message::Scrolled {
                 pane: ui::Pane::Left,
                 offset,
@@ -790,10 +965,6 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
                 viewport_height,
             },
             Message::PaneResized,
-            || Message::SearchToggled,
-            |query| Message::QueryChanged { query },
-            |step| Message::SearchStep { step },
-            |case_sensitive| Message::SearchCaseToggled { case_sensitive },
             |mode| Message::LeftModeChanged { mode },
             || Message::BookmarkAdded,
             |index| Message::BookmarkRemoved { index },
@@ -802,8 +973,6 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
             || Message::BookmarkEditSubmitted,
             || Message::BookmarkEditCanceled,
             |change| Message::Zoom { change },
-            |text| Message::JumpField { text },
-            |text| Message::JumpSubmitted { text },
         )
         .into(),
         app.properties(),
@@ -1062,17 +1231,10 @@ mod tests {
         let (app, _task) = boot_with(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
         let _element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -1080,8 +1242,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
     }
@@ -1096,17 +1256,10 @@ mod tests {
         let (app, _task) = load_document(Arc::new(document), &fixture_path("render-error.pdf"));
         assert!(!app.has_page());
         let _element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -1114,8 +1267,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
         Ok(())
@@ -1472,6 +1623,88 @@ mod tests {
         assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
         assert_eq!(app.page_tops(ui::Pane::Left).len(), 2);
         assert_eq!(app.search().current_position(), Some((1, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn header_action_maps_to_the_app_messages() {
+        use cosmic::widget::menu::Action;
+
+        // The File menu's rows publish these actions (task 102): each
+        // must translate to the app message its handler expects.
+        assert!(matches!(
+            HeaderAction::OpenFile.message(),
+            Message::OpenFile
+        ));
+        assert!(matches!(
+            HeaderAction::Recent(2).message(),
+            Message::RecentOpened { index: 2 }
+        ));
+        assert!(matches!(
+            HeaderAction::DocumentProperties.message(),
+            Message::DocumentProperties
+        ));
+        assert!(matches!(
+            HeaderAction::Zoom(ui::Zoom::In).message(),
+            Message::Zoom {
+                change: ui::Zoom::In
+            }
+        ));
+        assert!(matches!(
+            HeaderAction::Zoom(ui::Zoom::Out).message(),
+            Message::Zoom {
+                change: ui::Zoom::Out
+            }
+        ));
+        assert!(matches!(
+            HeaderAction::Zoom(ui::Zoom::Reset).message(),
+            Message::Zoom {
+                change: ui::Zoom::Reset
+            }
+        ));
+    }
+
+    #[test]
+    fn update_recent_opened_opens_the_entry_as_displayed() -> Result<(), core::open::OpenError> {
+        // The menu's action carries the entry's index, not its path
+        // (task 102): the app resolves it against the recents list as
+        // displayed and opens that file.
+        let file = std::env::temp_dir().join(format!(
+            "provoli-app-recent-opened-{}.yaml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&file);
+        // Newest first: with-info.pdf ahead of the sample just loaded.
+        core::recents::add(&file, &document_key(&fixture_path("sample.pdf")));
+        core::recents::add(&file, &document_key(&fixture_path("with-info.pdf")));
+
+        let (mut app, _task) = boot_with(&fixture_path("sample.pdf"));
+        app.load_recents(&file);
+        let expected = app.recents()[0].clone();
+        assert_eq!(ui::menu_bar::file_name(&expected), "with-info.pdf");
+
+        let _task = update(&mut app, Message::RecentOpened { index: 0 });
+
+        // The first entry's file opened: the title mirrors it.
+        assert_eq!(app.window_title(), "with-info.pdf — Provoli");
+        Ok(())
+    }
+
+    #[test]
+    fn update_recent_opened_out_of_range_is_graceful() -> Result<(), core::open::OpenError> {
+        // An index past the list's end (the list holds at most 5, the
+        // core's cap): no entry resolves, so nothing opens — the loaded
+        // document stays untouched (task 102's edge case).
+        let (mut app, _task) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+
+        let _task = update(&mut app, Message::RecentOpened { index: 99 });
+
+        // Same document: the title and the loaded pages are untouched.
+        assert_eq!(app.window_title(), "sample.pdf — Provoli");
+        assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
         Ok(())
     }
 
@@ -1854,9 +2087,9 @@ mod tests {
 
     /// The search result's counter, floating in the main pane's top
     /// corner while the search is open (task 067): "N of M results" on
-    /// a match — on the main pane, not the menu bar — "no results" for
-    /// an open search with zero matches, and gone when the search
-    /// closes.
+    /// a match — on the main pane, not in the header (task 102) —
+    /// "no results" for an open search with zero matches, and gone when
+    /// the search closes.
     #[ignore = "simulator suite on cosmic: task 104"]
     #[test]
     fn search_counter_on_main_pane() -> Result<(), core::open::OpenError> {
@@ -1873,7 +2106,8 @@ mod tests {
         );
 
         // The counter shows the current result, placed on the main
-        // pane — below the menu bar, which no longer carries it.
+        // pane — not in the left pane's territory (task 102: the top
+        // row is the header, outside the content's view).
         counter_on_main_pane(&app, "1 of 2 results");
 
         // An open search with zero matches: "no results", in the same
@@ -1900,26 +2134,24 @@ mod tests {
         Ok(())
     }
 
-    /// The search's counter `label` floats on the main pane, not the
-    /// menu bar (task 067): its top edge is at or below the bar's
-    /// bottom.
+    /// The search's counter `label` floats on the main pane (task 067;
+    /// task 102): since task 102 the top row is the COSMIC header,
+    /// outside the content's view, so the counter's placement is pinned
+    /// against the left pane — its left edge is at or past the main
+    /// pane's left edge, never in the left pane's territory.
     fn counter_on_main_pane(app: &ui::App, label: &str) {
         use iced_test::simulator;
 
-        let bar_bottom = match ui::menu_bar::MENU_BAR_TOTAL_HEIGHT {
-            cosmic::iced::Length::Fixed(height) => height,
-            other => panic!("the menu bar has a fixed height: {other:?}"),
-        };
         let mut sim = simulator(view(app));
         let bounds = sim
             .find(label)
             .map(|text| text.bounds())
             .unwrap_or_else(|other| panic!("the main pane's {label:?} counter: {other:?}"));
+        let main_left = app.left_width();
         assert!(
-            bounds.y >= bar_bottom,
-            "the counter floats on the main pane, below the menu bar: {} >= {}",
-            bounds.y,
-            bar_bottom
+            bounds.x >= main_left,
+            "the counter floats on the main pane (its left edge is at {main_left}), not in the left pane: counter x {x}",
+            x = bounds.x
         );
     }
 

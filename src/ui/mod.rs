@@ -85,9 +85,9 @@ pub struct App {
     /// `DOUBLE_CLICK_WINDOW` read as a double-click.
     last_bookmark_press: Option<Instant>,
     last_bookmark_press_row: Option<usize>,
-    /// The recent files, newest first; the menu bar lists them and a press
-    /// opens one. Loaded at startup and recorded on every open (task 022);
-    /// capped at the core's maximum (5).
+    /// The recent files, newest first; the header's File menu lists them
+    /// and a press opens one (task 102). Loaded at startup and recorded
+    /// on every open (task 022); capped at the core's maximum (5).
     recents: Vec<PathBuf>,
     /// The search field's state.
     search: SearchState,
@@ -708,7 +708,7 @@ impl App {
         Some((main_top, left_top))
     }
 
-    /// The search state, for the menu bar's view and tests.
+    /// The search state, for the header's view and tests (task 102).
     pub fn search(&self) -> &SearchState {
         &self.search
     }
@@ -870,21 +870,23 @@ impl App {
         &self.bookmark_draft
     }
 
-    /// The recent files, newest first; the menu bar lists them.
+    /// The recent files, newest first; the header's File menu lists them
+    /// (task 102).
     pub fn recents(&self) -> &[PathBuf] {
         &self.recents
     }
 
-    /// Load the recent files from `file` into the menu bar's list. A
-    /// missing or corrupt file loads an empty list (the core logs it).
-    /// Called once at startup.
+    /// Load the recent files from `file` into the File menu's list
+    /// (task 102). A missing or corrupt file loads an empty list (the
+    /// core logs it). Called once at startup.
     pub fn load_recents(&mut self, file: &Path) {
         self.recents = crate::core::recents::load(file);
     }
 
     /// Record `path` as the most recent file in `file` and refresh the
-    /// menu bar's list from it: the core moves it to the front, drops
-    /// duplicates, and keeps only the maximum (5). Called on every open.
+    /// File menu's list from it (task 102): the core moves it to the
+    /// front, drops duplicates, and keeps only the maximum (5). Called
+    /// on every open.
     pub fn record_recent(&mut self, file: &Path, path: &Path) {
         crate::core::recents::add(file, path);
         self.recents = crate::core::recents::load(file);
@@ -1607,9 +1609,9 @@ impl App {
             .unwrap_or_else(|| self.page_indicator().unwrap_or_default())
     }
 
-    /// The menu bar's jump-field text while it mirrors the scroll state
-    /// (task 060): the current page (1-based) over the document's total;
-    /// `None` while no pages are prepared.
+    /// The header's jump-field text while it mirrors the scroll state
+    /// (task 060; task 102): the current page (1-based) over the
+    /// document's total; `None` while no pages are prepared.
     pub(crate) fn page_indicator(&self) -> Option<String> {
         let total = self.pages.len();
         (total != 0).then(|| format!("{} / {}", self.current_page + 1, total))
@@ -1666,10 +1668,12 @@ impl App {
         Some((pages, offset, document))
     }
 
-    /// Full window layout: menu bar on top, left and main panes below,
-    /// the panes in their draggable split (task 064).
-    /// `on_open` reports the file menu's "Open file…" entry;
-    /// `on_recent` reports a pressed recent entry;
+    /// Full window layout (task 102): the left and main panes in their
+    /// draggable split (task 064) — the whole body. The top row is the
+    /// COSMIC header now (the File menu in its start region, the search
+    /// and the jump field in its end region), built by the `Application`
+    /// impl's `header_start`/`header_end`, so no top-row closures reach
+    /// the body.
     /// `on_left_scroll` and `on_main_scroll` report a pane's scroll
     /// offset in pixels from the top of its content and the pane's
     /// viewport height — a user scroll or the pane's own report when its
@@ -1678,22 +1682,14 @@ impl App {
     /// ratio, as the grid reports it (task 064);
     /// `on_left_click` reports the page index of a clicked thumbnail, or
     /// the page a clicked outline or user-bookmark row points to;
-    /// `on_search_toggle` reports the search open/close buttons;
-    /// `on_search_input` reports the search field's text on every change;
-    /// `on_search_step` reports the search next/previous buttons;
-    /// `on_search_case_sensitive` reports the "Aa" match-case toggle's new
-    /// state (task 071);
     /// `on_left_mode_select` reports the left pane's pressed mode tab
     /// (task 069);
     /// `on_bookmark_add` and `on_bookmark_remove` report the Bookmarks
     /// mode's add button, and the index of the pressed row's × (task
     /// 070);
-    /// `on_zoom` reports the main pane's zoom changes — the menu bar's
-    /// `+`/`−`/`100%` buttons and Ctrl+wheel over the main pane (both,
-    /// so the closure is `Clone`);
-    /// `on_jump_input` reports the jump-to-page field's text on every
-    /// change; `on_jump_submit` reports the field's text when the user
-    /// submits it (task 060).
+    /// `on_zoom` reports the main pane's zoom changes — Ctrl+wheel over
+    /// the main pane (the header menu's zoom rows, task 099, publish the
+    /// header's own action instead).
     // One closure per interactive widget; bundling them would hide the
     // wiring behind a struct the rest of the crate would not use.
     #[allow(
@@ -1702,17 +1698,10 @@ impl App {
     )]
     pub fn view<'a, M: 'a + 'static + Clone>(
         &'a self,
-        on_open: impl Fn() -> M + 'a,
-        on_recent: impl Fn(PathBuf) -> M + 'a,
-        on_properties: impl Fn() -> M + 'a,
         on_left_scroll: impl Fn(f32, f32) -> M + 'a,
         on_left_click: impl Fn(usize) -> M + 'a,
         on_main_scroll: impl Fn(f32, f32) -> M + 'a,
         on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
-        on_search_toggle: impl Fn() -> M + 'a,
-        on_search_input: impl Fn(String) -> M + 'a,
-        on_search_step: impl Fn(SearchStep) -> M + 'a,
-        on_search_case_sensitive: impl Fn(bool) -> M + 'a,
         on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
         on_bookmark_add: impl Fn() -> M + 'a,
         on_bookmark_remove: impl Fn(usize) -> M + 'a,
@@ -1721,51 +1710,34 @@ impl App {
         on_bookmark_edit_submit: impl Fn() -> M + 'a,
         on_bookmark_edit_cancel: impl Fn() -> M + 'a,
         on_zoom: impl Fn(Zoom) -> M + 'a + Clone,
-        on_jump_input: impl Fn(String) -> M + 'a,
-        on_jump_submit: impl Fn(String) -> M + 'a,
     ) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
-        column![
-            menu_bar::menu_bar(
-                self,
-                on_open,
-                on_recent,
-                on_properties,
-                on_zoom.clone(),
-                on_search_toggle,
-                on_search_input,
-                on_search_step,
-                on_search_case_sensitive,
-                on_jump_input,
-                on_jump_submit
-            ),
-            panes_row(
-                &self.pane_state,
-                self.left_mode,
-                &self.thumbnails,
-                self.bookmarks(),
-                self.user_bookmarks(),
-                self.editing_bookmark,
-                &self.bookmark_draft,
-                &self.pages,
-                self.search.matches(),
-                &self.search,
-                self.document().is_some(),
-                self.zoom,
-                self.current_page,
-                on_left_scroll,
-                on_left_click,
-                on_left_mode_select,
-                on_bookmark_add,
-                on_bookmark_remove,
-                on_bookmark_click,
-                on_bookmark_edit_input,
-                on_bookmark_edit_submit,
-                on_bookmark_edit_cancel,
-                on_main_scroll,
-                on_zoom,
-                on_pane_resize
-            )
-        ]
+        column![panes_row(
+            &self.pane_state,
+            self.left_mode,
+            &self.thumbnails,
+            self.bookmarks(),
+            self.user_bookmarks(),
+            self.editing_bookmark,
+            &self.bookmark_draft,
+            &self.pages,
+            self.search.matches(),
+            &self.search,
+            self.document().is_some(),
+            self.zoom,
+            self.current_page,
+            on_left_scroll,
+            on_left_click,
+            on_left_mode_select,
+            on_bookmark_add,
+            on_bookmark_remove,
+            on_bookmark_click,
+            on_bookmark_edit_input,
+            on_bookmark_edit_submit,
+            on_bookmark_edit_cancel,
+            on_main_scroll,
+            on_zoom,
+            on_pane_resize
+        )]
         .width(Length::Fill)
         .height(Length::Fill)
     }
@@ -2118,17 +2090,10 @@ mod tests {
 
         let app = App::new();
         let element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2136,8 +2101,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2209,17 +2172,10 @@ mod tests {
         }
 
         let element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2227,8 +2183,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2296,17 +2250,10 @@ mod tests {
 
         let app = App::new();
         let element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2314,8 +2261,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2350,17 +2295,10 @@ mod tests {
 
         let app = App::new();
         let element = app.view(
-            || "open",
-            |_| "recent",
-            || "properties",
             |_, _| "scrolled_left",
             |_| "thumbnail",
             |_, _| "scrolled_main",
             |_| "pane_resized",
-            || "search_toggled",
-            |_| "input",
-            |_| "step",
-            |_| "case_sensitive",
             |_| "mode",
             || "bookmark_added",
             |_| "bookmark_removed",
@@ -2369,8 +2307,6 @@ mod tests {
             || "bookmark_edit_submitted",
             || "bookmark_edit_canceled",
             |_| "zoom",
-            |_| "jump_input",
-            |_| "jump_submit",
         );
         let mut ui = simulator(element);
         ui.click("File").expect("the file menu's trigger");
@@ -2401,17 +2337,10 @@ mod tests {
         );
 
         let element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2419,8 +2348,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2540,17 +2467,10 @@ mod tests {
         app.prepare_pages(&[(2, 2), (4, 4)]);
         app.complete_page(0, dummy_page());
         let _element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2558,8 +2478,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
     }
@@ -2569,17 +2487,10 @@ mod tests {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
         let _element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2587,8 +2498,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
     }
@@ -2599,17 +2508,10 @@ mod tests {
         app.toggle_search();
         app.on_query("Provoli fixture");
         let _element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2617,8 +2519,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
         Ok(())
@@ -2631,17 +2531,10 @@ mod tests {
         app.prepare_thumbnails(&[(2, 2), (4, 4)]);
         let _ = app.set_left_mode(LeftMode::Bookmarks);
         let _element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2649,8 +2542,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
     }
@@ -2661,17 +2552,10 @@ mod tests {
         let mut app = bookmarks_app()?;
         let _ = app.set_left_mode(LeftMode::Outline);
         let _element = app.view(
-            || (),
-            |_| (),
-            || (),
             |_, _| (),
             |_| (),
             |_, _| (),
             |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
             |_| (),
             || (),
             |_| (),
@@ -2679,8 +2563,6 @@ mod tests {
             |_| (),
             || (),
             || (),
-            |_| (),
-            |_| (),
             |_| (),
         );
         Ok(())

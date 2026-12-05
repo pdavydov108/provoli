@@ -1,6 +1,6 @@
 //! The document-properties popup (task 066): a read-only panel listing
-//! the open document's /Info fields and basic facts, anchored below the
-//! menu bar.
+//! the open document's /Info fields and basic facts, anchored at the
+//! content's top, directly under the COSMIC header (task 102).
 //!
 //! The panel is an iced overlay (the `Tooltip` pattern): while it is
 //! open, the wrapper returns an overlay element, and iced gives it every
@@ -22,7 +22,6 @@ use cosmic::iced::widget::tooltip::Position;
 use cosmic::iced::widget::{Column, Container, MouseArea, Row, Space, button, tooltip};
 use cosmic::iced::{Alignment, Color, Event, Length, Point, Rectangle, Size, Vector};
 
-use super::menu_bar;
 use super::pane_container;
 use super::text;
 use crate::core::properties::Properties;
@@ -316,7 +315,9 @@ impl<'a, 'b, M> overlay::Overlay<M, cosmic::Theme, cosmic::Renderer> for PanelOv
 }
 
 /// The overlay's content: a full-viewport backdrop, so any press reports
-/// the close, with the panel anchored below the menu bar. `close` is the
+/// the close, with the panel anchored at the content's top — directly
+/// under the COSMIC header, which now carries the top row (task 102; the
+/// in-content bar it used to anchor below is gone). `close` is the
 /// message the panel's `×` button reports (task 082) — the backdrop's
 /// own press reports its own copy, built in [`popup`].
 fn backdrop<'a, M: 'a + Clone>(
@@ -324,7 +325,6 @@ fn backdrop<'a, M: 'a + Clone>(
     close: M,
 ) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
     Column::new()
-        .push(Space::new().height(menu_bar::MENU_BAR_TOTAL_HEIGHT))
         .push(panel(properties, close).align_x(Alignment::Start))
         .push(Space::new().height(Length::Fill))
         .width(Length::Fill)
