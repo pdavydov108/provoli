@@ -79,7 +79,11 @@ pub fn search(
 /// carries per-glyph offsets, else its char-width prefix sums, else a
 /// uniform division). Separator spaces between spans carry no box.
 /// Falls back to the searcher's own span box while the page's spans
-/// are unavailable or no glyph resolves (a match on a separator alone).
+/// are unavailable, no glyph resolves (a match on a separator alone),
+/// or any touched span lacks per-glyph offsets — pdf_oxide skips
+/// stamping them on rotated pages and rotated content, where
+/// `to_chars()`'s horizontal fallback lays the glyphs out mirrored
+/// within the span's box (task 108).
 fn match_rect(doc: &Document, result: &SearchResult) -> Rect {
     let Ok(spans) = doc.pdf().extract_spans(result.page) else {
         return result.bbox;
@@ -100,6 +104,16 @@ fn match_rect(doc: &Document, result: &SearchResult) -> Rect {
         // overlap check keeps out spans the match only touches a
         // separator next to.
         if span_start < result.end_index && span_end > result.start_index {
+            // The per-glyph boxes are only trustworthy while the span
+            // carries per-glyph x-offsets. pdf_oxide skips stamping
+            // them on rotated pages and rotated content, and
+            // `to_chars()` then lays the glyphs out left-to-right from
+            // the display-frame `bbox.x` — a mid-span match would light
+            // up a mirrored sliver of the span's box (task 108). Fall
+            // back to the searcher's span box, correctly placed there.
+            if span.char_x_offsets.len() != span.text.chars().count() {
+                return result.bbox;
+            }
             let start = result.start_index.max(span_start) - span_start;
             let end = result.end_index.min(span_end) - span_start;
             let start_char = span.text[..start].chars().count();
@@ -184,6 +198,49 @@ mod tests {
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].page, 0);
         assert_eq!(matches[1].page, 1);
+    }
+
+    /// The task-108 fixture: one 612x792 pt page with `/Rotate 180`, one
+    /// 12pt span at content point (72, 720): "Provoli fixture: rotated".
+    /// The page rotation makes pdf_oxide skip the per-glyph position
+    /// stamps, so `to_chars()` cannot resolve real glyph boxes there.
+    fn rotated_fixture() -> Document {
+        let path = crate::core::fixtures_dir().join("rotated.pdf");
+        open_document(&path).expect("fixture opens")
+    }
+
+    /// The regression task 108 fixes: on a 180°-rotated page,
+    /// `to_chars()` lays glyphs out left-to-right from the display-frame
+    /// `bbox.x`, so a mid-span match used to light up a mirrored sliver
+    /// of the span's box (the wrong side, a wrong width). The span
+    /// carries no per-glyph offsets, so the match falls back to the
+    /// containing span's own box — correctly placed on rotated pages.
+    #[test]
+    fn rotated_page_mid_span_match_uses_the_span_box() {
+        let doc = rotated_fixture();
+        let spans = doc.pdf().extract_spans(0).expect("spans extract");
+        assert_eq!(spans.len(), 1, "the fixture page has one span");
+
+        let matches = search(&doc, "fixture", true).expect("search works");
+        assert_eq!(matches.len(), 1);
+
+        // The match covers 7 of the span's 24 chars: while the glyph
+        // boxes were (mis)trusted, the box was a sliver strictly inside
+        // the span's — starting past its left edge and narrower than it.
+        // Instead the highlight is the span's own box, on the page's
+        // display frame (the /Rotate 180 puts it in the right half).
+        let rect = &matches[0].rect;
+        assert_eq!(*rect, spans[0].bbox, "the mid-span match is the span's box");
+        assert!(
+            rect.x > 300.0,
+            "the display-frame box sits in the page's right half: {}",
+            rect.x
+        );
+        assert!(
+            rect.width > 90.0,
+            "the span box is the full line, not a 7-char sliver: {}",
+            rect.width
+        );
     }
 
     #[test]
