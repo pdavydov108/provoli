@@ -4,33 +4,35 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-# `advanced` exposes the custom-widget API (`Widget`, tree state) the
-# Ctrl+wheel zoom wrapper needs (task 059): a re-export gate only — it
-# enables no new crates.
-# `tokio` selects iced_futures' tokio backend, whose `time` module
-# provides the `every` subscription behind the layout save's debounce
-# (task 063): tokio is already in the tree and its `rt`/`time` features
-# add no crates.
-iced = { version = "0.14", features = ["advanced", "canvas", "image", "tokio"] }
+# The COSMIC platform (task 101): libcosmic replaces vanilla iced +
+# iced_aw. A pinned git submodule (not a git dep) because cargo
+# attributes the iced* crates inside a git source to that source, so
+# a git dep on libcosmic plus a git dep on the iced fork's iced_test
+# would compile two copies of iced_core and the test simulator's
+# types would not match the app's. Path deps on the submodule put
+# the whole graph on one source; the pin lives in .gitmodules.
+# `default-features = false` skips the default `dbus-config` (which
+# pulls cosmic-settings-daemon) and the multi-window daemon path;
+# `winit` selects the windowing backend, `tokio` the async executor
+# whose `time` module provides the `every` subscription behind the
+# layout save's debounce (task 063).
+libcosmic = { path = "vendor/libcosmic", default-features = false, features = ["winit", "tokio"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3"
+# Routes `log` crate records (the platform's logger) into tracing.
+tracing-log = "0.2"
 pdf_oxide = { version = "0.3.78", features = ["rendering"] }
 rfd = "0.18"
 noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
 # Direct dep for the `#[derive(Serialize, Deserialize)]` on the layout
 # state (task 062): already in the tree via noyalib — no new crates.
 serde = { version = "1", features = ["derive"] }
-# The COSMIC v1 theme token files are RON (task 089): parsing them
-# per-field (missing/partial files tolerated) needs a RON parser;
-# small, pure rust, serde-based.
-ron = "0.12"
-# The three-dots file menu (task 065): iced 0.14 has no menu widget.
-# `menu`/`quad` features add zero extra dependencies; iced_aw 0.14.1 is
-# built for iced 0.14 (matches the lockfile).
-iced_aw = { version = "0.14", default-features = false, features = ["menu", "quad"] }
 
 [dev-dependencies]
-# The iced `tester` feature only wires the GUI record harness into
-# `run`; the headless `Simulator` the UI tests drive comes from
-# iced_test itself.
-iced_test = "0.14"
+# The headless `Simulator` the UI tests drive (task 101): the iced
+# fork's own test crate, sourced from the same vendored iced submodule
+# libcosmic builds against — so the whole graph shares one iced_core
+# and the simulator's types match the app's. Bumping the platform is
+# a single submodule update: the iced rev is pinned by libcosmic's own
+# gitlink, so there is nothing to keep in lockstep here.
+iced_test = { path = "vendor/libcosmic/iced/test" }

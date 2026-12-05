@@ -7,8 +7,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use iced::futures::StreamExt;
-use iced_test::{Simulator, runtime, selector::Target, simulator};
+use cosmic::iced::futures::StreamExt;
+use iced_test::{Simulator, runtime, simulator};
 
 use provoli::app::{self, Message};
 use provoli::ui::{App, Pane};
@@ -96,7 +96,7 @@ pub struct Harness {
     /// The boot task: the renders the boot request names (the document's
     /// top in both panes, task 056), one message each, in completion
     /// order.
-    pub boot_task: iced::Task<Message>,
+    pub boot_task: cosmic::iced::Task<Message>,
     _home: HomeGuard,
 }
 
@@ -121,36 +121,48 @@ impl Harness {
 
 /// A headless simulator over the app's current view, at the default
 /// 1024x768.
-pub fn view_simulator(app: &App) -> Simulator<'_, Message> {
+pub fn view_simulator(app: &App) -> Simulator<'_, Message, cosmic::Theme, cosmic::Renderer> {
     simulator(app::view(app))
 }
 
-/// The scrollable the `pane` id names, in `sim`.
-pub fn pane_scrollable(sim: &mut Simulator<'_, Message>, pane: Pane) -> Target {
-    let target = sim.find(pane.id()).expect("the pane's scrollable");
-    match target {
-        Target::Scrollable { .. } => target,
-        other => panic!("the pane's target is not a scrollable: {other:?}"),
-    }
+/// The geometry of the scrollable the `pane` id names, in `sim`: its
+/// bounds, its content bounds (the full page column, scrolled or not),
+/// and the current scroll translation. The iced fork's scrollable
+/// reports a `PreOperation` candidate for its id before the
+/// scrollable's own candidate, so the plain id selector stops there —
+/// select the scrollable's candidate directly instead.
+pub fn pane_scrollable(
+    sim: &mut Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>,
+    pane: Pane,
+) -> (
+    cosmic::iced::Rectangle,
+    cosmic::iced::Rectangle,
+    cosmic::iced::Vector,
+) {
+    use iced_test::selector::Candidate;
+    let id = pane.id();
+    sim.find(move |candidate: Candidate<'_>| match candidate {
+        Candidate::Scrollable {
+            id: Some(candidate_id),
+            bounds,
+            content_bounds,
+            translation,
+            ..
+        } if *candidate_id == id => Some((bounds, content_bounds, translation)),
+        _ => None,
+    })
+    .expect("the pane's scrollable")
 }
 
 /// The content geometry of `pane`'s scrollable in `sim`: the content's
 /// bounds (the full page column, scrolled or not) and the current scroll
 /// translation.
 pub fn pane_content(
-    sim: &mut Simulator<'_, Message>,
+    sim: &mut Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>,
     pane: Pane,
-) -> (iced::Rectangle, iced::Vector) {
-    let target = pane_scrollable(sim, pane);
-    match target {
-        Target::Scrollable {
-            content_bounds,
-            translation,
-            ..
-        } => (content_bounds, translation),
-        // `pane_scrollable` selects the pane's scrollable.
-        _ => unreachable!(),
-    }
+) -> (cosmic::iced::Rectangle, cosmic::iced::Vector) {
+    let (_, content_bounds, translation) = pane_scrollable(sim, pane);
+    (content_bounds, translation)
 }
 
 /// Wheel `pixels` over `pane`'s center (positive scrolls down) and
@@ -158,17 +170,19 @@ pub fn pane_content(
 /// wheel with the cursor over it, so the cursor is pointed at the
 /// pane's center first. Consumes the simulator: its scrollable state is
 /// the simulation, and the messages are the point.
-pub fn wheel(sim: Simulator<'_, Message>, pane: Pane, pixels: f32) -> Vec<Message> {
+pub fn wheel(
+    sim: Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>,
+    pane: Pane,
+    pixels: f32,
+) -> Vec<Message> {
     let mut sim = sim;
-    let target = pane_scrollable(&mut sim, pane);
-    let Target::Scrollable { bounds, .. } = target else {
-        // `pane_scrollable` selects the pane's scrollable.
-        unreachable!()
-    };
+    let (bounds, _, _) = pane_scrollable(&mut sim, pane);
     sim.point_at(bounds.center());
-    sim.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
-        delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -pixels },
-    })]);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::WheelScrolled {
+            delta: cosmic::iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -pixels },
+        },
+    )]);
     sim.into_messages().collect()
 }
 
@@ -177,20 +191,20 @@ pub fn wheel(sim: Simulator<'_, Message>, pane: Pane, pixels: f32) -> Vec<Messag
 /// same simulation as the wheel, so the wrapper sees the held key: the
 /// wheel is consumed as a zoom (task 059), never a scroll. Consumes the
 /// simulator, as `wheel` does.
-pub fn ctrl_wheel(sim: Simulator<'_, Message>, pane: Pane, zoom: f32) -> Vec<Message> {
+pub fn ctrl_wheel(
+    sim: Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>,
+    pane: Pane,
+    zoom: f32,
+) -> Vec<Message> {
     let mut sim = sim;
-    let target = pane_scrollable(&mut sim, pane);
-    let Target::Scrollable { bounds, .. } = target else {
-        // `pane_scrollable` selects the pane's scrollable.
-        unreachable!()
-    };
+    let (bounds, _, _) = pane_scrollable(&mut sim, pane);
     sim.point_at(bounds.center());
     sim.simulate([
-        iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
-            iced::keyboard::Modifiers::CTRL,
+        cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::ModifiersChanged(
+            cosmic::iced::keyboard::Modifiers::CTRL,
         )),
-        iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
-            delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: zoom },
+        cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::WheelScrolled {
+            delta: cosmic::iced::mouse::ScrollDelta::Pixels { x: 0.0, y: zoom },
         }),
     ]);
     sim.into_messages().collect()
@@ -221,7 +235,7 @@ pub fn wheel_scrolled(app: &App, pane: Pane, pixels: f32) -> (f32, f32) {
 /// Drain a task's messages and feed each to the real `update`, in
 /// order, as iced's event loop would; return them (one per rendered
 /// page or thumbnail, in completion order). Consumes the task.
-pub fn feed_task(app: &mut App, task: iced::Task<Message>) -> Vec<Message> {
+pub fn feed_task(app: &mut App, task: cosmic::iced::Task<Message>) -> Vec<Message> {
     let rendered = task_messages(task);
     for message in &rendered {
         // `update` takes the message by value; the clone lets the vector
@@ -234,11 +248,11 @@ pub fn feed_task(app: &mut App, task: iced::Task<Message>) -> Vec<Message> {
 /// The messages a task produces, in order. Widget-operation actions
 /// (the panes' scroll commands) carry no message: they act on the UI
 /// directly.
-pub fn task_messages(task: iced::Task<Message>) -> Vec<Message> {
+pub fn task_messages(task: cosmic::iced::Task<Message>) -> Vec<Message> {
     let Some(stream) = runtime::task::into_stream(task) else {
         return Vec::new();
     };
-    iced::futures::executor::block_on(async {
+    cosmic::iced::futures::executor::block_on(async {
         stream
             .filter_map(|action| async {
                 match action {

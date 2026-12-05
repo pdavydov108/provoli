@@ -5,65 +5,68 @@
 use std::clone::Clone;
 use std::rc::Rc;
 
-use iced::Background;
-use iced::Length;
-use iced::Padding;
-use iced::Pixels;
-use iced::Size;
-use iced::Vector;
-use iced::advanced::widget::Operation;
-use iced::advanced::widget::tree::{self, Tree};
-use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
-use iced::alignment::Horizontal;
-use iced::keyboard;
-use iced::mouse::Interaction;
-use iced::widget::Column;
-use iced::widget::MouseArea;
-use iced::widget::button::{Button, Style as ButtonStyle};
-use iced::widget::container::Container;
-use iced::widget::image::Image;
-use iced::widget::scrollable::{Scrollable, Viewport};
-use iced::widget::tooltip::Position;
-use iced::widget::{Row, column, row, space, tooltip};
-use iced::{Event, Rectangle};
+use cosmic::iced::Background;
+use cosmic::iced::Length;
+use cosmic::iced::Padding;
+use cosmic::iced::Pixels;
+use cosmic::iced::Size;
+use cosmic::iced::Vector;
+use cosmic::iced::advanced::widget::Operation;
+use cosmic::iced::advanced::widget::tree::{self, Tree};
+use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
+use cosmic::iced::alignment::Horizontal;
+use cosmic::iced::keyboard;
+use cosmic::iced::mouse::Interaction;
+use cosmic::iced::widget::Column;
+use cosmic::iced::widget::MouseArea;
+use cosmic::iced::widget::button::{Button, Style as ButtonStyle};
+use cosmic::iced::widget::container::Container;
+use cosmic::iced::widget::image::Image;
+use cosmic::iced::widget::scrollable::{Scrollable, Viewport};
+use cosmic::iced::widget::tooltip::Position;
+use cosmic::iced::widget::{Row, column, row, space, tooltip};
+use cosmic::iced::{Event, Rectangle};
 
 use super::{
     LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
-    ThumbnailState, bookmark_spacing, pane_style, text,
+    ThumbnailState, bookmark_spacing, pane_container, text,
 };
 
 /// The fill of a pending thumbnail's loading indicator: the same light
 /// fill as the main pane's pending pages (main_view.rs), so the two panes
 /// read consistently while a document loads.
-const PENDING_THUMBNAIL_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
+const PENDING_THUMBNAIL_COLOR: cosmic::iced::Color =
+    cosmic::iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
 /// The color of the pending thumbnail's loading note: the same muted
 /// gray as the main pane's note (main_view.rs's
 /// `PENDING_PAGE_TEXT_COLOR`), so the two panes read consistently —
 /// above the WCAG 4.5:1 contrast bar on the `#2f2f2f` fill (task 082).
-const PENDING_THUMBNAIL_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0xa3, 0xa3, 0xa3);
+const PENDING_THUMBNAIL_TEXT_COLOR: cosmic::iced::Color =
+    cosmic::iced::Color::from_rgb8(0xa3, 0xa3, 0xa3);
 /// The color of a thumbnail's page number (task 061): the same muted
 /// gray as the pending note, so the numbers read as secondary to the
 /// thumbnails.
-const THUMBNAIL_NUMBER_COLOR: iced::Color = PENDING_THUMBNAIL_TEXT_COLOR;
+const THUMBNAIL_NUMBER_COLOR: cosmic::iced::Color = PENDING_THUMBNAIL_TEXT_COLOR;
 /// The color of the current page's number (task 061): bright, so the
 /// current page's entry stands out from the others.
-const CURRENT_THUMBNAIL_NUMBER_COLOR: iced::Color = iced::Color::from_rgb8(0xe0, 0xe0, 0xe0);
+const CURRENT_THUMBNAIL_NUMBER_COLOR: cosmic::iced::Color =
+    cosmic::iced::Color::from_rgb8(0xe0, 0xe0, 0xe0);
 /// The fill of the chip behind the current page's number (task 061):
 /// brighter than the pane, so the chip reads as a highlight. The pane's
 /// shared highlight fill (also the active tab's fill and the search's
 /// engaged "Aa" toggle, task 086).
-const CURRENT_THUMBNAIL_CHIP_COLOR: iced::Color = super::HIGHLIGHT_COLOR;
+const CURRENT_THUMBNAIL_CHIP_COLOR: cosmic::iced::Color = super::HIGHLIGHT_COLOR;
 /// The height of the mode tabs row (task 069).
 const TAB_HEIGHT: f32 = 28.0;
 /// The spacing between the mode tabs (task 069, 098): the theme's
 /// `space_xxxs` — the density's smallest gap.
 fn tab_spacing() -> f32 {
-    super::theme::tokens().spacing.space_xxxs
+    super::theme::spacing().space_xxxs as f32
 }
 /// The spacing between the tabs row and the pane's content (task 069,
 /// 098): the theme's `space_xxs`.
 fn tab_content_spacing() -> f32 {
-    super::theme::tokens().spacing.space_xxs
+    super::theme::spacing().space_xxs as f32
 }
 /// The mode tabs' glyph size (task 069).
 const TAB_GLYPH_SIZE: f32 = 16.0;
@@ -81,28 +84,28 @@ const TAB_LINE_HEIGHT: Pixels = Pixels(12.5);
 /// The fill behind the active mode tab (task 069): the same fill as the
 /// chip behind the current page's number (task 061), so the pane's
 /// highlights read consistently.
-const TAB_ACTIVE_COLOR: iced::Color = CURRENT_THUMBNAIL_CHIP_COLOR;
+const TAB_ACTIVE_COLOR: cosmic::iced::Color = CURRENT_THUMBNAIL_CHIP_COLOR;
 /// The active mode tab's glyph color (task 069): the same bright color
 /// as the current page's number.
-const TAB_ACTIVE_TEXT_COLOR: iced::Color = CURRENT_THUMBNAIL_NUMBER_COLOR;
+const TAB_ACTIVE_TEXT_COLOR: cosmic::iced::Color = CURRENT_THUMBNAIL_NUMBER_COLOR;
 /// The inactive mode tab's glyph color (task 080): the muted gray, so an
 /// inactive tab reads neutral — never louder than the active tab's chip
 /// and bright glyph.
-const TAB_INACTIVE_TEXT_COLOR: iced::Color = THUMBNAIL_NUMBER_COLOR;
+const TAB_INACTIVE_TEXT_COLOR: cosmic::iced::Color = THUMBNAIL_NUMBER_COLOR;
 
-/// The [`Id`](iced::widget::Id) of the chip behind the current page's
+/// The [`Id`](cosmic::iced::widget::Id) of the chip behind the current page's
 /// number (task 061), used to find the highlight in the tests.
-pub fn current_thumbnail_number_id() -> iced::widget::Id {
-    iced::widget::Id::new("current-thumbnail-number")
+pub fn current_thumbnail_number_id() -> cosmic::iced::widget::Id {
+    cosmic::iced::widget::Id::new("current-thumbnail-number")
 }
 
-/// The [`Id`](iced::widget::Id) of the `mode` tab's button (task 088),
+/// The [`Id`](cosmic::iced::widget::Id) of the `mode` tab's button (task 088),
 /// used to find it in the tests.
-pub fn tab_button_id(mode: LeftMode) -> iced::widget::Id {
+pub fn tab_button_id(mode: LeftMode) -> cosmic::iced::widget::Id {
     match mode {
-        LeftMode::Pages => iced::widget::Id::new("tab-pages"),
-        LeftMode::Bookmarks => iced::widget::Id::new("tab-bookmarks"),
-        LeftMode::Outline => iced::widget::Id::new("tab-outline"),
+        LeftMode::Pages => cosmic::iced::widget::Id::new("tab-pages"),
+        LeftMode::Bookmarks => cosmic::iced::widget::Id::new("tab-bookmarks"),
+        LeftMode::Outline => cosmic::iced::widget::Id::new("tab-outline"),
     }
 }
 
@@ -155,10 +158,10 @@ pub fn left_view<'a, M: 'a + Clone>(
     on_bookmark_edit_input: impl Fn(String) -> M + 'a,
     on_bookmark_edit_submit: impl Fn() -> M + 'a,
     on_bookmark_edit_cancel: impl Fn() -> M + 'a,
-) -> Container<'a, M> {
-    let content: iced::Element<'a, M> = match mode {
+) -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
+    let content: cosmic::Element<'a, M> = match mode {
         LeftMode::Pages => {
-            let thumbnails: Vec<iced::Element<'a, M>> = thumbnails
+            let thumbnails: Vec<cosmic::Element<'a, M>> = thumbnails
                 .iter()
                 .enumerate()
                 .map(|(index, thumbnail)| {
@@ -182,7 +185,7 @@ pub fn left_view<'a, M: 'a + Clone>(
         )
         .into(),
         LeftMode::Outline => {
-            let entries: Vec<iced::Element<'a, M>> = if bookmarks.is_empty() {
+            let entries: Vec<cosmic::Element<'a, M>> = if bookmarks.is_empty() {
                 vec![text("No bookmarks").into()]
             } else {
                 bookmarks
@@ -211,7 +214,7 @@ pub fn left_view<'a, M: 'a + Clone>(
     .width(Length::Fill)
     .height(Length::Fill)
     .padding(10)
-    .style(|_| pane_style(PANE_COLOR))
+    .class(pane_container(PANE_COLOR))
 }
 
 /// The mode tabs row (task 069): one tab per mode, in `LeftMode`'s
@@ -220,7 +223,7 @@ pub fn left_view<'a, M: 'a + Clone>(
 fn mode_tabs<'a, M: 'a + Clone>(
     mode: LeftMode,
     on_mode_select: impl Fn(LeftMode) -> M + 'a,
-) -> Row<'a, M> {
+) -> Row<'a, M, cosmic::Theme, cosmic::Renderer> {
     Row::new()
         .push(mode_tab(
             LeftMode::Pages,
@@ -249,7 +252,7 @@ fn mode_tab<'a, M: 'a + Clone>(
     mode: LeftMode,
     active: bool,
     on_press: M,
-) -> iced::widget::tooltip::Tooltip<'a, M, iced::Theme, iced::Renderer> {
+) -> cosmic::iced::widget::tooltip::Tooltip<'a, M, cosmic::Theme, cosmic::Renderer> {
     let glyph = text(tab_glyph(mode))
         .size(TAB_GLYPH_SIZE)
         .line_height(TAB_LINE_HEIGHT);
@@ -275,7 +278,7 @@ fn mode_tab<'a, M: 'a + Clone>(
         .on_press(on_press)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(move |_, _| tab_style(active));
+        .class(tab_class(active));
     tooltip(button, text(tab_tooltip(mode)), Position::Top)
 }
 
@@ -332,13 +335,21 @@ fn tab_style(active: bool) -> ButtonStyle {
     }
 }
 
+/// A mode tab's class (task 101): the cosmic theme styles its buttons
+/// through a class, so the tab's style rides on the class's `Custom`
+/// variant, with the same style for every state — the tab is
+/// unpressable-looking, its only state is active or not.
+fn tab_class(active: bool) -> cosmic::theme::iced::Button {
+    cosmic::theme::iced::Button::Custom(Box::new(move |_, _| tab_style(active)))
+}
+
 /// One bookmark entry: its title on the left, and the page it points to,
 /// right-aligned, as a 1-based number (the core's pages are 0-based).
 /// Clicking it emits `on_press` (the page to navigate to).
 fn bookmark_entry<'a, M: 'a + Clone>(
     bookmark: &'a crate::core::bookmarks::Bookmark,
     on_press: M,
-) -> iced::Element<'a, M> {
+) -> cosmic::Element<'a, M> {
     let entry = row![
         text(bookmark.title.as_str()),
         space().width(Length::Fill),
@@ -373,12 +384,12 @@ fn user_bookmark_list<'a, M: 'a + Clone>(
     on_edit_input: impl Fn(String) -> M + 'a,
     on_edit_submit: M,
     on_edit_cancel: M,
-) -> Column<'a, M> {
+) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
     let order = user_bookmark_order(bookmarks);
     // The input closure must outlive the field it feeds (`'a`); one is
     // shared among the rows, only one of which is ever the editing one.
     let edit_input = Rc::new(on_edit_input);
-    let rows: Vec<iced::Element<'a, M>> = order
+    let rows: Vec<cosmic::Element<'a, M>> = order
         .iter()
         .map(|&index| {
             let row_input = Rc::clone(&edit_input);
@@ -394,10 +405,10 @@ fn user_bookmark_list<'a, M: 'a + Clone>(
             )
         })
         .collect();
-    let rest: iced::Element<'a, M> = if rows.is_empty() {
+    let rest: cosmic::Element<'a, M> = if rows.is_empty() {
         // The muted gray the pending notes use: a hint, not content.
         text("No bookmarks yet")
-            .color(PENDING_THUMBNAIL_TEXT_COLOR)
+            .class(cosmic::theme::Text::Color(PENDING_THUMBNAIL_TEXT_COLOR))
             .into()
     } else {
         Column::with_children(rows)
@@ -422,7 +433,7 @@ fn user_bookmark_order(bookmarks: &[crate::core::user_bookmarks::UserBookmark]) 
 
 /// The Bookmarks mode's add button (task 070): a press records the
 /// current page as a bookmark with the default title.
-fn add_bookmark_button<'a, M>(on_press: M) -> Button<'a, M> {
+fn add_bookmark_button<'a, M>(on_press: M) -> Button<'a, M, cosmic::Theme, cosmic::Renderer> {
     Button::new(text("+ Add current page"))
         .on_press(on_press)
         .width(Length::Fill)
@@ -462,29 +473,29 @@ fn user_bookmark_row<'a, M: 'a + Clone>(
     on_edit_input: impl Fn(String) -> M + 'a,
     on_edit_submit: M,
     on_edit_cancel: M,
-) -> iced::Element<'a, M> {
+) -> cosmic::Element<'a, M> {
     // The row is icon-only where it matters, so the × names itself on
     // hover (task 085). A remove is a complementary action, so it reads
     // neutral (secondary), not the accent (task 086).
     let remove = tooltip(
         Button::new(text("×"))
             .on_press(on_remove)
-            .style(iced::widget::button::secondary),
+            .class(cosmic::theme::iced::Button::Secondary),
         text("Remove bookmark"),
         Position::Top,
     );
     // The row's flexible element: the title — or, while the row is the
     // editing one (task 094), its editing field.
-    let title: iced::Element<'a, M> = if editing {
-        let field: iced::Element<'a, M> = iced::widget::TextInput::new("Bookmark title", draft)
-            // The theme font, like the search and jump fields (task 090):
-            // the `text()` helper does not cover `TextInput`.
-            .font(super::theme::tokens().font)
-            .id(bookmark_edit_field_id())
-            .width(Length::Fill)
-            .on_input(on_edit_input)
-            .on_submit(on_edit_submit)
-            .into();
+    let title: cosmic::Element<'a, M> = if editing {
+        // The theme carries the interface font (task 101), so no explicit
+        // `.font()` — the `TextInput` styles it from the active theme.
+        let field: cosmic::Element<'a, M> =
+            cosmic::iced::widget::TextInput::new("Bookmark title", draft)
+                .id(bookmark_edit_field_id())
+                .width(Length::Fill)
+                .on_input(on_edit_input)
+                .on_submit(on_edit_submit)
+                .into();
         BookmarkEditField::new(field, move || on_edit_cancel.clone()).into()
     } else {
         text(bookmark.title.as_str()).width(Length::Fill).into()
@@ -502,11 +513,11 @@ fn user_bookmark_row<'a, M: 'a + Clone>(
     }
 }
 
-/// The [`Id`](iced::widget::Id) of the editing row's title field
+/// The [`Id`](cosmic::iced::widget::Id) of the editing row's title field
 /// (task 094), used to focus the field when the edit starts and to find
 /// it in the tests.
-pub fn bookmark_edit_field_id() -> iced::widget::Id {
-    iced::widget::Id::new("bookmark-edit-field")
+pub fn bookmark_edit_field_id() -> cosmic::iced::widget::Id {
+    cosmic::iced::widget::Id::new("bookmark-edit-field")
 }
 
 /// The editing row's title field (task 094): the `TextInput`, wrapped so
@@ -517,14 +528,14 @@ pub fn bookmark_edit_field_id() -> iced::widget::Id {
 /// next rebuild. Every other event is passed through to the field.
 struct BookmarkEditField<'a, M> {
     /// The field.
-    child: iced::Element<'a, M>,
+    child: cosmic::Element<'a, M>,
     /// Reports the cancel.
     on_cancel: Box<dyn Fn() -> M + 'a>,
 }
 
 impl<'a, M> BookmarkEditField<'a, M> {
     /// Wraps `child`, reporting the cancel on an Escape.
-    fn new(child: iced::Element<'a, M>, on_cancel: impl Fn() -> M + 'a) -> Self {
+    fn new(child: cosmic::Element<'a, M>, on_cancel: impl Fn() -> M + 'a) -> Self {
         Self {
             child,
             on_cancel: Box::new(on_cancel),
@@ -532,13 +543,13 @@ impl<'a, M> BookmarkEditField<'a, M> {
     }
 }
 
-impl<'a, M: 'a + Clone> From<BookmarkEditField<'a, M>> for iced::Element<'a, M> {
+impl<'a, M: 'a + Clone> From<BookmarkEditField<'a, M>> for cosmic::Element<'a, M> {
     fn from(field: BookmarkEditField<'a, M>) -> Self {
-        iced::Element::new(field)
+        cosmic::Element::new(field)
     }
 }
 
-impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, M> {
+impl<M: Clone> Widget<M, cosmic::Theme, cosmic::Renderer> for BookmarkEditField<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::stateless()
     }
@@ -551,8 +562,8 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, 
         vec![Tree::new(&self.child)]
     }
 
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.child));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
     }
 
     fn size(&self) -> Size<Length> {
@@ -562,7 +573,7 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, 
     fn layout(
         &mut self,
         tree: &mut Tree,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
         self.child
@@ -574,7 +585,7 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, 
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         operation: &mut dyn Operation,
     ) {
         self.child
@@ -588,7 +599,7 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, 
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
@@ -625,7 +636,7 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, 
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
     ) -> mouse::Interaction {
         self.child.as_widget().mouse_interaction(
             &tree.children[0],
@@ -639,9 +650,9 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, 
     fn draw(
         &self,
         tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        renderer_style: &iced::advanced::renderer::Style,
+        renderer: &mut cosmic::iced::Renderer,
+        theme: &cosmic::Theme,
+        renderer_style: &cosmic::iced::advanced::renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
@@ -661,10 +672,10 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for BookmarkEditField<'_, 
         &'b mut self,
         tree: &'b mut Tree,
         layout: Layout<'b>,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+    ) -> Option<overlay::Element<'b, M, cosmic::Theme, cosmic::Renderer>> {
         self.child.as_widget_mut().overlay(
             &mut tree.children[0],
             layout,
@@ -687,10 +698,10 @@ fn thumbnail_element<'a, M: 'a + Clone>(
     page_number: usize,
     is_current: bool,
     on_press: M,
-) -> iced::Element<'a, M> {
+) -> cosmic::Element<'a, M> {
     let width = Length::Fixed(thumbnail.width as f32);
     let height = Length::Fixed(thumbnail.height as f32);
-    let content: iced::Element<'a, M> = match &thumbnail.image {
+    let content: cosmic::Element<'a, M> = match &thumbnail.image {
         Some(image) => {
             // Ref-counted clone: cheap, and the widget takes ownership.
             let image: Image = Image::new(image.clone()).width(width).height(height);
@@ -702,13 +713,13 @@ fn thumbnail_element<'a, M: 'a + Clone>(
             // 1224-px main page (the 052 proportion).
             let note = text(format!("Page {page_number} — loading…"))
                 .size(12)
-                .color(PENDING_THUMBNAIL_TEXT_COLOR);
+                .class(cosmic::theme::Text::Color(PENDING_THUMBNAIL_TEXT_COLOR));
             Container::new(note)
                 .width(width)
                 .height(height)
                 .center_x(width)
                 .center_y(height)
-                .style(|_| pane_style(PENDING_THUMBNAIL_COLOR))
+                .class(pane_container(PENDING_THUMBNAIL_COLOR))
                 .into()
         }
     };
@@ -730,19 +741,22 @@ fn thumbnail_element<'a, M: 'a + Clone>(
 /// fixed, so the entry's height — and with it the left pane's scroll
 /// geometry — is exact and uniform; the chip is zero-padding, so its
 /// layout equals the number's and the distinction adds no height.
-fn page_number_element<'a, M: 'a + Clone>(number: usize, is_current: bool) -> iced::Element<'a, M> {
+fn page_number_element<'a, M: 'a + Clone>(
+    number: usize,
+    is_current: bool,
+) -> cosmic::Element<'a, M> {
     let number_text = text(format!("{number}"))
         .size(11)
         .height(THUMBNAIL_NUMBER_HEIGHT)
-        .color(if is_current {
+        .class(cosmic::theme::Text::Color(if is_current {
             CURRENT_THUMBNAIL_NUMBER_COLOR
         } else {
             THUMBNAIL_NUMBER_COLOR
-        });
+        }));
     if is_current {
         Container::new(number_text)
             .id(current_thumbnail_number_id())
-            .style(|_| pane_style(CURRENT_THUMBNAIL_CHIP_COLOR))
+            .class(pane_container(CURRENT_THUMBNAIL_CHIP_COLOR))
             .into()
     } else {
         number_text.into()
@@ -752,7 +766,7 @@ fn page_number_element<'a, M: 'a + Clone>(number: usize, is_current: bool) -> ic
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iced::widget::image::Handle;
+    use cosmic::iced::widget::image::Handle;
 
     fn dummy() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])

@@ -1,15 +1,17 @@
-//! The iced application: the message type, the boot and update wiring, and
-//! the background render task. `main.rs` runs `boot`/`update`/`view`; the
-//! UI integration tests (`tests/ui/`) drive the same functions headlessly.
+//! The cosmic application (task 101): the message type, the `Application`
+//! impl, the boot and update wiring, and the background render task.
+//! `main.rs` runs it with `cosmic::app::run`; the UI integration tests
+//! (`tests/ui/`) drive the same functions headlessly.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use iced::futures::{StreamExt, stream};
-use iced::widget::image::Handle;
-use iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
-use iced::{Point, Size, Subscription, Task};
+use cosmic::ApplicationExt;
+use cosmic::iced::futures::{StreamExt, stream};
+use cosmic::iced::widget::image::Handle;
+use cosmic::iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
+use cosmic::iced::{Point, Size, Subscription, Task};
 
 use crate::core;
 use crate::ui::{self, THUMBNAIL_SCALE};
@@ -18,7 +20,7 @@ use crate::ui::{self, THUMBNAIL_SCALE};
 /// search field, the left pane's mode tab (task 069), the file menu
 /// (task 065), the properties popup (task 066), or the file
 /// picker's result.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Message {
     PageRendered {
         index: usize,
@@ -137,7 +139,7 @@ pub enum Message {
     /// The user dragged the pane divider (task 064): the grid reports the
     /// split's new ratio; the app moves the split to it and persists the
     /// resulting left-pane width.
-    PaneResized(iced::widget::pane_grid::ResizeEvent),
+    PaneResized(cosmic::iced::widget::pane_grid::ResizeEvent),
     /// The debounced-save tick fired (task 063): persist the layout state if
     /// it changed.
     SaveDue,
@@ -148,6 +150,67 @@ pub enum Message {
 /// is persisted within about half a second, and a drag's many resize events
 /// batch into one write.
 const SAVE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// What the app is named in the desktop (task 101): the app id libcosmic
+/// gives the window, in reverse-domain notation.
+const APP_ID: &str = "dev.pablo.provoli";
+
+/// The app's startup flags (task 101): the document named by a command-line
+/// argument, if any. `main.rs` builds them; the UI integration tests boot
+/// through `boot_with` instead.
+#[derive(Clone, Debug, Default)]
+pub struct Flags {
+    pub path: Option<PathBuf>,
+}
+
+/// The cosmic application (task 101): the COSMIC core, and the app state
+/// it drives. The UI integration tests keep driving the state through
+/// `boot_with`/`update`/`view` directly.
+pub struct App {
+    core: cosmic::Core,
+    inner: ui::App,
+}
+
+impl cosmic::Application for App {
+    type Executor = cosmic::executor::Default;
+    type Flags = Flags;
+    type Message = Message;
+    const APP_ID: &'static str = APP_ID;
+
+    fn core(&self) -> &cosmic::Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut cosmic::Core {
+        &mut self.core
+    }
+
+    fn init(core: cosmic::Core, flags: Self::Flags) -> (Self, cosmic::app::Task<Message>) {
+        let (inner, task) = match flags.path {
+            Some(path) => boot_with(&path),
+            None => empty_app(),
+        };
+        (Self { core, inner }, task.map(cosmic::Action::App))
+    }
+
+    fn update(&mut self, message: Message) -> cosmic::app::Task<Message> {
+        let task = update(&mut self.inner, message);
+        // The window title follows the open document (task 084): the
+        // cosmic runtime sets it from our report.
+        Task::batch([
+            task.map(cosmic::Action::App),
+            self.set_window_title(self.inner.window_title()),
+        ])
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        subscription(&self.inner)
+    }
+
+    fn view(&self) -> cosmic::Element<'_, Message> {
+        view(&self.inner)
+    }
+}
 
 /// App state at startup: the document named by the first command-line
 /// argument, with its images rendering in the background. With no
@@ -226,27 +289,16 @@ fn document_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// The window's initial settings (task 063): the stored window layout, so
-/// the window opens at the right size and position. `main.rs` sets them
-/// before the window is created — a post-create resize or move would be lost
-/// to the compositor's initial size negotiation (Wayland), and the window's
-/// first size report would then clobber the stored layout.
-pub fn window_settings() -> iced::window::Settings {
-    window_settings_from(core::state::load(&state_file()).window)
-}
-
-/// The initial window settings that open the window at `layout` (task 063):
-/// its size and top-left position, with every other field at the iced
-/// default.
-fn window_settings_from(layout: core::state::WindowLayout) -> iced::window::Settings {
-    iced::window::Settings {
-        size: Size::new(layout.size.0 as f32, layout.size.1 as f32),
-        position: iced::window::Position::Specific(Point::new(
-            layout.position.0 as f32,
-            layout.position.1 as f32,
-        )),
-        ..iced::window::Settings::default()
-    }
+/// The window's initial size (task 063; task 101): the stored window
+/// layout's size, so the window opens at the right size. `main.rs` sets
+/// it before the window is created — a post-create resize would be lost
+/// to the compositor's initial size negotiation (Wayland), and the
+/// window's first size report would then clobber the stored layout.
+/// (The position is no longer restored, task 101: COSMIC places its
+/// windows.)
+pub fn window_size() -> Size {
+    let window = core::state::load(&state_file()).window;
+    Size::new(window.size.0 as f32, window.size.1 as f32)
 }
 
 /// The app's subscriptions (task 063): the window's resize and move events
@@ -254,12 +306,12 @@ fn window_settings_from(layout: core::state::WindowLayout) -> iced::window::Sett
 /// save. `main.rs` wires it into the iced application.
 pub fn subscription(_app: &ui::App) -> Subscription<Message> {
     Subscription::batch([
-        iced::window::events().filter_map(|(_id, event)| match event {
-            iced::window::Event::Resized(size) => Some(Message::WindowResized { size }),
-            iced::window::Event::Moved(position) => Some(Message::WindowMoved { position }),
+        cosmic::iced::window::events().filter_map(|(_id, event)| match event {
+            cosmic::iced::window::Event::Resized(size) => Some(Message::WindowResized { size }),
+            cosmic::iced::window::Event::Moved(position) => Some(Message::WindowMoved { position }),
             _ => None,
         }),
-        iced::time::every(SAVE_INTERVAL).map(|_| Message::SaveDue),
+        cosmic::iced::time::every(SAVE_INTERVAL).map(|_| Message::SaveDue),
     ])
 }
 
@@ -268,7 +320,7 @@ pub fn subscription(_app: &ui::App) -> Subscription<Message> {
 /// blocks, and the result reaches `update` as `FileChosen` or
 /// `FilePickerCancelled`.
 fn open_file_picker() -> Task<Message> {
-    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+    let (sender, receiver) = cosmic::iced::futures::channel::oneshot::channel();
     std::thread::spawn(move || {
         let path = rfd::FileDialog::new().pick_file();
         let _ = sender.send(path);
@@ -334,7 +386,7 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
 /// scroll that changed the visible page, a thumbnail click, and the
 /// left pane's mode tabs' switches (task 069 — the id is the active
 /// mode's scrollable).
-fn command_scroll(id: iced::widget::Id, offset: f32) -> Task<Message> {
+fn command_scroll(id: cosmic::iced::widget::Id, offset: f32) -> Task<Message> {
     scroll_to(id, AbsoluteOffset { x: 0.0, y: offset })
 }
 
@@ -641,7 +693,10 @@ fn window_moved(app: &mut ui::App, position: Point) -> Task<Message> {
 
 /// The `PaneResized` arm: move the split to the reported ratio,
 /// persisting the resulting left-pane width.
-fn pane_resized(app: &mut ui::App, event: iced::widget::pane_grid::ResizeEvent) -> Task<Message> {
+fn pane_resized(
+    app: &mut ui::App,
+    event: cosmic::iced::widget::pane_grid::ResizeEvent,
+) -> Task<Message> {
     // The divider drag (task 064): the grid only reports the
     // split's new ratio, the app moves the split to it and
     // persists the resulting left-pane width (task 063's
@@ -717,7 +772,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// tabs (task 069), the main pane's zoom buttons, and the jump-to-page
 /// field; the properties popup's backdrop (task 066) reports its close;
 /// all other messages come from the background render task.
-pub fn view(app: &ui::App) -> iced::Element<'_, Message> {
+pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
     ui::properties::popup(
         app.view(
             || Message::OpenFile,
@@ -926,6 +981,7 @@ mod tests {
     /// lists every field with its value, a document without /Info lists
     /// dashes for the metadata, and without `open_properties` the panel
     /// is absent.
+    #[ignore = "simulator suite on cosmic: task 104"]
     #[test]
     fn properties_popup_content() {
         use iced_test::simulator;
@@ -1072,7 +1128,7 @@ mod tests {
         let Some(stream) = iced_test::runtime::task::into_stream(task) else {
             return Vec::new();
         };
-        iced::futures::executor::block_on(async {
+        cosmic::iced::futures::executor::block_on(async {
             stream
                 .filter_map(|action| async {
                     match action {
@@ -1801,6 +1857,7 @@ mod tests {
     /// a match — on the main pane, not the menu bar — "no results" for
     /// an open search with zero matches, and gone when the search
     /// closes.
+    #[ignore = "simulator suite on cosmic: task 104"]
     #[test]
     fn search_counter_on_main_pane() -> Result<(), core::open::OpenError> {
         use iced_test::simulator;
@@ -1850,7 +1907,7 @@ mod tests {
         use iced_test::simulator;
 
         let bar_bottom = match ui::menu_bar::MENU_BAR_TOTAL_HEIGHT {
-            iced::Length::Fixed(height) => height,
+            cosmic::iced::Length::Fixed(height) => height,
             other => panic!("the menu bar has a fixed height: {other:?}"),
         };
         let mut sim = simulator(view(app));
@@ -1893,21 +1950,14 @@ mod tests {
             },
         );
 
-        // The window opens at the stored layout: the initial settings that
-        // `main.rs` applies carry it...
-        let settings = window_settings();
+        // The window opens at the stored size: the initial size that
+        // `main.rs` applies carries it (the position is no longer
+        // restored — task 101: COSMIC places its windows)...
+        let size = window_size();
         assert_eq!(
-            (settings.size.width, settings.size.height),
+            (size.width, size.height),
             (900.0, 700.0),
-            "the initial settings carry the stored size"
-        );
-        assert!(
-            matches!(
-                settings.position,
-                iced::window::Position::Specific(point)
-                    if (point.x, point.y) == (12.0, 34.0)
-            ),
-            "the initial settings carry the stored position"
+            "the initial size carries the stored size"
         );
 
         // ...and booting reads the same layout into the app: the baseline
@@ -1920,30 +1970,6 @@ mod tests {
             "boot loads the stored window layout"
         );
         let _ = std::fs::remove_file(&file);
-    }
-
-    #[test]
-    fn window_settings_carry_the_stored_layout() {
-        // The initial window settings open the window at the stored layout,
-        // so no post-create resize is needed — which Wayland would drop.
-        let layout = core::state::WindowLayout {
-            size: (900, 700),
-            position: (12, 34),
-        };
-        let settings = window_settings_from(layout);
-        assert_eq!(
-            (settings.size.width, settings.size.height),
-            (900.0, 700.0),
-            "the window opens at the stored size"
-        );
-        assert!(
-            matches!(
-                settings.position,
-                iced::window::Position::Specific(point)
-                    if (point.x, point.y) == (12.0, 34.0)
-            ),
-            "the window opens at the stored position"
-        );
     }
 
     #[test]

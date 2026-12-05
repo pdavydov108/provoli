@@ -3,33 +3,35 @@
 //! top corner while the search is open (task 067), wrapped in the
 //! Ctrl+wheel zoom widget (task 059).
 
-use iced::Length;
-use iced::advanced::widget::Operation;
-use iced::advanced::widget::tree::{self, Tree};
-use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
-use iced::keyboard;
-use iced::widget::canvas::{Canvas, Program};
-use iced::widget::container::Container;
-use iced::widget::image::Image;
-use iced::widget::scrollable::{Scrollable, Viewport};
-use iced::widget::{Column, Stack, canvas};
-use iced::{Alignment, ContentFit, Element, Event, Point, Rectangle, Size, Vector};
+use cosmic::Element;
+use cosmic::iced::Length;
+use cosmic::iced::advanced::widget::Operation;
+use cosmic::iced::advanced::widget::tree::{self, Tree};
+use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
+use cosmic::iced::keyboard;
+use cosmic::iced::widget::canvas::{Canvas, Program};
+use cosmic::iced::widget::container::Container;
+use cosmic::iced::widget::image::Image;
+use cosmic::iced::widget::scrollable::{Scrollable, Viewport};
+use cosmic::iced::widget::{Column, Stack, canvas};
+use cosmic::iced::{Alignment, ContentFit, Event, Point, Rectangle, Size, Vector};
 
 use crate::core::search::Match;
 
-use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_style, text};
+use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_container, text};
 
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.
-const HIGHLIGHT_COLOR: iced::Color = iced::Color::from_rgba(1.0, 1.0, 0.0, 0.5);
+const HIGHLIGHT_COLOR: cosmic::iced::Color = cosmic::iced::Color::from_rgba(1.0, 1.0, 0.0, 0.5);
 
 /// The fill of a pending page's loading indicator: slightly lighter than
 /// the pane, so the reserved area reads as "working", not empty.
-const PENDING_PAGE_COLOR: iced::Color = iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
+const PENDING_PAGE_COLOR: cosmic::iced::Color = cosmic::iced::Color::from_rgb8(0x2f, 0x2f, 0x2f);
 /// The color of the pending page's loading note: a muted gray, subtle
 /// against the page fill, but above the WCAG 4.5:1 contrast bar on the
 /// `#2f2f2f` fill (task 082) — ≈ 4.1:1 at `#8f8f8f`, ≈ 5.3:1 here.
-const PENDING_PAGE_TEXT_COLOR: iced::Color = iced::Color::from_rgb8(0xa3, 0xa3, 0xa3);
+const PENDING_PAGE_TEXT_COLOR: cosmic::iced::Color =
+    cosmic::iced::Color::from_rgb8(0xa3, 0xa3, 0xa3);
 
 /// The main pane: all pages as a continuous scrollable column, or an
 /// empty placeholder until a document loads. `on_scroll` reports the
@@ -51,8 +53,8 @@ pub fn main_view<'a, M: 'a>(
     has_document: bool,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
-) -> Element<'a, M> {
-    let pages: Vec<Element<'a, M>> = pages
+) -> cosmic::Element<'a, M> {
+    let pages: Vec<cosmic::Element<'a, M>> = pages
         .iter()
         .enumerate()
         .map(|(index, page)| page_element(page, matches, index, zoom))
@@ -71,7 +73,7 @@ pub fn main_view<'a, M: 'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(10)
-        .style(|_| pane_style(PANE_COLOR));
+        .class(pane_container(PANE_COLOR));
     // The pane's passive layers: the empty-state hint while no document
     // is open (task 081) and the search's counter in the top corner
     // while the search is open (task 067). Plain stacks, not iced
@@ -100,7 +102,7 @@ pub fn main_view<'a, M: 'a>(
 /// while the search is open (task 067): the current result's position
 /// and the total, or that there are no results. `None` while the search
 /// is closed — nothing is rendered.
-fn search_counter<'a, M: 'a>(search: &'a SearchState) -> Option<Element<'a, M>> {
+fn search_counter<'a, M: 'a>(search: &'a SearchState) -> Option<cosmic::Element<'a, M>> {
     let label = match search.current_position() {
         Some((position, total)) => format!("{position} of {total} results"),
         // No matches while the field is open.
@@ -111,19 +113,19 @@ fn search_counter<'a, M: 'a>(search: &'a SearchState) -> Option<Element<'a, M>> 
     Some(
         Container::new(text(label).size(COUNTER_TEXT_SIZE))
             .padding(counter_padding())
-            .style(|_| pane_style(COUNTER_COLOR))
+            .class(pane_container(COUNTER_COLOR))
             .into(),
     )
 }
 
 /// The counter's fill: lighter than the pane, so it reads as floating
 /// above it (the properties popup's panel, task 066).
-const COUNTER_COLOR: iced::Color = iced::Color::from_rgb8(0x3a, 0x3a, 0x3a);
+const COUNTER_COLOR: cosmic::iced::Color = cosmic::iced::Color::from_rgb8(0x3a, 0x3a, 0x3a);
 /// The counter's text size.
 const COUNTER_TEXT_SIZE: f32 = 14.0;
 /// The counter's padding (task 098): the theme's `space_xxs`.
 fn counter_padding() -> f32 {
-    super::theme::tokens().spacing.space_xxs
+    super::theme::spacing().space_xxs as f32
 }
 
 /// The empty-state hint (task 081): the muted note centered in the main
@@ -131,9 +133,10 @@ fn counter_padding() -> f32 {
 /// loading placeholder. It is a layer over the pane, not scrollable
 /// content: a fill height inside the scrollable would not resolve to
 /// the viewport, and the hint would sit at the top.
-fn empty_hint<'a, M: 'a>() -> Container<'a, M> {
+fn empty_hint<'a, M: 'a>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
     Container::new(
-        text("No document open — open a file from the ⋮ menu").color(PENDING_PAGE_TEXT_COLOR),
+        text("No document open — open a file from the ⋮ menu")
+            .class(cosmic::theme::Text::Color(PENDING_PAGE_TEXT_COLOR)),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -151,7 +154,7 @@ fn page_element<'a, M: 'a>(
     matches: &'a [Match],
     index: usize,
     zoom: f32,
-) -> iced::Element<'a, M> {
+) -> cosmic::Element<'a, M> {
     let height = Length::Fixed(page.height as f32);
     let Some(image) = &page.image else {
         return pending_page(height, index + 1).into();
@@ -179,17 +182,20 @@ fn page_element<'a, M: 'a>(
 /// sees *which* page is still loading, task 058), at the reserved pixel
 /// size, so a not-yet-rendered page is distinguishable from an empty
 /// document.
-fn pending_page<'a, M: 'a>(height: Length, page: usize) -> Container<'a, M> {
+fn pending_page<'a, M: 'a>(
+    height: Length,
+    page: usize,
+) -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
     Container::new(
         text(format!("Page {page} — loading…"))
             .size(16)
-            .color(PENDING_PAGE_TEXT_COLOR),
+            .class(cosmic::theme::Text::Color(PENDING_PAGE_TEXT_COLOR)),
     )
     .width(Length::Fill)
     .height(height)
     .center_x(Length::Fill)
     .center_y(height)
-    .style(|_| pane_style(PENDING_PAGE_COLOR))
+    .class(pane_container(PENDING_PAGE_COLOR))
 }
 
 /// The main pane's Ctrl+wheel zoom wrapper (task 059), around the pane's
@@ -207,7 +213,7 @@ fn pending_page<'a, M: 'a>(height: Length, page: usize) -> Container<'a, M> {
 /// subscription is needed (all widgets receive every event).
 struct ZoomWheel<'a, M> {
     /// The wrapped scrollable.
-    child: Element<'a, M>,
+    child: cosmic::Element<'a, M>,
     /// Reports a zoom change: `In` for a positive wheel y, `Out` for a
     /// negative one.
     on_zoom: Box<dyn Fn(Zoom) -> M + 'a>,
@@ -215,7 +221,7 @@ struct ZoomWheel<'a, M> {
 
 impl<'a, M> ZoomWheel<'a, M> {
     /// Wraps `child`, reporting a zoom on each Ctrl+wheel tick.
-    pub fn new(child: impl Into<Element<'a, M>>, on_zoom: impl Fn(Zoom) -> M + 'a) -> Self {
+    pub fn new(child: impl Into<cosmic::Element<'a, M>>, on_zoom: impl Fn(Zoom) -> M + 'a) -> Self {
         Self {
             child: child.into(),
             on_zoom: Box::new(on_zoom),
@@ -223,7 +229,7 @@ impl<'a, M> ZoomWheel<'a, M> {
     }
 }
 
-impl<'a, M: 'a> From<ZoomWheel<'a, M>> for Element<'a, M> {
+impl<'a, M: 'a> From<ZoomWheel<'a, M>> for cosmic::Element<'a, M> {
     fn from(wheel: ZoomWheel<'a, M>) -> Self {
         Element::new(wheel)
     }
@@ -235,7 +241,7 @@ struct WheelState {
     ctrl: bool,
 }
 
-impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
+impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for ZoomWheel<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<WheelState>()
     }
@@ -248,8 +254,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
         vec![Tree::new(&self.child)]
     }
 
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.child));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
     }
 
     fn size(&self) -> Size<Length> {
@@ -259,7 +265,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
     fn layout(
         &mut self,
         tree: &mut Tree,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
         self.child
@@ -271,7 +277,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         operation: &mut dyn Operation,
     ) {
         self.child
@@ -285,7 +291,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
@@ -330,7 +336,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
     ) -> mouse::Interaction {
         self.child.as_widget().mouse_interaction(
             &tree.children[0],
@@ -344,9 +350,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
     fn draw(
         &self,
         tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        renderer_style: &iced::advanced::renderer::Style,
+        renderer: &mut cosmic::iced::Renderer,
+        theme: &cosmic::Theme,
+        renderer_style: &cosmic::iced::advanced::renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
@@ -366,10 +372,10 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ZoomWheel<'_, M> {
         &'b mut self,
         tree: &'b mut Tree,
         layout: Layout<'b>,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+    ) -> Option<overlay::Element<'b, M, cosmic::Theme, cosmic::Renderer>> {
         self.child.as_widget_mut().overlay(
             &mut tree.children[0],
             layout,
@@ -412,14 +418,14 @@ struct HighlightProgram {
     size: Size,
 }
 
-impl<M> Program<M> for HighlightProgram {
+impl<M> Program<M, cosmic::Theme, cosmic::Renderer> for HighlightProgram {
     type State = ();
 
     fn draw(
         &self,
         _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
+        renderer: &cosmic::iced::Renderer,
+        _theme: &cosmic::Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
@@ -450,7 +456,7 @@ impl<M> Program<M> for HighlightProgram {
 mod tests {
     use super::*;
     use crate::ui::DEFAULT_ZOOM;
-    use iced::widget::image::Handle;
+    use cosmic::iced::widget::image::Handle;
 
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])

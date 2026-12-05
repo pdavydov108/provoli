@@ -14,15 +14,16 @@
 //! button press captures its event in iced, so the backdrop does not
 //! report it a second time.
 
-use iced::advanced::widget::Operation;
-use iced::advanced::widget::tree::{self, Tree};
-use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
-use iced::widget::tooltip::Position;
-use iced::widget::{Column, Container, MouseArea, Row, Space, button, tooltip};
-use iced::{Alignment, Color, Element, Event, Length, Point, Rectangle, Size, Vector};
+use cosmic::Element;
+use cosmic::iced::advanced::widget::Operation;
+use cosmic::iced::advanced::widget::tree::{self, Tree};
+use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
+use cosmic::iced::widget::tooltip::Position;
+use cosmic::iced::widget::{Column, Container, MouseArea, Row, Space, button, tooltip};
+use cosmic::iced::{Alignment, Color, Event, Length, Point, Rectangle, Size, Vector};
 
 use super::menu_bar;
-use super::pane_style;
+use super::pane_container;
 use super::text;
 use crate::core::properties::Properties;
 
@@ -32,10 +33,10 @@ use crate::core::properties::Properties;
 /// message is pre-built at view time, as iced 0.14's `on_press` takes
 /// it.
 pub fn popup<'a, M: 'a + Clone>(
-    content: Element<'a, M>,
+    content: cosmic::Element<'a, M>,
     properties: Option<&'a Properties>,
     on_close: impl Fn() -> M + 'a,
-) -> Element<'a, M> {
+) -> cosmic::Element<'a, M> {
     let panel = properties.map(|properties| {
         // One close message for both close paths: the backdrop's press
         // and the panel's `×` button (task 082). `on_close` builds a
@@ -44,20 +45,23 @@ pub fn popup<'a, M: 'a + Clone>(
             .on_press(on_close())
             .into()
     });
-    Element::new(PropertiesPopup { content, panel })
+    let children = match panel {
+        Some(panel) => vec![content, panel],
+        None => vec![content],
+    };
+    Element::new(PropertiesPopup { children })
 }
 
 /// The wrapper: the view behind the panel, plus the panel's backdrop
-/// while the popup is open.
+/// while the popup is open. The children are held as owned elements,
+/// in tree order (the view first, the backdrop second while the popup
+/// is open), the way the iced fork's containers hold theirs — its
+/// `diff_children` takes them by mutable reference.
 struct PropertiesPopup<'a, M> {
-    /// The view behind the panel.
-    content: Element<'a, M>,
-    /// The panel's backdrop (a full-viewport mouse area); `Some` while
-    /// the popup is open.
-    panel: Option<Element<'a, M>>,
+    children: Vec<cosmic::Element<'a, M>>,
 }
 
-impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
+impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for PropertiesPopup<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<()>()
     }
@@ -67,33 +71,27 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
     }
 
     fn children(&self) -> Vec<Tree> {
-        let mut children = vec![Tree::new(&self.content)];
-        if let Some(panel) = &self.panel {
-            children.push(Tree::new(panel.as_widget()));
-        }
-        children
+        self.children
+            .iter()
+            .map(|child| Tree::new(child.as_widget()))
+            .collect()
     }
 
-    fn diff(&self, tree: &mut Tree) {
-        let mut widgets: Vec<&dyn Widget<M, iced::Theme, iced::Renderer>> =
-            vec![self.content.as_widget()];
-        if let Some(panel) = &self.panel {
-            widgets.push(panel.as_widget());
-        }
-        tree.diff_children(&widgets);
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(&mut self.children);
     }
 
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
+        self.children[0].as_widget().size()
     }
 
     fn layout(
         &mut self,
         tree: &mut Tree,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.content
+        self.children[0]
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits)
     }
@@ -102,12 +100,15 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.content
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+        self.children[0].as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
     }
 
     fn update(
@@ -116,12 +117,12 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget_mut().update(
+        self.children[0].as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
@@ -139,9 +140,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
     ) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(
+        self.children[0].as_widget().mouse_interaction(
             &tree.children[0],
             layout,
             cursor,
@@ -153,14 +154,14 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
     fn draw(
         &self,
         tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        renderer_style: &iced::advanced::renderer::Style,
+        renderer: &mut cosmic::iced::Renderer,
+        theme: &cosmic::Theme,
+        renderer_style: &cosmic::iced::advanced::renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(
+        self.children[0].as_widget().draw(
             &tree.children[0],
             renderer,
             theme,
@@ -175,10 +176,10 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
         &'b mut self,
         tree: &'b mut Tree,
         layout: Layout<'b>,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+    ) -> Option<overlay::Element<'b, M, cosmic::Theme, cosmic::Renderer>> {
         let mut children = tree.children.iter_mut();
         // The view behind the panel can carry its own overlays (the file
         // menu's dropdown); the panel joins them in the group, and
@@ -187,14 +188,23 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
         // `children()` and `diff()`, so a missing tree is a logic
         // error: report no overlay rather than panic.
         let content_tree = children.next()?;
-        let content = self.content.as_widget_mut().overlay(
+        // One iterator over the children, so the content and the
+        // backdrop are disjoint borrows (both must outlive the group
+        // that combines their overlays).
+        let (content_el, panel_el) = {
+            let mut widgets = self.children.iter_mut();
+            let content = widgets.next().unwrap();
+            let panel = widgets.next();
+            (content, panel)
+        };
+        let content = content_el.as_widget_mut().overlay(
             content_tree,
             layout,
             renderer,
             viewport,
             translation,
         );
-        let Some(panel) = self.panel.as_mut() else {
+        let Some(panel) = panel_el else {
             return content;
         };
         let panel_tree = children.next()?;
@@ -220,13 +230,13 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for PropertiesPopup<'_, M> {
 /// viewport's origin.
 struct PanelOverlay<'a, 'b, M> {
     /// The panel's backdrop (the full-viewport mouse area).
-    content: &'b mut Element<'a, M>,
+    content: &'b mut cosmic::Element<'a, M>,
     /// The backdrop's widget tree.
     tree: &'b mut Tree,
 }
 
-impl<'a, 'b, M> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverlay<'a, 'b, M> {
-    fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
+impl<'a, 'b, M> overlay::Overlay<M, cosmic::Theme, cosmic::Renderer> for PanelOverlay<'a, 'b, M> {
+    fn layout(&mut self, renderer: &cosmic::iced::Renderer, bounds: Size) -> layout::Node {
         self.content
             .as_widget_mut()
             .layout(
@@ -239,9 +249,9 @@ impl<'a, 'b, M> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverla
 
     fn draw(
         &self,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &iced::advanced::renderer::Style,
+        renderer: &mut cosmic::iced::Renderer,
+        theme: &cosmic::Theme,
+        style: &cosmic::iced::advanced::renderer::Style,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
@@ -262,7 +272,7 @@ impl<'a, 'b, M> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverla
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
     ) {
@@ -281,7 +291,7 @@ impl<'a, 'b, M> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverla
     fn operate(
         &mut self,
         layout: Layout<'_>,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
         operation: &mut dyn Operation,
     ) {
         self.content
@@ -293,7 +303,7 @@ impl<'a, 'b, M> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverla
         &self,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
+        renderer: &cosmic::iced::Renderer,
     ) -> mouse::Interaction {
         self.content.as_widget().mouse_interaction(
             self.tree,
@@ -309,7 +319,10 @@ impl<'a, 'b, M> overlay::Overlay<M, iced::Theme, iced::Renderer> for PanelOverla
 /// the close, with the panel anchored below the menu bar. `close` is the
 /// message the panel's `×` button reports (task 082) — the backdrop's
 /// own press reports its own copy, built in [`popup`].
-fn backdrop<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Column<'a, M> {
+fn backdrop<'a, M: 'a + Clone>(
+    properties: &Properties,
+    close: M,
+) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
     Column::new()
         .push(Space::new().height(menu_bar::MENU_BAR_TOTAL_HEIGHT))
         .push(panel(properties, close).align_x(Alignment::Start))
@@ -323,7 +336,10 @@ fn backdrop<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Column<'a, 
 /// container. A missing value shows a dash. The values are owned: the
 /// row's texts hold them, so the panel needs no borrow of the
 /// properties.
-fn panel<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Container<'a, M> {
+fn panel<'a, M: 'a + Clone>(
+    properties: &Properties,
+    close: M,
+) -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
     // The header: the title on the left, the close button on the right.
     // The button's press is the primary close; the backdrop's press (the
     // panel's parent mouse area) is the secondary path.
@@ -335,7 +351,7 @@ fn panel<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Container<'a, 
         .push(tooltip(
             button(text(CLOSE_GLYPH))
                 .on_press(close)
-                .style(iced::widget::button::secondary),
+                .class(cosmic::theme::iced::Button::Secondary),
             text(CLOSE_TOOLTIP),
             Position::Top,
         ));
@@ -378,11 +394,11 @@ fn panel<'a, M: 'a + Clone>(properties: &Properties, close: M) -> Container<'a, 
     Container::new(content)
         .padding(panel_padding())
         .width(Length::Fixed(PANEL_WIDTH))
-        .style(|_| pane_style(PANEL_COLOR))
+        .class(pane_container(PANEL_COLOR))
 }
 
 /// One label/value row.
-fn field<'a, M: 'a>(label: &'a str, value: String) -> Row<'a, M> {
+fn field<'a, M: 'a>(label: &'a str, value: String) -> Row<'a, M, cosmic::Theme, cosmic::Renderer> {
     Row::new()
         .push(
             text(label)
@@ -424,13 +440,13 @@ const CLOSE_TOOLTIP: &str = "Close document properties";
 /// The gap between the panel's header and its first row (task 082,
 /// 098): the theme's `space_xs`.
 fn header_spacing() -> f32 {
-    super::theme::tokens().spacing.space_xs
+    super::theme::spacing().space_xs as f32
 }
 /// The panel's width.
 const PANEL_WIDTH: f32 = 360.0;
 /// The panel's content padding (task 098): the theme's `space_xs`.
 fn panel_padding() -> f32 {
-    super::theme::tokens().spacing.space_xs
+    super::theme::spacing().space_xs as f32
 }
 /// The panel's background: lighter than the bar, so the panel reads as
 /// floating above it.
@@ -442,7 +458,7 @@ const LABEL_SIZE: f32 = 14.0;
 /// A row's spacing (task 098): the theme's `space_xxxs` — the
 /// density's smallest gap.
 fn row_spacing() -> f32 {
-    super::theme::tokens().spacing.space_xxxs
+    super::theme::spacing().space_xxxs as f32
 }
 
 #[cfg(test)]

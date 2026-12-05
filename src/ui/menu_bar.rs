@@ -1,31 +1,34 @@
-//! The top menu bar: the "File" menu (task 065; the trigger is a text
-//! label and the zoom controls are rows in its dropdown, task 099),
-//! search toggle, search field, next/previous result buttons, and the
-//! jump-to-page field. (The left pane's mode tabs sit at the top of the
-//! left pane, task 069; the search's result indicator floats on the main
-//! pane while the search is open, task 067.)
+//! The top menu bar: the "File" menu (task 065; rebuilt in task 101
+//! on libcosmic's in-window menu widget — the COSMIC header bar takes
+//! it in task 102), search toggle, search field, next/previous result
+//! buttons, and the jump-to-page field. (The left pane's mode tabs sit
+//! at the top of the left pane, task 069; the search's result
+//! indicator floats on the main pane while the search is open, task
+//! 067.)
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::button::Style as ButtonStyle;
-use iced::widget::text::Text;
-use iced::widget::tooltip::Position;
-use iced::widget::{Button, Container, Row, Space, TextInput, button, tooltip};
-use iced::{Alignment, Background, Border, Color, Length, Padding, Shadow};
-use iced_aw::menu::{DrawPath, Item, Menu, MenuBar};
+use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit, IntoFragment};
+use cosmic::iced::widget::text_input;
+use cosmic::iced::widget::tooltip::Position;
+use cosmic::iced::widget::{Container, Row, Space, TextInput, text, tooltip};
+use cosmic::iced::{Alignment, Background, Color, Length};
+use cosmic::widget::button::Catalog;
+use cosmic::widget::menu::bar as cosmic_menu_bar;
+use cosmic::widget::menu::{ItemWidth, Tree, menu_button, root};
 
-use super::{App, HIGHLIGHT_COLOR, SearchStep, Zoom, pane_style, text};
+use super::{App, HIGHLIGHT_COLOR, SearchStep, Zoom, pane_container};
 
-/// The [`Id`](iced::widget::Id) of the search field, used to command a
+/// The [`Id`](cosmic::iced::widget::Id) of the search field, used to command a
 /// focus when the search opens.
-pub fn search_field_id() -> iced::widget::Id {
-    iced::widget::Id::new("search-field")
+pub fn search_field_id() -> cosmic::iced::widget::Id {
+    cosmic::iced::widget::Id::new("search-field")
 }
 
-/// The [`Id`](iced::widget::Id) of the jump-to-page field (task 060), used
+/// The [`Id`](cosmic::iced::widget::Id) of the jump-to-page field (task 060), used
 /// to find it in the tests.
-pub fn jump_field_id() -> iced::widget::Id {
-    iced::widget::Id::new("jump-field")
+pub fn jump_field_id() -> cosmic::iced::widget::Id {
+    cosmic::iced::widget::Id::new("jump-field")
 }
 
 /// The top menu bar: the "File" menu (task 065; task 099), the search
@@ -48,7 +51,7 @@ pub fn jump_field_id() -> iced::widget::Id {
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
 )]
-pub fn menu_bar<'a, M: 'a + Clone>(
+pub fn menu_bar<'a, M: 'a + 'static + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
@@ -60,7 +63,7 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     on_case_sensitive: impl Fn(bool) -> M + 'a,
     on_jump_input: impl Fn(String) -> M + 'a,
     on_jump_submit: impl Fn(String) -> M + 'a,
-) -> Container<'a, M> {
+) -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
     let controls = if app.search().is_open() {
         open_search(
             app,
@@ -90,265 +93,139 @@ pub fn menu_bar<'a, M: 'a + Clone>(
     Container::new(controls)
         .width(Length::Fill)
         .padding(BAR_PADDING)
-        .style(|_| pane_style(BAR_COLOR))
+        .class(pane_container(BAR_COLOR))
 }
 
-/// The "File" menu (task 065): the "File" text label at the bar's left
-/// end — COSMIC Files' top-row convention, replacing the ⋮ icon (task
-/// 099), whose dropdown holds "Open file…", the recent files (newest
-/// first) in a "Recents" submenu that opens on cursor hover (task 093),
-/// — while a document is open — "Document properties…" (task 066), and
-/// the zoom rows (task 099 moved them out of the bar). `on_open`
-/// reports "Open file…"; `on_recent` reports a pressed recent entry;
-/// `on_properties` reports "Document properties…"; `on_zoom` reports
-/// the zoom rows. The bar keeps its open/close state in the widget
-/// tree (iced_aw 0.14), so the app holds none; `close_on_item_click(true)`
-/// on the menus gives the standard behavior — a press on an entry
-/// closes the menu, and re-pressing the trigger toggles it (the
-/// "Recents" header opts out with `close_on_click(false)`: it opens its
-/// submenu on hover, and a click on it must not close the dropdown).
-fn file_menu<'a, M: 'a + Clone>(
-    app: &'a App,
-    on_open: impl Fn() -> M + 'a,
-    on_recent: impl Fn(PathBuf) -> M + 'a,
-    on_properties: impl Fn() -> M + 'a,
-    on_zoom: impl Fn(Zoom) -> M + 'a,
-) -> MenuBar<'a, M, iced::Theme, iced::Renderer> {
-    // The rows are fill-less (task 087): no accent chrome of their own,
-    // a neutral fill only while hovered or pressed (see
-    // `file_menu_row_style`).
-    let mut items = vec![Item::new(file_menu_row(text(OPEN_FILE_TEXT), on_open()))];
-    // A divider separates the groups (task 087): one after "Open file…"
-    // when recents exist, one after the recents when the properties row
-    // exists.
+/// The "File" menu (task 065; rebuilt in task 101 on libcosmic's menu
+/// widget, task 099): the "File" root at the bar's left end — COSMIC
+/// Files' top-row convention — whose dropdown holds "Open file…", the
+/// recent files (newest first) in a "Recents" folder that opens on
+/// cursor hover (task 093), — while a document is open — "Document
+/// properties…" (task 066), and the zoom rows (task 099 moved them
+/// out of the bar). `on_open` reports "Open file…"; `on_recent`
+/// reports a pressed recent entry; `on_properties` reports "Document
+/// properties…"; `on_zoom` reports the zoom rows. The bar keeps its
+/// open/close state in the widget tree (like iced_aw did), so the app
+/// holds none; the widget's default close conditions give the
+/// standard behavior — a press on an entry closes the menu, and
+/// re-pressing the root toggles it.
+///
+/// The rows are built by hand on the cosmic `menu_button` geometry
+/// (36 px tall, 16 across / 4 down padding, the label centered by the
+/// row) instead of the widget's `items` helper: that helper routes
+/// every press through a `MenuAction` (a `Copy` message type), and the
+/// app's `Message` carries owned paths — so each row is a plain button
+/// with its press message pre-built. The "Recents" folder is a
+/// `Tree` with children: the widget detects submenus structurally
+/// (`children` non-empty), so the hover-open gesture is unchanged.
+fn file_menu<M: 'static + Clone>(
+    app: &App,
+    on_open: impl Fn() -> M,
+    on_recent: impl Fn(PathBuf) -> M,
+    on_properties: impl Fn() -> M,
+    on_zoom: impl Fn(Zoom) -> M,
+) -> cosmic::Element<'static, M> {
+    let mut children: Vec<Tree<M>> =
+        vec![file_menu_row::<M>(menu_label(OPEN_FILE_TEXT), on_open())];
     if !app.recents().is_empty() {
-        items.push(menu_divider());
-        // The recents live in a submenu behind the "Recents" row (task
-        // 093): iced_aw opens it on a cursor move while the menu is
-        // open (`try_open_menu` on `CursorMoved`) — the usual recents
-        // gesture. `close_on_click(false)`: without it a click on the
-        // header falls through to the menu's `close_on_item_click` and
-        // closes the whole dropdown.
-        items.push(
-            Item::with_menu(
-                recents_header(),
-                // The callback takes the path by value, so each
-                // entry's message is pre-built with its own copy of
-                // the PathBuf.
-                Menu::new(
-                    app.recents()
-                        .iter()
-                        .map(|path| {
-                            Item::new(file_menu_row(
-                                text(file_name(path)),
-                                on_recent(path.clone()),
-                            ))
-                        })
-                        .collect(),
-                )
-                .width(FILE_MENU_WIDTH)
-                .spacing(FILE_MENU_SPACING)
-                .padding(Padding::ZERO)
-                .close_on_item_click(true),
-            )
-            .close_on_click(false),
-        );
+        children.push(menu_divider());
+        // The callback takes the path by value, so each entry's
+        // message is pre-built with its own copy of the PathBuf.
+        let recents: Vec<Tree<M>> = app
+            .recents()
+            .iter()
+            .map(|path| file_menu_row::<M>(menu_label(file_name(path)), on_recent(path.clone())))
+            .collect();
+        children.push(Tree::with_children(recents_row::<M>(), recents));
     }
     // Only with a document open: there is nothing to show otherwise.
     if app.document().is_some() {
-        items.push(menu_divider());
-        items.push(Item::new(file_menu_row(
-            text(PROPERTIES_TEXT),
+        children.push(menu_divider());
+        children.push(file_menu_row::<M>(
+            menu_label(PROPERTIES_TEXT),
             on_properties(),
-        )));
+        ));
     }
     // The zoom group (task 099): the main pane's zoom controls moved
     // out of the bar into the menu. It is always present and always
     // last, so the leading divider is unconditional.
-    items.extend(zoom_group_items(on_zoom));
-    // The trigger is plain text, not a button: a button without `on_press`
-    // renders disabled, and the bar itself handles the trigger's press.
-    // It is the "File" label (task 099), so it needs no tooltip.
-    MenuBar::new(vec![Item::with_menu(
-        text(FILE_MENU_LABEL),
-        Menu::new(items)
-            .width(FILE_MENU_WIDTH)
-            .spacing(FILE_MENU_SPACING)
-            .padding(Padding::ZERO)
-            .close_on_item_click(true),
-    )])
-    .style(file_menu_style)
-    // `Backdrop` makes the menu paint the style's `path` fill over the
-    // "File" label while the menu is open (the default `FakeHovering`
-    // paints no trigger quad; for the plain rows the fill comes from
-    // their own style — the menu's `path` tracks the open submenu's path
-    // only).
-    .draw_path(DrawPath::Backdrop)
-    .close_on_item_click(true)
+    children.extend(zoom_group_rows::<M>(on_zoom));
+    // The root is the widget's own trigger button: the bar opens on a
+    // press over it (its `update` handles the trigger), so it carries
+    // no `on_press`.
+    let file_root = Tree::with_children(
+        cosmic::Element::from(root::<M, _>(FILE_MENU_LABEL)),
+        children,
+    );
+    cosmic::Element::from(
+        cosmic_menu_bar(vec![file_root]).item_width(ItemWidth::Uniform(FILE_MENU_WIDTH)),
+    )
 }
 
-/// The zoom group's items (task 099): the divider plus the main
+/// The zoom group's rows (task 099): the divider plus the main
 /// pane's zoom rows — "Zoom in" / "Zoom out" / "Reset zoom to 100%" —
 /// as flat rows in the menu. `on_zoom` reports a pressed row.
-fn zoom_group_items<'a, M: 'a + Clone>(
-    on_zoom: impl Fn(Zoom) -> M + 'a,
-) -> Vec<Item<'a, M, iced::Theme, iced::Renderer>> {
+fn zoom_group_rows<M: 'static + Clone>(on_zoom: impl Fn(Zoom) -> M) -> Vec<Tree<M>> {
     vec![
         menu_divider(),
-        Item::new(file_menu_row(text(ZOOM_IN_TEXT), on_zoom(Zoom::In))),
-        Item::new(file_menu_row(text(ZOOM_OUT_TEXT), on_zoom(Zoom::Out))),
-        Item::new(file_menu_row(text(ZOOM_RESET_TEXT), on_zoom(Zoom::Reset))),
+        file_menu_row::<M>(menu_label(ZOOM_IN_TEXT), on_zoom(Zoom::In)),
+        file_menu_row::<M>(menu_label(ZOOM_OUT_TEXT), on_zoom(Zoom::Out)),
+        file_menu_row::<M>(menu_label(ZOOM_RESET_TEXT), on_zoom(Zoom::Reset)),
     ]
 }
 
+/// A menu row's label (task 101): the label middle-ellipsizes, as the
+/// cosmic menu's entries do, so a long recent file name stays on its
+/// one row.
+fn menu_label(
+    content: impl IntoFragment<'static>,
+) -> cosmic::iced::widget::Text<'static, cosmic::Theme, cosmic::Renderer> {
+    text(content).ellipsize(Ellipsize::Middle(EllipsizeHeightLimit::Lines(1)))
+}
+
 /// One of the dropdown's rows (task 087): a button spanning the menu's
-/// width, fill-less at rest, at the COSMIC `menu_button` geometry
-/// (task 097) — 36 px tall, 16 across / 4 down padding, the 14 px
-/// label centered by the row it sits in: iced's button lays its content
-/// top-left, so the centering is a `height(Fill)` row, `align_y(Center)`,
-/// exactly as COSMIC's own `menu_button` builds it.
-fn file_menu_row<'a, M: 'a + Clone>(
-    label: Text<'a>,
+/// width on the cosmic `menu_button` geometry (36 px tall, 16 across /
+/// 4 down padding, the label centered by the row) — the theme's
+/// `MenuItem` class styles it, so no row style of our own (the iced_aw
+/// styles task 101 replaced).
+fn file_menu_row<M: 'static + Clone>(
+    label: cosmic::iced::widget::Text<'static, cosmic::Theme, cosmic::Renderer>,
     on_press: M,
-) -> button::Button<'a, M, iced::Theme, iced::Renderer> {
-    button(
-        Row::new()
-            .push(label.size(FILE_MENU_TEXT_SIZE))
-            .align_y(Alignment::Center)
-            .height(Length::Fill)
-            .width(Length::Fill),
-    )
-    .on_press(on_press)
-    .style(file_menu_row_style)
-    .padding(FILE_MENU_ROW_PADDING)
-    .height(Length::Fixed(FILE_MENU_ROW_HEIGHT))
-    .width(Length::Fill)
+) -> Tree<M> {
+    Tree::new(cosmic::Element::from(
+        menu_button::<'static, M>(vec![cosmic::Element::from(label)]).on_press(on_press),
+    ))
 }
 
-/// The "Recents" submenu's header row (task 093): plain text, not a
-/// button — in iced 0.14 a button without `on_press` is always
-/// `Status::Disabled` and never shows its hover fill. The row chips
-/// through the menu's `path` fill while its submenu is open (the same
-/// chip the "File" label gets); the submenu opens on the very cursor
-/// move that reaches the row, so the two are indistinguishable in use.
-/// The row's geometry matches `file_menu_row`'s (task 097: 36 px, the
-/// 14 px label centered by the row), so its height and label placement
-/// agree with the other rows; the text color is the theme's default,
-/// which the rows use explicitly. The row ends in the right-aligned ▶
-/// submenu indicator (task 097) — the established Unicode glyph
-/// convention for COSMIC's `pan-end-symbolic` icon — in the theme's
-/// text color at 75 % alpha (COSMIC's keybinds' muted tone).
-fn recents_header<'a, M: 'a + Clone>() -> Container<'a, M> {
-    Container::new(
-        Row::new()
-            .push(text(RECENTS_TEXT).size(FILE_MENU_TEXT_SIZE))
-            .push(Space::new().width(Length::Fill))
-            .push(
-                text(RECENTS_ARROW)
-                    .size(FILE_MENU_TEXT_SIZE)
-                    .color(recents_arrow_color()),
-            )
-            .align_y(Alignment::Center)
-            .height(Length::Fill)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(FILE_MENU_ROW_HEIGHT))
-    .padding(FILE_MENU_ROW_PADDING)
-}
-
-/// The "Recents" row's ▶ indicator color (task 097): the theme's text
-/// color at 75 % alpha — COSMIC renders its menu keybinds at
-/// `component.on` at 75 % alpha, and the arrow is the row's equivalent
-/// secondary glyph. The theme is static (task 080), so the color is
-/// resolved from the same `app_theme()` the app runs with.
-fn recents_arrow_color() -> Color {
-    super::theme::app_theme()
-        .extended_palette()
-        .background
-        .base
-        .text
-        .scale_alpha(RECENTS_ARROW_ALPHA)
-}
-
-/// The dropdown rows' style (task 087): the bar's secondary button with
-/// its at-rest fill removed — fill-less rows, the hover and press fills
-/// on interaction. The menu's own `path` fill never covers these button
-/// rows (it tracks the open submenu's path only — the "File" label and
-/// the "Recents" header, which are plain elements, so the menu chips
-/// them itself), and the row's hover fill comes from its own style:
-/// the theme's `component.hover` (task 090).
-/// At rest the fill is gone, and the theme's hover token is a mid-dark
-/// gray, so the label uses the theme's light text in both states (the
-/// secondary style's `text_color` is derived for readability on its
-/// light base fill — near-black, below 4.5:1 on both the dark panel and
-/// the mid-dark hover token); the pressed fill stays the secondary's
-/// light base, so its Pair-derived dark text is kept there. The rows'
-/// rounding is the theme's small radius (task 090): the button style has
-/// no radius field, so it rides on the border, which rounds the hover
-/// fill as well.
-fn file_menu_row_style(theme: &iced::Theme, status: iced::widget::button::Status) -> ButtonStyle {
-    let base = iced::widget::button::secondary(theme, status);
-    let mut style = match status {
-        iced::widget::button::Status::Active => ButtonStyle {
-            background: None,
-            text_color: theme.extended_palette().background.base.text,
-            ..base
-        },
-        iced::widget::button::Status::Hovered => ButtonStyle {
-            background: Some(Background::Color(super::theme::tokens().menu_hover)),
-            text_color: theme.extended_palette().background.base.text,
-            ..base
-        },
-        _ => base,
-    };
-    style.border.radius = super::theme::tokens().menu_radius.into();
-    style
-}
-
-/// The dropdown's 1 px divider between groups (task 087): a plain item
-/// with no press handler, carrying a full-width muted line.
-fn menu_divider<'a, M: 'a + Clone>() -> Item<'a, M, iced::Theme, iced::Renderer> {
-    Item::new(
-        Container::new(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fixed(1.0))
-            .style(|_| pane_style(HIGHLIGHT_COLOR)),
+/// The "Recents" folder's row (task 093; task 101): the cosmic menu's
+/// folder row — the label, a fill space, and the right-aligned
+/// `pan-end-symbolic` submenu indicator (the widget's own icon
+/// replacing the ▶ glyph), on the theme's `MenuFolder` class. It
+/// carries no `on_press`: the widget opens the folder on cursor hover
+/// (its submenus are structural — the row's `Tree` children), and a
+/// click on it must not close the dropdown.
+fn recents_row<M: 'static + Clone>() -> cosmic::Element<'static, M> {
+    cosmic::Element::from(
+        menu_button::<'static, M>(vec![
+            cosmic::Element::from(text(RECENTS_TEXT)),
+            cosmic::Element::from(Space::new().width(Length::Fill)),
+            cosmic::Element::from(
+                cosmic::widget::icon::from_name("pan-end-symbolic")
+                    .icon()
+                    .size(16),
+            ),
+        ])
+        .class(cosmic::theme::Button::MenuFolder),
     )
 }
 
-/// The "File" dropdown's style (task 087): COSMIC-style — the panel is
-/// one step lighter than the bar it drops from (`MENU_PANEL_COLOR`),
-/// the `path` fill — the quad the menu paints over the "File" label
-/// while the menu is open, and over the "Recents" header while its
-/// submenu is open (task 093) — is the pane's neutral highlight chip,
-/// not the accent tint the default class derives (the secondary hover
-/// gray the rows use would clash with the bar's text), and the panel is
-/// outlined
-/// with the theme's 1 px `divider` instead of the class's 10 px blur
-/// shadow (task 090) — COSMIC panels carry no shadow. The `path` chip's
-/// rounding is the theme's small radius (task 090), so it agrees with
-/// the rows' — the default class's 6 px hover radius would mismatch
-/// their 8 px (or the theme's) on the "Recents" header. Everything else
-/// keeps the default class: the 8 px panel radius and the palette
-/// background as the bar (trigger) background.
-fn file_menu_style(theme: &iced::Theme, status: iced_aw::style::Status) -> iced_aw::menu::Style {
-    let base = iced_aw::menu::primary(theme, status);
-    iced_aw::menu::Style {
-        menu_background: Background::Color(MENU_PANEL_COLOR),
-        menu_border: Border {
-            width: 1.0,
-            color: super::theme::tokens().menu_divider,
-            ..base.menu_border
-        },
-        menu_shadow: Shadow::default(),
-        path: Background::Color(HIGHLIGHT_COLOR),
-        path_border: Border {
-            radius: super::theme::tokens().menu_radius.into(),
-            ..base.path_border
-        },
-        ..base
-    }
+/// The dropdown's divider between groups (task 087): the cosmic
+/// menu's light horizontal rule, as the widget's own `Divider` items
+/// render it.
+fn menu_divider<M: 'static + Clone>() -> Tree<M> {
+    Tree::new(cosmic::Element::from(
+        cosmic::widget::divider::horizontal::light(),
+    ))
 }
 
 /// The search's "Aa" match-case toggle (task 071): pressed, it reports
@@ -359,38 +236,58 @@ fn file_menu_style(theme: &iced::Theme, status: iced_aw::style::Status) -> iced_
 /// neutral chip, not the accent (task 086), so the Search toggle stays
 /// the view's only accent action. The toggle is icon-only, so its tooltip
 /// names it (task 085).
-fn case_toggle<'a, M: 'a + Clone>(
+fn case_toggle<'a, M: 'a + 'static + Clone>(
     case_sensitive: bool,
     on_case_sensitive: impl Fn(bool) -> M + 'a,
-) -> iced::widget::tooltip::Tooltip<'a, M, iced::Theme, iced::Renderer> {
+) -> cosmic::iced::widget::tooltip::Tooltip<'a, M, cosmic::Theme, cosmic::Renderer> {
     tooltip(
-        Button::new(text(CASE_TOGGLE_LABEL))
+        cosmic::widget::button::standard(CASE_TOGGLE_LABEL)
             .on_press(on_case_sensitive(!case_sensitive))
-            .style(move |theme, status| case_toggle_style(case_sensitive, theme, status)),
+            .class(case_toggle_class(case_sensitive)),
         text(CASE_TOGGLE_TOOLTIP),
         Position::Top,
     )
 }
 
-/// The "Aa" toggle's style (task 086): a neutral (secondary) button, not
-/// the accent. It keeps task 071's on/off signal without the accent —
-/// while case-matching is on, the secondary base carries the pane's
-/// highlight chip, so the toggle reads engaged; while off, it is plain
-/// secondary.
-fn case_toggle_style(
-    case_sensitive: bool,
-    theme: &iced::Theme,
-    status: iced::widget::button::Status,
-) -> ButtonStyle {
-    let base = iced::widget::button::secondary(theme, status);
-    if case_sensitive {
-        ButtonStyle {
-            background: Some(Background::Color(HIGHLIGHT_COLOR)),
-            ..base
-        }
-    } else {
-        base
+/// The "Aa" toggle's class (task 086; task 101): the cosmic standard
+/// button, and — while case-matching is on — the same appearance with
+/// the pane's highlight chip as its fill, the on/off signal without
+/// the accent (task 086's "one accent action" rule).
+fn case_toggle_class(case_sensitive: bool) -> cosmic::theme::Button {
+    if !case_sensitive {
+        return cosmic::theme::Button::Standard;
     }
+    // The class's closures live on, boxed, after this function returns,
+    // so the highlight is a plain function, not a captured closure.
+    cosmic::theme::Button::Custom {
+        active: Box::new(|focused, theme| {
+            let mut style = theme.active(focused, false, &cosmic::theme::Button::Standard);
+            case_toggle_highlight(&mut style);
+            style
+        }),
+        disabled: Box::new(|theme| {
+            let mut style = theme.disabled(&cosmic::theme::Button::Standard);
+            case_toggle_highlight(&mut style);
+            style
+        }),
+        hovered: Box::new(|focused, theme| {
+            let mut style = theme.hovered(focused, false, &cosmic::theme::Button::Standard);
+            case_toggle_highlight(&mut style);
+            style
+        }),
+        pressed: Box::new(|focused, theme| {
+            let mut style = theme.pressed(focused, false, &cosmic::theme::Button::Standard);
+            case_toggle_highlight(&mut style);
+            style
+        }),
+    }
+}
+
+/// The "Aa" toggle's on-state highlight: the pane's neutral chip as
+/// the button's fill (the highlight is `Some`, overriding the
+/// standard class's own fill).
+fn case_toggle_highlight(style: &mut cosmic::widget::button::Style) {
+    style.background = Some(Background::Color(HIGHLIGHT_COLOR));
 }
 
 /// The open search's field (task 100): a `TextInput` with the magnifier
@@ -402,40 +299,23 @@ fn case_toggle_style(
 fn search_field<'a, M: 'a + Clone>(
     app: &'a App,
     on_input: impl Fn(String) -> M + 'a,
-) -> TextInput<'a, M> {
+) -> TextInput<'a, M, cosmic::Theme, cosmic::Renderer> {
+    // The theme carries the interface font (task 101): the icon's font
+    // is the active theme's (the field's own text styles from it too —
+    // iced's `default_font`, set by `cosmic::app::run`).
+    let font = cosmic::font::default();
     TextInput::new(SEARCH_PLACEHOLDER, app.search().query())
-        .font(super::theme::tokens().font)
-        .icon(iced::widget::text_input::Icon {
-            font: super::theme::tokens().font,
+        .font(font)
+        .icon(text_input::Icon {
+            font,
             code_point: SEARCH_ICON,
             size: None,
             spacing: SEARCH_ICON_SPACING,
-            side: iced::widget::text_input::Side::Left,
+            side: text_input::Side::Left,
         })
         .id(search_field_id())
         .width(SEARCH_FIELD_WIDTH)
-        .style(search_field_style)
         .on_input(on_input)
-}
-
-/// The open search field's style (task 100): the view's single accent
-/// element is the focused field, so `Status::Focused` keeps iced's
-/// default accent outline (COSMIC's green border while focused). The
-/// other states sit the field flat in the bar: the bar's own surface
-/// (the default's `#242424` pane color would read as a darker notch in
-/// the `#2e2e2e` bar) with the default's neutral outline.
-fn search_field_style(
-    theme: &iced::Theme,
-    status: iced::widget::text_input::Status,
-) -> iced::widget::text_input::Style {
-    let base = iced::widget::text_input::default(theme, status);
-    match status {
-        iced::widget::text_input::Status::Focused { .. } => base,
-        _ => iced::widget::text_input::Style {
-            background: iced::Background::Color(BAR_COLOR),
-            ..base
-        },
-    }
 }
 
 /// The menu bar's jump-to-page field (task 060): the current page over the
@@ -448,10 +328,12 @@ fn jump_field<'a, M: 'a + Clone>(
     app: &'a App,
     on_jump_input: impl Fn(String) -> M + 'a,
     on_jump_submit: impl Fn(String) -> M + 'a,
-) -> TextInput<'a, M> {
+) -> TextInput<'a, M, cosmic::Theme, cosmic::Renderer> {
     let value = app.jump_field_text();
     TextInput::new(JUMP_PLACEHOLDER, &value)
-        .font(super::theme::tokens().font)
+        // The theme carries the interface font (task 101); the field's
+        // text styles from it.
+        .font(cosmic::font::default())
         .id(jump_field_id())
         .width(JUMP_FIELD_WIDTH)
         .on_input(on_jump_input)
@@ -466,7 +348,7 @@ fn jump_field<'a, M: 'a + Clone>(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
 )]
-fn closed_search<'a, M: 'a + Clone>(
+fn closed_search<'a, M: 'a + 'static + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
@@ -475,7 +357,7 @@ fn closed_search<'a, M: 'a + Clone>(
     on_toggle: impl Fn() -> M + 'a,
     on_jump_input: impl Fn(String) -> M + 'a,
     on_jump_submit: impl Fn(String) -> M + 'a,
-) -> Row<'a, M> {
+) -> Row<'a, M, cosmic::Theme, cosmic::Renderer> {
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties, on_zoom))
         // Right-aligned: the fill space takes the remaining width, so
@@ -488,9 +370,7 @@ fn closed_search<'a, M: 'a + Clone>(
         // search field, not a button fill (task 086's "one accent
         // action" rule).
         .push(tooltip(
-            button(text(SEARCH_ICON))
-                .on_press(on_toggle())
-                .style(iced::widget::button::secondary),
+            cosmic::widget::button::text(SEARCH_ICON_LABEL).on_press(on_toggle()),
             text(SEARCH_ICON_TOOLTIP),
             Position::Top,
         ))
@@ -512,7 +392,7 @@ fn closed_search<'a, M: 'a + Clone>(
     clippy::too_many_arguments,
     reason = "one closure per interactive widget"
 )]
-fn open_search<'a, M: 'a + Clone>(
+fn open_search<'a, M: 'a + 'static + Clone>(
     app: &'a App,
     on_open: impl Fn() -> M + 'a,
     on_recent: impl Fn(PathBuf) -> M + 'a,
@@ -524,7 +404,7 @@ fn open_search<'a, M: 'a + Clone>(
     on_case_sensitive: impl Fn(bool) -> M + 'a,
     on_jump_input: impl Fn(String) -> M + 'a,
     on_jump_submit: impl Fn(String) -> M + 'a,
-) -> Row<'a, M> {
+) -> Row<'a, M, cosmic::Theme, cosmic::Renderer> {
     Row::new()
         .push(file_menu(app, on_open, on_recent, on_properties, on_zoom))
         // Right-aligned: the fill space takes the remaining width, so
@@ -538,25 +418,19 @@ fn open_search<'a, M: 'a + Clone>(
             on_case_sensitive,
         ))
         // The result steps and the close are complementary actions, so
-        // they read neutral (secondary), not the accent (task 086).
+        // they read neutral (not the accent, task 086).
         .push(tooltip(
-            button(text("‹"))
-                .on_press(on_step(SearchStep::Previous))
-                .style(iced::widget::button::secondary),
+            cosmic::widget::button::text("‹").on_press(on_step(SearchStep::Previous)),
             text("Previous result"),
             Position::Top,
         ))
         .push(tooltip(
-            button(text("›"))
-                .on_press(on_step(SearchStep::Next))
-                .style(iced::widget::button::secondary),
+            cosmic::widget::button::text("›").on_press(on_step(SearchStep::Next)),
             text("Next result"),
             Position::Top,
         ))
         .push(tooltip(
-            button(text("×"))
-                .on_press(on_toggle())
-                .style(iced::widget::button::secondary),
+            cosmic::widget::button::text("×").on_press(on_toggle()),
             text("Close search"),
             Position::Top,
         ))
@@ -585,7 +459,8 @@ pub const MENU_BAR_TOTAL_HEIGHT: Length = Length::Fixed(BAR_HEIGHT + 2.0 * BAR_P
 const BAR_COLOR: Color = Color::from_rgb8(0x2e, 0x2e, 0x2e);
 /// The file menu's trigger label (task 099): the "File" text label,
 /// replacing the ⋮ icon (task 065) — COSMIC Files' top-row convention.
-/// It is plain text, so no ink nudge or tooltip is needed.
+/// The cosmic menu's root button styles it (the `MenuRoot` class), so
+/// it needs no ink nudge or tooltip of its own.
 const FILE_MENU_LABEL: &str = "File";
 /// The "Open file…" entry's text (task 065).
 const OPEN_FILE_TEXT: &str = "Open file…";
@@ -596,39 +471,11 @@ const PROPERTIES_TEXT: &str = "Document properties…";
 const ZOOM_IN_TEXT: &str = "Zoom in";
 const ZOOM_OUT_TEXT: &str = "Zoom out";
 const ZOOM_RESET_TEXT: &str = "Reset zoom to 100%";
-/// The recents submenu's header row's text (task 093).
+/// The recents folder's row text (task 093).
 const RECENTS_TEXT: &str = "Recents";
-/// The "Recents" row's right-aligned submenu indicator (task 097): the
-/// established Unicode glyph convention (×, ★) standing in for
-/// COSMIC's 16 px `pan-end-symbolic` icon.
-const RECENTS_ARROW: &str = "▶";
-/// The "Recents" arrow's alpha (task 097): COSMIC renders its menu
-/// keybinds at `component.on` at 75 % alpha; the arrow is muted the
-/// same way.
-const RECENTS_ARROW_ALPHA: f32 = 0.75;
-/// The file menu's dropdown width (task 065): the `Menu`'s default
-/// (`Length::Fill`) resolves against the viewport in a vertical menu,
-/// spanning nearly the whole window.
-const FILE_MENU_WIDTH: f32 = 200.0;
-/// The file menu's dropdown item spacing (task 097): zero — the
-/// COSMIC menu's rows are contiguous, so the hover fill and the 1 px
-/// dividers run edge to edge.
-const FILE_MENU_SPACING: f32 = 0.0;
-/// The dropdown's panel background (task 087): one step lighter than the
-/// bar it drops from — COSMIC's Files' panel is lighter than its window
-/// (see the task's Notes for the reference sampling), and the view's gray
-/// steps are pane (`#242424`) < bar (`BAR_COLOR`) < panel < chip
-/// (`HIGHLIGHT_COLOR`).
-const MENU_PANEL_COLOR: Color = Color::from_rgb8(0x33, 0x33, 0x33);
-/// The dropdown rows' fixed height (task 097): the COSMIC
-/// `menu_button` standard.
-const FILE_MENU_ROW_HEIGHT: f32 = 36.0;
-/// The dropdown rows' label size (task 097): the COSMIC Body text.
-const FILE_MENU_TEXT_SIZE: f32 = 14.0;
-/// The dropdown rows' padding (task 097): the COSMIC `menu_button`
-/// standard — 16 across, 4 down: the label's vertical centering is the
-/// row's (a `height(Fill)` row, `align_y(Center)`), not the padding's.
-const FILE_MENU_ROW_PADDING: [f32; 2] = [4.0, 16.0];
+/// The file menu's dropdown width: wide enough for "Reset zoom to 100%"
+/// and the long recent file names the rows middle-ellipsize within.
+const FILE_MENU_WIDTH: u16 = 200;
 /// The search's magnifier glyph (task 100): the bar's closed-state icon
 /// and the open field's leading icon — COSMIC's symbolic search icon.
 /// U+1F50D renders monochrome on the reference system (fontdb picks
@@ -636,6 +483,9 @@ const FILE_MENU_ROW_PADDING: [f32; 2] = [4.0, 16.0];
 /// established Unicode-glyph convention (the ★, ▶ precedent); the
 /// colored U+1F50E draws as an emoji and is rejected.
 const SEARCH_ICON: char = '\u{1F50D}';
+/// The magnifier as the bar's closed-state button's label (the cosmic
+/// button's label is a string, not a glyph).
+const SEARCH_ICON_LABEL: &str = "\u{1F50D}";
 /// The open field's magnifier icon's spacing from the typed text
 /// (task 100).
 const SEARCH_ICON_SPACING: f32 = 8.0;
@@ -660,10 +510,7 @@ const JUMP_PLACEHOLDER: &str = "Go to page…";
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        file_menu_row_style, file_menu_style, file_name, jump_field_id, recents_arrow_color,
-        search_field_id,
-    };
+    use super::{file_name, jump_field_id, search_field_id};
     use std::path::Path;
 
     #[test]
@@ -686,89 +533,5 @@ mod tests {
         // The tests find the field by this exact id: repeated calls must
         // return the same id.
         assert_eq!(jump_field_id(), jump_field_id());
-    }
-
-    /// The dropdown panel is outlined with the theme's 1 px divider and
-    /// carries no shadow (task 090): COSMIC panels have no blur.
-    #[test]
-    fn file_menu_panel_is_outlined_without_a_shadow() {
-        let style = file_menu_style(&iced::Theme::Dark, iced_aw::style::Status::Active);
-        assert_eq!(style.menu_border.width, 1.0, "the 1 px panel outline");
-        assert_eq!(
-            style.menu_border.color,
-            crate::ui::theme::tokens().menu_divider,
-            "the theme's divider is the outline color"
-        );
-        assert_eq!(style.menu_shadow, iced::Shadow::default(), "no shadow");
-    }
-
-    /// The "Recents" arrow is the theme's text color at 75 % alpha
-    /// (task 097): COSMIC's keybind treatment — the same hue as the
-    /// rows' labels, muted by the alpha.
-    #[test]
-    fn recents_arrow_is_the_text_color_at_75_alpha() {
-        let text = crate::ui::theme::app_theme()
-            .extended_palette()
-            .background
-            .base
-            .text;
-        let arrow = recents_arrow_color();
-        assert_eq!((arrow.r, arrow.g, arrow.b), (text.r, text.g, text.b));
-        assert!(
-            (arrow.a - 0.75 * text.a).abs() < 1e-6,
-            "the 75 % alpha: {arrow:?} vs text {text:?}"
-        );
-    }
-
-    /// The dropdown rows hover with the theme's `component.hover` fill
-    /// and the theme's light text on it (the secondary's Pair-derived
-    /// dark text is below 4.5:1 on the mid-dark token), keep their
-    /// fill-less at rest with the theme's light text, keep the
-    /// secondary's light pressed fill and its Pair-derived dark text,
-    /// and are rounded at the theme's small radius (task 090; the
-    /// full state table pinned, task 092).
-    #[test]
-    fn file_menu_rows_hover_with_the_theme_token_and_radius() {
-        let theme = iced::Theme::Dark;
-        let hover = file_menu_row_style(&theme, iced::widget::button::Status::Hovered);
-        assert_eq!(
-            hover.background,
-            Some(iced::Background::Color(
-                crate::ui::theme::tokens().menu_hover
-            )),
-            "the theme's component hover is the row fill"
-        );
-        assert_eq!(
-            hover.text_color,
-            theme.extended_palette().background.base.text,
-            "the light text keeps the label readable on the token"
-        );
-        let at_rest = file_menu_row_style(&theme, iced::widget::button::Status::Active);
-        assert!(at_rest.background.is_none(), "the at-rest row is fill-less");
-        assert_eq!(
-            at_rest.text_color,
-            theme.extended_palette().background.base.text,
-            "the light text at rest, as on the hover"
-        );
-        // The pressed arm is the untouched secondary: its light base
-        // fill, with the Pair-derived dark text.
-        let pressed = file_menu_row_style(&theme, iced::widget::button::Status::Pressed);
-        let secondary_base = theme.extended_palette().secondary.base;
-        assert_eq!(
-            pressed.background,
-            Some(iced::Background::Color(secondary_base.color)),
-            "the pressed fill is the secondary's light base"
-        );
-        assert_eq!(
-            pressed.text_color, secondary_base.text,
-            "the Pair-derived dark text stays on the pressed fill"
-        );
-        for style in [hover, at_rest, pressed] {
-            assert_eq!(
-                style.border.radius,
-                crate::ui::theme::tokens().menu_radius.into(),
-                "the theme's small radius rounds the row"
-            );
-        }
     }
 }
