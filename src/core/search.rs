@@ -1,7 +1,7 @@
 //! Searching PDF document text.
 
 use pdf_oxide::geometry::Rect;
-use pdf_oxide::search::{SearchOptions, TextSearcher};
+use pdf_oxide::search::{SearchOptions, SearchResult, TextSearcher};
 
 use super::open::Document;
 
@@ -9,9 +9,10 @@ use super::open::Document;
 pub struct Match {
     /// 0-based index of the page the match was found on.
     pub page: usize,
-    /// Bounding box of the text span(s) containing the match — not of the
-    /// matched substring itself — in PDF coordinates (points, page origin
-    /// at bottom-left).
+    /// Bounding box of the matched substring itself — the union of the
+    /// boxes of the glyphs it covers, spanning multiple spans when the
+    /// match straddles a span boundary (task 105) — in PDF coordinates
+    /// (points, page origin at bottom-left).
     pub rect: Rect,
 }
 
@@ -62,9 +63,53 @@ pub fn search(
         .into_iter()
         .map(|result| Match {
             page: result.page,
-            rect: result.bbox,
+            rect: match_rect(doc, &result),
         })
         .collect())
+}
+
+/// The matched substring's own box (task 105). pdf_oxide reports the
+/// *containing span's* box (`SearchResult.bbox` — its
+/// `compute_match_bbox` uses the whole span, and its own comment marks
+/// character-level boxes a TODO), and many PDFs extract a whole line
+/// as one span, so a short query would light up the line. Rebuild the
+/// same span-concatenated text the searcher searched, map the match's
+/// range onto the spans it touches, and union the boxes of only the
+/// glyphs it covers (`TextSpan::to_chars` — exact while the span
+/// carries per-glyph offsets, else its char-width prefix sums, else a
+/// uniform division). Separator spaces between spans carry no box.
+/// Falls back to the searcher's own span box while the page's spans
+/// are unavailable or no glyph resolves (a match on a separator alone).
+fn match_rect(doc: &Document, result: &SearchResult) -> Rect {
+    let Ok(spans) = doc.pdf().extract_spans(result.page) else {
+        return result.bbox;
+    };
+    let mut rect: Option<Rect> = None;
+    // (byte start, byte end) of each span's text in the concatenated
+    // text, in the same order and with the same separator rule
+    // `TextSearcher` uses: one space after a span, unless the span
+    // already ends with one, and none after the last.
+    let mut position = 0usize;
+    for (index, span) in spans.iter().enumerate() {
+        let span_start = position;
+        let span_end = span_start + span.text.len();
+        if index + 1 < spans.len() {
+            position = span_end + usize::from(!span.text.ends_with(' '));
+        }
+        // The match's range inside this span's text (bytes). The
+        // overlap check keeps out spans the match only touches a
+        // separator next to.
+        if span_start < result.end_index && span_end > result.start_index {
+            let start = result.start_index.max(span_start) - span_start;
+            let end = result.end_index.min(span_end) - span_start;
+            let start_char = span.text[..start].chars().count();
+            let end_char = span.text[..end].chars().count();
+            for glyph in &span.to_chars()[start_char..end_char] {
+                rect = Some(rect.map_or(glyph.bbox, |current| current.union(&glyph.bbox)));
+            }
+        }
+    }
+    rect.unwrap_or(result.bbox)
 }
 
 #[cfg(test)]
@@ -81,22 +126,16 @@ mod tests {
     }
 
     /// Both fixture spans sit at PDF point (72, 720) in a 12pt font, so
-    /// every match of the fixture line's prefix has that origin and height.
-    fn assert_rect_at_fixture_position(rect: &Rect) {
-        assert_eq!(rect.x, 72.0, "match at the span's x");
+    /// every match within them has that origin and height. The box is
+    /// the matched substring's own (task 105), so its width depends on
+    /// which substring matched: the 25-char spans are 129.396 pt wide
+    /// (page 0) and 128.052 pt (page 1).
+    fn assert_fixture_origin(rect: &Rect) {
         assert_eq!(
             rect.y, 720.0,
             "match at the span's y (PDF origin bottom-left)"
         );
         assert_eq!(rect.height, 12.0, "match height is the font size");
-        // The box is the whole containing span, not the matched substring:
-        // the two fixture spans differ only in "one"/"two", so the span
-        // widths are 129.396 pt (page 0) and 128.052 pt (page 1).
-        assert!(
-            (120.0..140.0).contains(&rect.width),
-            "match width is the containing span's, got {}",
-            rect.width
-        );
     }
 
     #[test]
@@ -107,7 +146,18 @@ mod tests {
         assert_eq!(matches[0].page, 0);
         assert_eq!(matches[1].page, 1);
         for match_ in &matches {
-            assert_rect_at_fixture_position(&match_.rect);
+            assert_fixture_origin(&match_.rect);
+            assert_eq!(
+                match_.rect.x, 72.0,
+                "the prefix match starts at the span's x"
+            );
+            // 15 of the span's 25 chars: strictly narrower than the
+            // containing span's ~129 pt box.
+            assert!(
+                match_.rect.width < 110.0,
+                "the box is the matched substring's, not the containing span's: {}",
+                match_.rect.width
+            );
         }
     }
 
@@ -143,6 +193,46 @@ mod tests {
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].page, 0);
         assert_eq!(matches[1].page, 1);
+        for match_ in &matches {
+            assert_fixture_origin(&match_.rect);
+            // "fixture" starts after the span's "Provoli ": the box's
+            // origin is past the span's x, not at it.
+            assert!(
+                match_.rect.x > 72.0,
+                "the mid-span match starts after the span's x: {}",
+                match_.rect.x
+            );
+            assert!(
+                match_.rect.width < 60.0,
+                "7 of the span's 25 chars: {}",
+                match_.rect.width
+            );
+        }
+    }
+
+    /// The regression the task fixes: searching a word used to light
+    /// up the whole containing span (the fixture's whole line). The
+    /// box is the matched substring's — matching the span's entire
+    /// text yields the span's own box, and a prefix of it is strictly
+    /// narrower.
+    #[test]
+    fn search_prefix_is_strictly_narrower_than_the_span() {
+        let whole = search(&fixture(), "Provoli fixture: page one", true).expect("search works");
+        let prefix = search(&fixture(), "Provoli fixture", true).expect("search works");
+
+        assert_eq!(whole.len(), 1);
+        assert_eq!(whole[0].page, 0);
+        assert!(
+            whole[0].rect.width > 120.0,
+            "the whole-span match is the span's own box (~129.396 pt): {}",
+            whole[0].rect.width
+        );
+        assert!(
+            prefix[0].rect.width < whole[0].rect.width,
+            "a prefix of the span is strictly narrower than the span's box: prefix {} vs whole {}",
+            prefix[0].rect.width,
+            whole[0].rect.width
+        );
     }
 
     #[test]
