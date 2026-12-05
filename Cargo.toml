@@ -15,10 +15,13 @@ edition = "2024"
 # pulls cosmic-settings-daemon) and the multi-window daemon path;
 # `winit` selects the windowing backend, `tokio` the async executor
 # whose `time` module provides the `every` subscription behind the
-# layout save's debounce (task 063), and `surface-message` (task 102)
-# the header's `responsive_menu_bar`, whose responsive state travels
-# the app's `Message::Surface` channel.
-libcosmic = { path = "vendor/libcosmic", default-features = false, features = ["surface-message", "winit", "tokio"] }
+# layout save's debounce (task 063), `surface-message` (task 102) the
+# header's `responsive_menu_bar`, whose responsive state travels the
+# app's `Message::Surface` channel, and `wgpu` (task 107) the GPU
+# renderer — the fork's default features select the tiny-skia software
+# renderer, whose unoptimized debug rasterization made the debug build
+# unusably slow (master's vanilla iced 0.14 defaulted to wgpu).
+libcosmic = { path = "vendor/libcosmic", default-features = false, features = ["surface-message", "wgpu", "winit", "tokio"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3"
 # Routes `log` crate records (the platform's logger) into tracing.
