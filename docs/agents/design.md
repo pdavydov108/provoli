@@ -315,8 +315,8 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    tooltip has no room and lands on the button, stealing its hover).
    The ⋮ and zoom-cluster tooltips left with tasks 099/102; the
    remaining tooltip-wrapped controls are the properties `×`, the
-   mode tabs, and the bookmark-row `×`.
-   button-style side fixed by task 086 (only the Search toggle keeps
+   mode tabs, and the bookmark-row `×`; button-style side
+   fixed by task 086 (only the Search toggle keeps
    the palette primary/accent; the zoom cluster, the search's `Aa`
    `‹` `›` `×`, and the close/remove `×` controls are neutral
    secondary — one accent action per view, see Colors → Chrome).
