@@ -19,11 +19,10 @@ use cosmic::iced::advanced::widget::Operation;
 use cosmic::iced::advanced::widget::tree::{self, Tree};
 use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
 use cosmic::iced::widget::tooltip::Position;
-use cosmic::iced::widget::{Column, Container, MouseArea, Row, Space, button, tooltip};
+use cosmic::iced::widget::{Column, Container, MouseArea, Row, Space, button, text, tooltip};
 use cosmic::iced::{Alignment, Color, Event, Length, Point, Rectangle, Size, Vector};
 
 use super::pane_container;
-use super::text;
 use crate::core::properties::Properties;
 
 /// The document-properties popup: `content` wrapped so that, while

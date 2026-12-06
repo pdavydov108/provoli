@@ -13,12 +13,12 @@ use cosmic::iced::widget::canvas::{Canvas, Program};
 use cosmic::iced::widget::container::Container;
 use cosmic::iced::widget::image::Image;
 use cosmic::iced::widget::scrollable::{Scrollable, Viewport};
-use cosmic::iced::widget::{Column, Stack, canvas};
+use cosmic::iced::widget::{Column, Stack, canvas, text};
 use cosmic::iced::{Alignment, ContentFit, Event, Point, Rectangle, Size, Vector};
 
 use crate::core::search::Match;
 
-use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_container, text};
+use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_container};
 
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.

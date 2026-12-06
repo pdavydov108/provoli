@@ -24,12 +24,12 @@ use cosmic::iced::widget::container::Container;
 use cosmic::iced::widget::image::Image;
 use cosmic::iced::widget::scrollable::{Scrollable, Viewport};
 use cosmic::iced::widget::tooltip::Position;
-use cosmic::iced::widget::{Row, column, row, space, tooltip};
+use cosmic::iced::widget::{Row, column, row, space, text, tooltip};
 use cosmic::iced::{Event, Rectangle};
 
 use super::{
     LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
-    ThumbnailState, bookmark_spacing, pane_container, text,
+    ThumbnailState, bookmark_spacing, pane_container,
 };
 
 /// The fill of a pending thumbnail's loading indicator: the same light

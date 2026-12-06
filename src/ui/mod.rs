@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 use cosmic::iced::widget::container;
 use cosmic::iced::widget::image::Handle;
 use cosmic::iced::widget::pane_grid;
-use cosmic::iced::widget::text::{IntoFragment, Text};
 use cosmic::iced::widget::{Column, column};
 use cosmic::iced::{Background, Color, Length};
 
@@ -1893,15 +1892,6 @@ pub(crate) fn pane_style(color: Color) -> container::Style {
 /// background wraps `pane_style` in the class's `Custom` variant.
 pub(crate) fn pane_container(color: Color) -> cosmic::theme::Container<'static> {
     cosmic::theme::Container::custom(move |_theme| pane_style(color))
-}
-
-/// The interface's text (task 090, rebased in task 101): the active
-/// COSMIC theme carries the interface font, so the plain iced text
-/// widget is all the helper needs — call sites don't repeat it.
-pub(crate) fn text<'a>(
-    content: impl IntoFragment<'a>,
-) -> Text<'a, cosmic::Theme, cosmic::Renderer> {
-    cosmic::iced::widget::text(content)
 }
 
 /// The (width, height) in pixels of every page at `scale`, for the pane
