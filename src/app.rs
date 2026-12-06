@@ -75,11 +75,15 @@ pub enum Message {
     BookmarkRemoved {
         index: usize,
     },
-    /// The user pressed the `index`-th user bookmark row (tasks 070/094)
-    /// — the storage file's order: a single press navigates to the row's
-    /// page, and two presses on the row within the double-click window
-    /// start editing its title (focused).
+    /// The user pressed the `index`-th user bookmark row (task 070) —
+    /// the storage file's order: navigates to the row's page.
     BookmarkClicked {
+        index: usize,
+    },
+    /// The user double-pressed the `index`-th user bookmark row (task
+    /// 094, the fork's native double-click, task 122): starts editing
+    /// the row's title, focused.
+    BookmarkDoubleClicked {
         index: usize,
     },
     /// The user typed `title` into the editing row's field (task 094):
@@ -773,9 +777,7 @@ fn bookmark_removed(app: &mut ui::App, index: usize) -> Task<Message> {
 }
 
 /// The `BookmarkClicked` arm: a single press navigates to the row's
-/// page; the second press on the row within the double-click window
-/// starts editing its title (task 094), focusing the field that
-/// replaces the title — the first press of the pair already navigated.
+/// page (task 070).
 fn bookmark_clicked(app: &mut ui::App, index: usize) -> Task<Message> {
     let Some(page) = app
         .user_bookmarks()
@@ -785,11 +787,17 @@ fn bookmark_clicked(app: &mut ui::App, index: usize) -> Task<Message> {
         // No such row (nothing loaded): nothing to do.
         return Task::none();
     };
-    if app.bookmark_pressed(index) {
-        app.start_bookmark_edit(index);
+    thumbnail_clicked(app, page)
+}
+
+/// The `BookmarkDoubleClicked` arm (task 094, the fork's native
+/// double-click, task 122): the row's title starts editing, its field
+/// focused — the press that arrived with the double already navigated.
+fn bookmark_double_clicked(app: &mut ui::App, index: usize) -> Task<Message> {
+    if app.start_bookmark_edit(index).is_some() {
         focus(ui::bookmark_edit_field_id())
     } else {
-        thumbnail_clicked(app, page)
+        Task::none()
     }
 }
 
@@ -920,6 +928,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::BookmarkAdded => bookmark_added(app),
         Message::BookmarkRemoved { index } => bookmark_removed(app, index),
         Message::BookmarkClicked { index } => bookmark_clicked(app, index),
+        Message::BookmarkDoubleClicked { index } => bookmark_double_clicked(app, index),
         Message::BookmarkEditInput { title } => bookmark_edit_input(app, title),
         Message::BookmarkEditSubmitted => bookmark_edit_submitted(app),
         Message::BookmarkEditCanceled => bookmark_edit_canceled(app),
@@ -980,6 +989,7 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
             || Message::BookmarkAdded,
             |index| Message::BookmarkRemoved { index },
             |index| Message::BookmarkClicked { index },
+            |index| Message::BookmarkDoubleClicked { index },
             |title| Message::BookmarkEditInput { title },
             || Message::BookmarkEditSubmitted,
             || Message::BookmarkEditCanceled,
@@ -1250,6 +1260,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             || (),
             |_| (),
@@ -1272,6 +1283,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2091,11 +2103,11 @@ mod tests {
         // and the draft follows the whitespace typing.
         let _task = update(&mut app, Message::BookmarkClicked { index: 0 });
         assert_eq!(app.editing_bookmark(), None, "the first press navigates");
-        let _task = update(&mut app, Message::BookmarkClicked { index: 0 });
+        let _task = update(&mut app, Message::BookmarkDoubleClicked { index: 0 });
         assert_eq!(
             app.editing_bookmark(),
             Some(0),
-            "the second press starts the edit"
+            "the double press starts the edit"
         );
         let _task = update(
             &mut app,

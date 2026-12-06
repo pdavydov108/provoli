@@ -1258,19 +1258,31 @@ fn ui_bookmark_navigate() {
     assert_eq!(harness.app.current_page(), 1);
 }
 
-/// Press the user bookmark row's title once and run the real `update`
-/// (task 094): the press emits exactly the row's `BookmarkClicked`.
-fn click_bookmark_row(app: &mut App, title: &str) {
+/// Press the user bookmark row twice (task 122): the first press is a
+/// single one (it navigates), the second falls within the vendored
+/// fork's double window (the same point, microseconds later) and fires
+/// the row's `on_double_press` in place of `on_press` — starting the
+/// rename. Both presses must reach one simulator: the double lives in
+/// the `MouseArea`'s widget state, which a fresh simulator would
+/// reset. The pair's messages are drained in order, then fed to the
+/// app.
+fn double_press_bookmark_row(app: &mut App, title: &str) {
     let mut sim = harness::view_simulator(app);
     sim.click(title).expect("the bookmark row");
+    sim.click(title).expect("the bookmark row");
     let messages = sim.into_messages().collect::<Vec<_>>();
-    let [Message::BookmarkClicked { index }] = messages.as_slice() else {
+    let [
+        Message::BookmarkClicked { index },
+        Message::BookmarkDoubleClicked { .. },
+    ] = messages.as_slice()
+    else {
         panic!(
-            "the press emits exactly the row's click, got {} message(s)",
+            "the pair emits the click then the double-click, got {} message(s)",
             messages.len()
         );
     };
     let _task = app::update(app, Message::BookmarkClicked { index: *index });
+    let _task = app::update(app, Message::BookmarkDoubleClicked { index: *index });
 }
 
 /// The editing row's title field in `sim`, as its text input's content
@@ -1305,13 +1317,10 @@ fn ui_bookmark_rename() {
     press_add_bookmark(&mut harness.app);
     assert_eq!(harness.app.user_bookmarks()[0].title, "Page 1");
 
-    // The first press is a single one: it navigates, no edit starts.
-    click_bookmark_row(&mut harness.app, "Page 1");
-    assert_eq!(harness.app.editing_bookmark(), None, "a single press");
-
-    // The second press on the same row, within the window: the row
-    // becomes editable, its field pre-filled with the title.
-    click_bookmark_row(&mut harness.app, "Page 1");
+    // The first press is a single one (it navigates, no edit starts);
+    // the second, within the fork's double window, makes the row
+    // editable, its field pre-filled with the title.
+    double_press_bookmark_row(&mut harness.app, "Page 1");
     assert_eq!(
         harness.app.editing_bookmark(),
         Some(0),
@@ -1388,8 +1397,7 @@ fn ui_bookmark_rename_esc_cancels() {
     assert_eq!(harness.app.user_bookmarks()[0].title, "Page 1");
 
     // The double-click starts the edit (as in `ui_bookmark_rename`).
-    click_bookmark_row(&mut harness.app, "Page 1");
-    click_bookmark_row(&mut harness.app, "Page 1");
+    double_press_bookmark_row(&mut harness.app, "Page 1");
     assert_eq!(harness.app.editing_bookmark(), Some(0));
     let file_before = std::fs::read(harness::bookmarks_file()).expect("the file reads");
 

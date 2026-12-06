@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use cosmic::iced::widget::container;
 use cosmic::iced::widget::image::Handle;
@@ -78,11 +77,6 @@ pub struct App {
     /// (task 094): the field renders this value and each keystroke
     /// updates it. Empty while no row is being edited.
     bookmark_draft: String,
-    /// The last press on a user bookmark row (task 094) and its row,
-    /// for the double-click window: two presses on the same row within
-    /// `DOUBLE_CLICK_WINDOW` read as a double-click.
-    last_bookmark_press: Option<Instant>,
-    last_bookmark_press_row: Option<usize>,
     /// The recent files, newest first; the header's File menu lists them
     /// and a press opens one (task 102). Loaded at startup and recorded
     /// on every open (task 022); capped at the core's maximum (5).
@@ -472,8 +466,6 @@ impl App {
             user_bookmarks: Vec::new(),
             editing_bookmark: None,
             bookmark_draft: String::new(),
-            last_bookmark_press: None,
-            last_bookmark_press_row: None,
             recents: Vec::new(),
             search: SearchState::default(),
             jump_field: None,
@@ -831,29 +823,6 @@ impl App {
     pub fn cancel_bookmark_edit(&mut self) {
         self.editing_bookmark = None;
         self.bookmark_draft = String::new();
-    }
-
-    /// A press on the user bookmark row `index` (tasks 070/094):
-    /// `true` when two presses on the same row fall within
-    /// `DOUBLE_CLICK_WINDOW` — the row's title starts editing, and the
-    /// press note resets so the next press starts a fresh pair —
-    /// `false` for a single press, which the caller navigates on.
-    pub fn bookmark_pressed(&mut self, index: usize) -> bool {
-        let now = Instant::now();
-        let double = self
-            .last_bookmark_press
-            .zip(self.last_bookmark_press_row)
-            .is_some_and(|(time, row)| {
-                row == index && now.duration_since(time) <= DOUBLE_CLICK_WINDOW
-            });
-        if double {
-            self.last_bookmark_press = None;
-            self.last_bookmark_press_row = None;
-        } else {
-            self.last_bookmark_press = Some(now);
-            self.last_bookmark_press_row = Some(index);
-        }
-        double
     }
 
     /// The user bookmark being renamed (task 094): its row's index in
@@ -1693,6 +1662,11 @@ impl App {
     /// `on_bookmark_add` and `on_bookmark_remove` report the Bookmarks
     /// mode's add button, and the index of the pressed row's × (task
     /// 070);
+    /// `on_bookmark_click` reports the index of a pressed user-bookmark
+    /// row (a single press: navigate to the row's page), and
+    /// `on_bookmark_double_click` the row's index double-pressed — the
+    /// fork's native double-click (task 122): the row's title starts
+    /// editing, focused;
     /// `on_zoom` reports the main pane's zoom changes — Ctrl+wheel over
     /// the main pane (the header menu's zoom rows, task 099, publish the
     /// header's own action instead).
@@ -1712,6 +1686,7 @@ impl App {
         on_bookmark_add: impl Fn() -> M + 'a,
         on_bookmark_remove: impl Fn(usize) -> M + 'a,
         on_bookmark_click: impl Fn(usize) -> M + 'a,
+        on_bookmark_double_click: impl Fn(usize) -> M + 'a,
         on_bookmark_edit_input: impl Fn(String) -> M + 'a,
         on_bookmark_edit_submit: impl Fn() -> M + 'a,
         on_bookmark_edit_cancel: impl Fn() -> M + 'a,
@@ -1737,6 +1712,7 @@ impl App {
             on_bookmark_add,
             on_bookmark_remove,
             on_bookmark_click,
+            on_bookmark_double_click,
             on_bookmark_edit_input,
             on_bookmark_edit_submit,
             on_bookmark_edit_cancel,
@@ -1807,6 +1783,7 @@ fn panes_row<'a, M: 'a + Clone>(
     on_bookmark_add: impl Fn() -> M + 'a,
     on_bookmark_remove: impl Fn(usize) -> M + 'a,
     on_bookmark_click: impl Fn(usize) -> M + 'a,
+    on_bookmark_double_click: impl Fn(usize) -> M + 'a,
     on_bookmark_edit_input: impl Fn(String) -> M + 'a,
     on_bookmark_edit_submit: impl Fn() -> M + 'a,
     on_bookmark_edit_cancel: impl Fn() -> M + 'a,
@@ -1823,6 +1800,7 @@ fn panes_row<'a, M: 'a + Clone>(
     let bookmark_add = Rc::new(on_bookmark_add);
     let bookmark_remove = Rc::new(on_bookmark_remove);
     let bookmark_click = Rc::new(on_bookmark_click);
+    let bookmark_double_click = Rc::new(on_bookmark_double_click);
     let bookmark_edit_input = Rc::new(on_bookmark_edit_input);
     let bookmark_edit_submit = Rc::new(on_bookmark_edit_submit);
     let bookmark_edit_cancel = Rc::new(on_bookmark_edit_cancel);
@@ -1839,6 +1817,7 @@ fn panes_row<'a, M: 'a + Clone>(
             let bookmark_add = Rc::clone(&bookmark_add);
             let bookmark_remove = Rc::clone(&bookmark_remove);
             let bookmark_click = Rc::clone(&bookmark_click);
+            let bookmark_double_click = Rc::clone(&bookmark_double_click);
             let bookmark_edit_input = Rc::clone(&bookmark_edit_input);
             let bookmark_edit_submit = Rc::clone(&bookmark_edit_submit);
             let bookmark_edit_cancel = Rc::clone(&bookmark_edit_cancel);
@@ -1856,6 +1835,7 @@ fn panes_row<'a, M: 'a + Clone>(
                 move || bookmark_add(),
                 move |index| bookmark_remove(index),
                 move |index| bookmark_click(index),
+                move |index| bookmark_double_click(index),
                 move |title| bookmark_edit_input(title),
                 move || bookmark_edit_submit(),
                 move || bookmark_edit_cancel(),
@@ -1972,10 +1952,7 @@ pub(crate) const THUMBNAIL_NUMBER_HEIGHT: f32 = 14.0;
 pub(crate) fn bookmark_spacing() -> f32 {
     cosmic::theme::spacing().space_xxxs as f32
 }
-/// The window within which two presses on the same user bookmark row
-/// read as a double-click (task 094): iced 0.14 has no double-click
-/// event, so the row's presses are timed in the app state.
-const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(300);
+
 /// How far below its top a page may be and still count as the page at the
 /// top of a viewport, when comparing scroll offsets.
 const OFFSET_TOLERANCE: f32 = 1.0;
@@ -2099,6 +2076,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             || (),
             |_| (),
@@ -2169,6 +2147,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2302,6 +2281,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             || (),
             |_| (),
@@ -2319,6 +2299,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2340,6 +2321,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -2366,6 +2348,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             || (),
             |_| (),
@@ -2384,6 +2367,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -4035,30 +4019,6 @@ mod tests {
         assert!(app.start_bookmark_edit(9).is_none());
         assert_eq!(app.editing_bookmark(), None);
         assert_eq!(app.bookmark_draft(), "");
-    }
-
-    #[test]
-    fn bookmark_pressed_times_the_double_click() {
-        let mut app = renamed_app();
-        // The first press is a single one (the caller navigates); the
-        // second press on the same row, within the window, is the
-        // double (the caller starts the edit).
-        assert!(!app.bookmark_pressed(0));
-        assert!(app.bookmark_pressed(0));
-
-        // The press note reset with the double: the next press starts
-        // a fresh pair.
-        assert!(!app.bookmark_pressed(0));
-
-        // A press on a different row is not the double: it starts its
-        // own pair.
-        assert!(!app.bookmark_pressed(1));
-
-        // Past the window, the pair is stale: the press is a single
-        // one again.
-        app.bookmark_pressed(0);
-        std::thread::sleep(std::time::Duration::from_millis(350));
-        assert!(!app.bookmark_pressed(0));
     }
 
     #[test]

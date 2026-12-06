@@ -131,8 +131,10 @@ pub fn tab_button_id(mode: LeftMode) -> cosmic::iced::widget::Id {
 /// `on_remove_bookmark` report the Bookmarks mode's add button press,
 /// and the index of the pressed row's × (the storage file's order, which
 /// the state mirrors); `on_bookmark_click` reports the index of a
-/// pressed user-bookmark row (the storage file's order) — a press, whose
-/// double the app times into the row's rename (task 094); while
+/// pressed user-bookmark row (the storage file's order) — a single
+/// press: navigate to the row's page — and `on_bookmark_double_click`
+/// the row double-pressed (the fork's native double-click, task 122):
+/// the row's title starts editing, focused (task 094); while
 /// `user_bookmark_editing` names a row, `on_bookmark_edit_input`,
 /// `on_bookmark_edit_submit` and `on_bookmark_edit_cancel` report that
 /// row's field as the user types, saves (Enter), and cancels (Esc) it;
@@ -155,6 +157,7 @@ pub fn left_view<'a, M: 'a + Clone>(
     on_add_bookmark: impl Fn() -> M + 'a,
     on_remove_bookmark: impl Fn(usize) -> M + 'a,
     on_bookmark_click: impl Fn(usize) -> M + 'a,
+    on_bookmark_double_click: impl Fn(usize) -> M + 'a,
     on_bookmark_edit_input: impl Fn(String) -> M + 'a,
     on_bookmark_edit_submit: impl Fn() -> M + 'a,
     on_bookmark_edit_cancel: impl Fn() -> M + 'a,
@@ -179,6 +182,7 @@ pub fn left_view<'a, M: 'a + Clone>(
             on_add_bookmark(),
             &on_remove_bookmark,
             &on_bookmark_click,
+            &on_bookmark_double_click,
             on_bookmark_edit_input,
             on_bookmark_edit_submit(),
             on_bookmark_edit_cancel(),
@@ -381,6 +385,7 @@ fn user_bookmark_list<'a, M: 'a + Clone>(
     on_add: M,
     on_remove: &impl Fn(usize) -> M,
     on_click: &impl Fn(usize) -> M,
+    on_double_click: &impl Fn(usize) -> M,
     on_edit_input: impl Fn(String) -> M + 'a,
     on_edit_submit: M,
     on_edit_cancel: M,
@@ -399,6 +404,7 @@ fn user_bookmark_list<'a, M: 'a + Clone>(
                 draft,
                 on_click(index),
                 on_remove(index),
+                on_double_click(index),
                 move |title| row_input(title),
                 on_edit_submit.clone(),
                 on_edit_cancel.clone(),
@@ -441,12 +447,14 @@ fn add_bookmark_button<'a, M>(on_press: M) -> Button<'a, M, cosmic::Theme, cosmi
 
 /// One user bookmark row (task 070): the title, the page it points to
 /// as a right-aligned 1-based number (the core's pages are 0-based),
-/// and a × button that removes it. Pressing the row elsewhere emits
-/// `on_click` — the row's index, the page to navigate to, and the press
-/// the app times into the double-click that starts the rename (task
+/// and a × button that removes it. A single press on the row emits
+/// `on_click` — the row's index, to navigate to the row's page — and a
+/// double press (the fork's native double-click, task 122) emits
+/// `on_double_click` — the row's title starts editing, focused (task
 /// 094). The × sits inside the row's `MouseArea`: iced dispatches a
 /// press to the content first, the button captures it, and the
-/// `MouseArea` skips its own `on_press` — so a removal does not navigate.
+/// `MouseArea` skips its own `on_press` — so a removal does not
+/// navigate.
 ///
 /// The title is the row's flexible element: it fills the remaining
 /// width, so the "p. N" and the × keep their space on the right and stay
@@ -470,6 +478,7 @@ fn user_bookmark_row<'a, M: 'a + Clone>(
     draft: &'a str,
     on_click: M,
     on_remove: M,
+    on_double_click: M,
     on_edit_input: impl Fn(String) -> M + 'a,
     on_edit_submit: M,
     on_edit_cancel: M,
@@ -507,6 +516,7 @@ fn user_bookmark_row<'a, M: 'a + Clone>(
     } else {
         MouseArea::new(entry)
             .on_press(on_click)
+            .on_double_press(on_double_click)
             // A clickable row: show the pointer cursor on hover.
             .interaction(Interaction::Pointer)
             .into()
@@ -815,6 +825,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             || (),
         );
@@ -835,6 +846,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -861,6 +873,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             || (),
         );
@@ -882,6 +895,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -912,6 +926,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             || (),
         );
@@ -933,6 +948,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
@@ -967,6 +983,7 @@ mod tests {
             |_| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             || (),
         );
@@ -990,6 +1007,7 @@ mod tests {
             |_| (),
             |_| (),
             || (),
+            |_| (),
             |_| (),
             |_| (),
             |_| (),
