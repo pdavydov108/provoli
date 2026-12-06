@@ -9,7 +9,7 @@ pub mod theme;
 pub use left_view::{
     bookmark_edit_field_id, current_thumbnail_number_id, tab_button_id, tab_ink_nudge,
 };
-pub use menu_bar::{jump_field_id, search_field_id};
+pub use menu_bar::{jump_field_id, magnifier_button_id, search_field_id};
 
 use std::clone::Clone;
 use std::collections::{BTreeMap, BTreeSet};

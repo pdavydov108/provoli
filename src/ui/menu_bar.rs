@@ -27,6 +27,14 @@ pub fn jump_field_id() -> cosmic::iced::widget::Id {
     cosmic::iced::widget::Id::new("jump-field")
 }
 
+/// The [`Id`](cosmic::iced::widget::Id) of the search's magnifier
+/// button, used to find it in the tests (task 118): the icon itself
+/// reports no candidate to the simulator, but the button's does —
+/// carrying this id.
+pub fn magnifier_button_id() -> cosmic::iced::widget::Id {
+    cosmic::iced::widget::Id::new("magnifier-button")
+}
+
 /// The COSMIC header's end region (task 102): the search's magnifier —
 /// or, while the search is open, the field (the magnifier as a passive
 /// overlay, task 106) with the "Aa" match-case toggle (task 071), the
@@ -82,9 +90,12 @@ pub fn header_end<'a, M: 'a + 'static + Clone>(
         // now provides the icon itself). It reads neutral — the accent
         // is the focused search field, not a button fill (task 086's
         // "one accent action" rule) — and, like COSMIC Files' own
-        // search, it carries no tooltip (task 110).
+        // search, it carries no tooltip (task 110). The id lets the
+        // tests' simulator find it (task 118).
         elements.push(cosmic::Element::from(
-            cosmic::widget::button::icon(search_icon()).on_press(on_toggle()),
+            cosmic::widget::button::icon(search_icon())
+                .id(magnifier_button_id())
+                .on_press(on_toggle()),
         ));
     }
     // The jump field is absent while no document is open (task 114):
@@ -387,7 +398,7 @@ const JUMP_PLACEHOLDER: &str = "Go to page…";
 
 #[cfg(test)]
 mod tests {
-    use super::{file_name, jump_field_id, search_field_id};
+    use super::{file_name, jump_field_id, magnifier_button_id, search_field_id};
     use std::path::Path;
 
     #[test]
@@ -410,5 +421,12 @@ mod tests {
         // The tests find the field by this exact id: repeated calls must
         // return the same id.
         assert_eq!(jump_field_id(), jump_field_id());
+    }
+
+    #[test]
+    fn magnifier_button_id_is_stable() {
+        // The tests find the magnifier by this exact id: repeated calls
+        // must return the same id.
+        assert_eq!(magnifier_button_id(), magnifier_button_id());
     }
 }

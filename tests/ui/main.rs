@@ -20,10 +20,11 @@ use iced_test::{
     Simulator, runtime,
     selector::{Candidate, Target},
 };
-use provoli::app::{self, Message};
+use provoli::app::{self, Message, menu_bar_id};
 use provoli::ui::{
     App, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, bookmark_edit_field_id,
-    current_thumbnail_number_id, jump_field_id, search_field_id, tab_button_id, tab_ink_nudge,
+    current_thumbnail_number_id, jump_field_id, magnifier_button_id, search_field_id,
+    tab_button_id, tab_ink_nudge,
 };
 
 /// The main-pane page indices in `messages`, as a set: the renders land
@@ -61,9 +62,10 @@ fn first_pending(rendered: &BTreeSet<usize>) -> usize {
 /// task 111): whatever the editable input currently shows — the bare
 /// current page while it mirrors the scroll state. The static
 /// `" / total"` suffix beside it is a separate widget
-/// (`jump_field_suffix`).
+/// (`jump_field_suffix`). The field lives in the header (task 102), so
+/// the frame simulator (task 118) is what builds it.
 fn jump_field_content(app: &App) -> String {
-    let mut sim = harness::view_simulator(app);
+    let mut sim = harness::frame_simulator(app);
     let field = sim.find(jump_field_id()).expect("the field is present");
     let Target::TextInput { content, .. } = field else {
         panic!("the field is not a text input: {field:?}")
@@ -78,8 +80,10 @@ fn jump_field_content(app: &App) -> String {
 /// text must sit to the right of the input and on its row (the
 /// candidate's vertical extent overlaps the input's) — so a bookmark
 /// title or document name starting with " / " cannot false-positive.
+/// As with the input, the field lives in the header, so the frame
+/// simulator (task 118) is what builds it.
 fn jump_field_suffix(app: &App) -> Option<String> {
-    let mut sim = harness::view_simulator(app);
+    let mut sim = harness::frame_simulator(app);
     let field = sim.find(jump_field_id()).ok()?;
     let field_bounds = field.bounds();
     sim.find(|candidate: Candidate<'_>| match candidate {
@@ -589,7 +593,6 @@ fn pending_page_shows_its_number() {
 
 /// Query → results exist, and the next/previous buttons navigate between
 /// them (wrapping at the ends), commanding both panes to the result's page.
-#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_navigate() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -603,17 +606,17 @@ fn ui_search_navigate() {
     let _task = app::update(&mut harness.app, Message::SearchToggled);
     assert_eq!(harness.app.search().current_position(), None);
     {
-        let mut sim = harness::view_simulator(&harness.app);
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(
             sim.find(search_field_id()).is_ok(),
             "the search field is present"
         );
         assert!(
-            sim.find("no results").is_ok(),
+            sim.find(harness::text_match("no results")).is_ok(),
             "an open field shows no results"
         );
         assert!(
-            sim.find("\u{1F50D}").is_err(),
+            sim.find(magnifier_button_id()).is_err(),
             "the magnifier is in the field, not the bar"
         );
     }
@@ -669,33 +672,35 @@ fn ui_search_navigate() {
     // The main pane's counter (task 067) tracks the result the field is
     // on.
     {
-        let mut sim = harness::view_simulator(&harness.app);
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(
-            sim.find("2 of 2 results").is_ok(),
+            sim.find(harness::text_match("2 of 2 results")).is_ok(),
             "the counter shows the current result"
         );
     }
 }
 
-/// A gap between the "File" label and the magnifier that proves the
+/// A gap between the File menu and the magnifier that proves the
 /// magnifier is right-aligned (the fill space, not the file menu, takes
-/// the width between them). A magnifier next to "File" would leave a gap
-/// of the bar's spacing (10 px); right-aligned it leaves hundreds.
+/// the width between them). A magnifier next to the menu would leave a
+/// gap of the header's spacing; right-aligned it leaves hundreds.
 const SEARCH_RIGHT_END_GAP: f32 = 200.0;
 
 /// The search works like COSMIC Files (task 100): the magnifier at the
 /// bar's right end opens the field in its place — the magnifier inside the
 /// field's left end, the field focused, the `Aa` `‹` `›` `×` controls to
 /// its right — and `×` closes it, restoring the magnifier.
-#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_magnifier_opens_and_closes() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
     // Closed bar: the magnifier is the bar's right-end control (before the
-    // jump field), not the "Search" text it used to be.
-    let app = App::new();
+    // jump field — the field needs a document, task 114 — hence the
+    // booted fixture), not the "Search" text it used to be.
     {
-        let mut sim = harness::view_simulator(&app);
-        let icon = sim.find("\u{1F50D}").expect("the magnifier");
+        let mut sim = harness::frame_simulator(&harness.app);
+        let icon = sim.find(magnifier_button_id()).expect("the magnifier");
         let jump = sim.find(jump_field_id()).expect("the jump field");
         assert!(
             icon.bounds().x < jump.bounds().x,
@@ -704,12 +709,15 @@ fn ui_search_magnifier_opens_and_closes() {
             jump.bounds()
         );
         // Right end: the fill space — not the file menu — takes the width
-        // between the "File" label and the magnifier.
-        let file = sim.find("File").expect("the file menu label");
-        let gap = icon.bounds().x - (file.bounds().x + file.bounds().width);
+        // between the menu bar and the magnifier (the menu bar reports
+        // its container; the "File" label inside it is unreachable to
+        // the simulator — the cosmic menu reports no candidates,
+        // task 104's finding).
+        let menu = sim.find(menu_bar_id()).expect("the file menu");
+        let gap = icon.bounds().x - (menu.bounds().x + menu.bounds().width);
         assert!(
             gap > SEARCH_RIGHT_END_GAP,
-            "the magnifier is right-aligned, not next to 'File': gap {gap}"
+            "the magnifier is right-aligned, not next to the file menu: gap {gap}"
         );
         assert!(sim.find("Search").is_err(), "no 'Search' text in the bar");
     }
@@ -717,10 +725,9 @@ fn ui_search_magnifier_opens_and_closes() {
     // Clicking the magnifier reports the toggle; opening the search issues
     // the field's focus command (the focused field is the view's single
     // accent element, task 100).
-    let mut app = App::new();
     let open = {
-        let mut sim = harness::view_simulator(&app);
-        sim.click("\u{1F50D}").expect("the magnifier");
+        let mut sim = harness::frame_simulator(&harness.app);
+        sim.click(magnifier_button_id()).expect("the magnifier");
         sim.into_messages().collect::<Vec<_>>()
     };
     let [Message::SearchToggled] = open.as_slice() else {
@@ -729,7 +736,7 @@ fn ui_search_magnifier_opens_and_closes() {
             open.len()
         )
     };
-    let open_task = app::update(&mut app, Message::SearchToggled);
+    let open_task = app::update(&mut harness.app, Message::SearchToggled);
     assert!(
         runtime::task::into_stream(open_task).is_some(),
         "opening the search focuses the field"
@@ -738,14 +745,17 @@ fn ui_search_magnifier_opens_and_closes() {
     // Open bar: the field is present, its `Aa` `‹` `›` `×` controls sit to
     // its right in order, and the magnifier is in the field, not the bar.
     {
-        let mut sim = harness::view_simulator(&app);
+        let mut sim = harness::frame_simulator(&harness.app);
         let mut previous_x = sim
             .find(search_field_id())
             .expect("the field is present")
             .bounds()
             .x;
         for control in ["Aa", "‹", "›", "×"] {
-            let bounds = sim.find(control).expect(control).bounds();
+            let bounds = sim
+                .find(harness::text_match(control))
+                .expect(control)
+                .bounds();
             assert!(
                 bounds.x > previous_x,
                 "{control} sits to the right of the field / prior control: \
@@ -754,7 +764,7 @@ fn ui_search_magnifier_opens_and_closes() {
             previous_x = bounds.x;
         }
         assert!(
-            sim.find("\u{1F50D}").is_err(),
+            sim.find(magnifier_button_id()).is_err(),
             "the magnifier is in the field, not the bar"
         );
     }
@@ -762,8 +772,9 @@ fn ui_search_magnifier_opens_and_closes() {
     // The open bar's `×` closes the search, restoring the magnifier;
     // closing issues no command.
     let close = {
-        let mut sim = harness::view_simulator(&app);
-        sim.click("×").expect("the close button");
+        let mut sim = harness::frame_simulator(&harness.app);
+        sim.click(harness::text_match("×"))
+            .expect("the close button");
         sim.into_messages().collect::<Vec<_>>()
     };
     let [Message::SearchToggled] = close.as_slice() else {
@@ -772,15 +783,18 @@ fn ui_search_magnifier_opens_and_closes() {
             close.len()
         )
     };
-    let close_task = app::update(&mut app, Message::SearchToggled);
-    assert!(!app.search().is_open(), "the search is closed");
+    let close_task = app::update(&mut harness.app, Message::SearchToggled);
+    assert!(!harness.app.search().is_open(), "the search is closed");
     assert!(
         runtime::task::into_stream(close_task).is_none(),
         "closing the search issues no command"
     );
     {
-        let mut sim = harness::view_simulator(&app);
-        assert!(sim.find("\u{1F50D}").is_ok(), "the magnifier is back");
+        let mut sim = harness::frame_simulator(&harness.app);
+        assert!(
+            sim.find(magnifier_button_id()).is_ok(),
+            "the magnifier is back"
+        );
         assert!(sim.find(search_field_id()).is_err(), "the field is gone");
     }
 }
@@ -788,7 +802,6 @@ fn ui_search_magnifier_opens_and_closes() {
 /// An active search shows its highlights (the matches the main view draws);
 /// closing the search removes them all and returns the menu bar to its
 /// closed layout.
-#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_highlights_clear() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -814,10 +827,10 @@ fn ui_search_highlights_clear() {
     assert_eq!(matches[0].page, 0);
     assert_eq!(matches[1].page, 1);
     {
-        let mut sim = harness::view_simulator(&harness.app);
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(sim.find(search_field_id()).is_ok(), "the field is open");
         assert!(
-            sim.find("1 of 2 results").is_ok(),
+            sim.find(harness::text_match("1 of 2 results")).is_ok(),
             "the active search's counter floats on the main pane"
         );
     }
@@ -832,10 +845,10 @@ fn ui_search_highlights_clear() {
         "closing removes every highlight"
     );
     {
-        let mut sim = harness::view_simulator(&harness.app);
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(sim.find(search_field_id()).is_err(), "the field is gone");
         assert!(
-            sim.find("\u{1F50D}").is_ok(),
+            sim.find(magnifier_button_id()).is_ok(),
             "the magnifier is back in the bar"
         );
     }
@@ -844,7 +857,6 @@ fn ui_search_highlights_clear() {
 /// The "Aa" toggle re-runs the current query with the new case
 /// sensitivity (task 071): an uppercase query goes from "no results" to
 /// two matches, and back.
-#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_case_toggle() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -865,10 +877,13 @@ fn ui_search_case_toggle() {
         "the default search is case-sensitive"
     );
     {
-        let mut sim = harness::view_simulator(&harness.app);
-        assert!(sim.find("Aa").is_ok(), "the match-case toggle is present");
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(
-            sim.find("no results").is_ok(),
+            sim.find(harness::text_match("Aa")).is_ok(),
+            "the match-case toggle is present"
+        );
+        assert!(
+            sim.find(harness::text_match("no results")).is_ok(),
             "the uppercase query holds no results"
         );
     }
@@ -881,9 +896,9 @@ fn ui_search_case_toggle() {
     assert_eq!(harness.app.search().matches().len(), 2);
     assert_eq!(harness.app.search().current_position(), Some((1, 2)));
     {
-        let mut sim = harness::view_simulator(&harness.app);
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(
-            sim.find("1 of 2 results").is_ok(),
+            sim.find(harness::text_match("1 of 2 results")).is_ok(),
             "the re-run found the two matches"
         );
     }
@@ -893,9 +908,9 @@ fn ui_search_case_toggle() {
     assert!(harness.app.search().case_sensitive());
     assert!(harness.app.search().matches().is_empty());
     {
-        let mut sim = harness::view_simulator(&harness.app);
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(
-            sim.find("no results").is_ok(),
+            sim.find(harness::text_match("no results")).is_ok(),
             "case-sensitive again: no matches"
         );
     }
@@ -906,8 +921,9 @@ fn ui_search_case_toggle() {
 /// its new state — so a desync between the widget and the app state fails
 /// the test.
 fn press_case_toggle(app: &mut App, expected: bool) -> cosmic::iced::Task<Message> {
-    let mut sim = harness::view_simulator(app);
-    sim.click("Aa").expect("the match-case toggle");
+    let mut sim = harness::frame_simulator(app);
+    sim.click(harness::text_match("Aa"))
+        .expect("the match-case toggle");
     let messages = sim.into_messages().collect::<Vec<_>>();
     let [Message::SearchCaseToggled { case_sensitive }] = messages.as_slice() else {
         panic!(
@@ -929,7 +945,6 @@ fn press_case_toggle(app: &mut App, expected: bool) -> cosmic::iced::Task<Messag
 
 /// A zero-match query does not break the UI: it holds no results, the field
 /// and the "no results" indicator stay usable, and stepping is a no-op.
-#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_empty() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -963,18 +978,21 @@ fn ui_search_empty() {
     );
     assert_eq!(harness.app.search().current_position(), None);
 
-    // The UI is intact: the field holds the query, and the menu bar reports
-    // no results.
+    // The UI is intact: the field is present, and the counter reports
+    // no results. The query it displays is the app's (the vendored
+    // cosmic text input exposes no readable text to the simulator —
+    // its state's `text()` is a `todo!()`, task 118's Notes).
+    assert_eq!(
+        harness.app.search().query(),
+        "no such string",
+        "the field holds the query"
+    );
     {
-        let mut sim = harness::view_simulator(&harness.app);
-        let field = sim.find(search_field_id()).expect("the field is present");
-        let Target::TextInput { content, .. } = field else {
-            panic!("the field is not a text input: {field:?}")
-        };
-        assert_eq!(content, "no such string", "the field holds the query");
+        let mut sim = harness::frame_simulator(&harness.app);
+        assert!(sim.find(search_field_id()).is_ok(), "the field is present");
         assert!(
-            sim.find("no results").is_ok(),
-            "the menu bar reports no results"
+            sim.find(harness::text_match("no results")).is_ok(),
+            "the counter reports no results"
         );
     }
 }
@@ -1895,7 +1913,6 @@ fn zoom_ignores_left_view() {
 /// scroll state in its input — the bare current page — beside a static
 /// " / total" suffix that typing never touches: typing and submitting a
 /// page number scrolls both panes to it.
-#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_jump_field_shows_the_page_indicator() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -2343,7 +2360,6 @@ fn icon_controls_stay_findable_through_their_tooltips() {
 /// placeholder back — the only state that shows it. (Iced's
 /// text-input operation state reports the placeholder while the value
 /// is empty, so the sim finds it.)
-#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn jump_field_is_absent_without_a_document() {
     const PLACEHOLDER: &str = "Go to page…";
@@ -2352,7 +2368,7 @@ fn jump_field_is_absent_without_a_document() {
     // with the field, no placeholder either.
     let app = App::new();
     {
-        let mut sim = harness::view_simulator(&app);
+        let mut sim = harness::frame_simulator(&app);
         assert!(
             sim.find(jump_field_id()).is_err(),
             "no input without a document"
@@ -2373,7 +2389,7 @@ fn jump_field_is_absent_without_a_document() {
     let mut harness = harness::Harness::boot("sample.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
     {
-        let mut sim = harness::view_simulator(&harness.app);
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(sim.find(PLACEHOLDER).is_err(), "the mirror fills the input");
     }
     assert_eq!(
@@ -2396,7 +2412,7 @@ fn jump_field_is_absent_without_a_document() {
         },
     );
     {
-        let mut sim = harness::view_simulator(&harness.app);
+        let mut sim = harness::frame_simulator(&harness.app);
         assert!(sim.find(PLACEHOLDER).is_ok(), "the placeholder guides");
     }
 }

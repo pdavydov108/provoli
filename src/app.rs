@@ -209,9 +209,12 @@ impl cosmic::widget::menu::Action for HeaderAction {
 }
 
 /// The header's menu bar's id (task 102): stable across builds, so the
-/// responsive menu bar's state (its collapse, tracked by the runtime under
-/// this id) survives view rebuilds.
-fn menu_bar_id() -> cosmic::iced::id::Id {
+/// responsive menu bar's state (its collapse, tracked by the runtime
+/// under this id) survives view rebuilds. The tests' frame compositor
+/// (task 118) uses it to find the menu bar's container — the "File"
+/// label itself is unreachable to the simulator (the cosmic menu
+/// widget reports no candidates, task 104's finding).
+pub fn menu_bar_id() -> cosmic::iced::id::Id {
     static ID: std::sync::OnceLock<cosmic::iced::id::Id> = std::sync::OnceLock::new();
     ID.get_or_init(|| cosmic::iced::id::Id::new("file-menu"))
         .clone()
@@ -287,6 +290,42 @@ fn file_menu_items(
     vec![(ui::menu_bar::FILE_MENU_LABEL.into(), items)]
 }
 
+/// The header's start element (task 102; task 118): the File menu. The
+/// `Application` impl and the tests' frame compositor
+/// (`harness::frame_simulator`) build it from here, the one place. The
+/// tests pass a default core: the menu bar's responsive state (its
+/// collapse) is tracked in the real core by the runtime and is empty
+/// here, so the bar renders expanded.
+pub fn header_start<'a>(core: &cosmic::Core, app: &ui::App) -> cosmic::Element<'a, Message> {
+    use cosmic::widget::menu::ItemWidth;
+
+    cosmic::widget::responsive_menu_bar()
+        .item_width(ItemWidth::Uniform(ui::menu_bar::FILE_MENU_WIDTH))
+        .into_element(
+            core,
+            &std::collections::HashMap::new(),
+            menu_bar_id(),
+            Message::Surface,
+            file_menu_items(app),
+        )
+}
+
+/// The header's end elements (task 102; task 118): the search's
+/// magnifier — or, while open, the field with its "Aa" ‹ › × — and the
+/// jump-to-page field. The `Application` impl and the tests' frame
+/// compositor build them from here, the one place.
+pub fn header_end(app: &ui::App) -> Vec<cosmic::Element<'_, Message>> {
+    ui::menu_bar::header_end(
+        app,
+        || Message::SearchToggled,
+        |query| Message::QueryChanged { query },
+        |step| Message::SearchStep { step },
+        |case_sensitive| Message::SearchCaseToggled { case_sensitive },
+        |text| Message::JumpField { text },
+        |text| Message::JumpSubmitted { text },
+    )
+}
+
 /// The cosmic application (task 101): the COSMIC core, and the app state
 /// it drives. The UI integration tests keep driving the state through
 /// `boot_with`/`update`/`view` directly.
@@ -343,40 +382,21 @@ impl cosmic::Application for App {
         view(&self.inner)
     }
 
-    /// The COSMIC header's start region (task 102): the File menu — the
-    /// in-content bar of task 101, now hosted by the real header. The
-    /// menu publishes its [`HeaderAction`]s as app messages directly; the
-    /// `Surface` channel carries only its responsive state.
+    /// The COSMIC header's start region (task 102; task 118): the File
+    /// menu — the in-content bar of task 101, now hosted by the real
+    /// header. The menu publishes its [`HeaderAction`]s as app messages
+    /// directly; the `Surface` channel carries only its responsive
+    /// state.
     fn header_start(&self) -> Vec<cosmic::Element<'_, Message>> {
-        use cosmic::widget::menu::ItemWidth;
-
-        vec![
-            cosmic::widget::responsive_menu_bar()
-                .item_width(ItemWidth::Uniform(ui::menu_bar::FILE_MENU_WIDTH))
-                .into_element(
-                    self.core(),
-                    &std::collections::HashMap::new(),
-                    menu_bar_id(),
-                    Message::Surface,
-                    file_menu_items(&self.inner),
-                ),
-        ]
+        vec![header_start(self.core(), &self.inner)]
     }
 
-    /// The COSMIC header's end region (task 102): the search's magnifier
-    /// — or, while open, the field with its "Aa" ‹ › × — and the
-    /// jump-to-page field, at the header's right end (task 100's
-    /// convention, now the header's own).
+    /// The COSMIC header's end region (task 102; task 118): the
+    /// search's magnifier — or, while open, the field with its "Aa" ‹ ›
+    /// × — and the jump-to-page field, at the header's right end (task
+    /// 100's convention, now the header's own).
     fn header_end(&self) -> Vec<cosmic::Element<'_, Message>> {
-        ui::menu_bar::header_end(
-            &self.inner,
-            || Message::SearchToggled,
-            |query| Message::QueryChanged { query },
-            |step| Message::SearchStep { step },
-            |case_sensitive| Message::SearchCaseToggled { case_sensitive },
-            |text| Message::JumpField { text },
-            |text| Message::JumpSubmitted { text },
-        )
+        header_end(&self.inner)
     }
 }
 

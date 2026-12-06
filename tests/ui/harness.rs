@@ -8,7 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use cosmic::iced::futures::StreamExt;
-use iced_test::{Simulator, runtime, simulator};
+use iced_test::{
+    Simulator, runtime,
+    selector::{Candidate, Selector, Text},
+    simulator,
+};
 
 use provoli::app::{self, Message};
 use provoli::ui::{App, Pane};
@@ -125,6 +129,59 @@ pub fn view_simulator(app: &App) -> Simulator<'_, Message, cosmic::Theme, cosmic
     simulator(app::view(app))
 }
 
+/// A headless simulator over the app's frame — the runtime's header
+/// (the File menu at the start, the search's controls and the
+/// jump-to-page field at the end) over the content — at the default
+/// 1024x768, built the way the runtime builds it
+/// (`vendor/libcosmic/src/app/mod.rs`, `view`): `header_bar()` with the
+/// `Application`'s `header_start`/`header_end` elements, the content
+/// below in a 2-item column (task 118). The header's inputs and buttons
+/// are plain iced widgets, so the simulator finds and presses them.
+/// The window controls (close/maximize/minimize, drag) are omitted —
+/// they act on the OS, not the app state. The header's tests use this;
+/// the content-only tests use `view_simulator` (which leaves the
+/// content's geometry — and their assertions — untouched).
+pub fn frame_simulator(app: &App) -> Simulator<'_, Message, cosmic::Theme, cosmic::Renderer> {
+    // The title is the owned `String` (not a borrow): the header takes
+    // a `Cow`, and the simulator outlives the `window_title()`
+    // temporary.
+    let mut header = cosmic::widget::header_bar()
+        .title(app.window_title())
+        .start(app::header_start(&cosmic::Core::default(), app));
+    for element in app::header_end(app) {
+        header = header.end(element);
+    }
+    let frame = cosmic::widget::column::with_capacity(2)
+        .push(header)
+        .push(app::view(app))
+        .width(cosmic::iced::Length::Fill)
+        .height(cosmic::iced::Length::Fill);
+    simulator(frame)
+}
+
+/// A selector for the first text candidate with exactly `content`
+/// (task 118): the string selector is no use while the search field is
+/// open — `Selector for &str` probes every `TextInput` candidate via
+/// `state.text()`, which the vendored cosmic text input leaves as
+/// `todo!()`, so any string find panics with the field in the tree.
+/// This match reads no state, and its output is `Bounded`, so it works
+/// for `find` and `click` alike.
+pub fn text_match<'a>(content: &'a str) -> impl Selector<Output = Text> + 'a {
+    move |candidate: Candidate<'_>| match candidate {
+        Candidate::Text {
+            content: text,
+            id,
+            bounds,
+            visible_bounds,
+        } if text == content => Some(Text::Raw {
+            id: id.cloned(),
+            bounds,
+            visible_bounds,
+        }),
+        _ => None,
+    }
+}
+
 /// The geometry of the scrollable the `pane` id names, in `sim`: its
 /// bounds, its content bounds (the full page column, scrolled or not),
 /// and the current scroll translation. The iced fork's scrollable
@@ -139,7 +196,6 @@ pub fn pane_scrollable(
     cosmic::iced::Rectangle,
     cosmic::iced::Vector,
 ) {
-    use iced_test::selector::Candidate;
     let id = pane.id();
     sim.find(move |candidate: Candidate<'_>| match candidate {
         Candidate::Scrollable {
