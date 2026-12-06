@@ -1,3 +1,10 @@
+# The vendored platform (vendor/libcosmic, a path dep) is "local" to
+# cargo, so its rustc warnings flood every build (they look like clippy
+# noise, but path deps build with plain rustc — clippy-driver only lints
+# workspace members). The wrapper caps lints on the vendored crates only;
+# provoli's own lints (incl. the clippy step's -D warnings) stay intact.
+export RUSTC_WRAPPER := justfile_directory() + "/scripts/cap-vendor-lints.sh"
+
 build:
 	cargo build
 
