@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-06 — task 117 (done): list the search field's explicit 14 px in the fixed-sizes table
+
+Task 117 on branch `cosmic-native`. The pre-existing gap task 116's review found in design.md's "Fixed sizes in use" table. **Fix:** the 14 px row now lists all three explicit 14 px text sites in non-test `src/` (verified by a tree-wide sweep — exactly these, in the 16 px row's description-plus-constant style): search counter (`COUNTER_TEXT_SIZE`), the search field's stand-in placeholder (`SEARCH_FIELD_TEXT_SIZE`), properties labels (`LABEL_SIZE`). Doc-only. `just check` green.
+
 ## 2026-12-06 — task 116 (done): close task 113's review nits
 
 Task 116 on branch `cosmic-native`. Two nits from task 113's review. **Fixes:** (1) `docs/agents/design.md` "Fixed sizes in use" — the 16 px row "Everything default; main-pane loading note; properties title and values" contradicted the corrected 14 px base-size row (default-sized text renders at the 14 px `default_text_size`): the row now names only the two verified explicit 16 px sites — the main-pane loading note (`pending_page`'s `.size(16)`) and the properties title (`PANEL_TITLE_SIZE`); a tree-wide grep confirmed the remaining 16 px row (mode-tab glyphs) was already complete, and the properties *values* render at the default 14 px (no size set). (2) `tests/ui/main.rs` `jump_field_suffix` — the anchor was x-only; it now also requires the candidate's vertical extent to overlap the input's (`bounds.y < field_bounds.y + field_bounds.height && bounds.y + bounds.height > field_bounds.y`), so a " / …" text in the left pane cannot false-positive even if the divider is dragged past the field's right edge. the suite calling it stays `#[ignore]`d with the task-104 suite; assertions' meaning unchanged. `just check` green.
