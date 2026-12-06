@@ -2860,37 +2860,46 @@ fn icon_controls_stay_findable_through_their_tooltips() {
     }
 }
 
-/// Task 082 (task 111's suffix): the jump field's placeholder is
-/// guidance, not literal template text; it shows while the input is
-/// empty — without a document, with no " / total" suffix; with one,
-/// the bare-page mirror replaces it and the suffix appears. (Iced's
+/// Task 114: while no document is open the jump field is absent — no
+/// input, no " / total" suffix, and (with the field) no placeholder.
+/// With a document, the bare-page mirror fills the input (no
+/// placeholder) beside the suffix, and clearing the input brings the
+/// placeholder back — the only state that shows it. (Iced's
 /// text-input operation state reports the placeholder while the value
 /// is empty, so the sim finds it.)
 #[ignore = "simulator suite on cosmic: task 104"]
 #[test]
-fn jump_field_placeholder_guides() {
+fn jump_field_is_absent_without_a_document() {
     const PLACEHOLDER: &str = "Go to page…";
 
-    // The empty app: the input is empty, so the placeholder shows —
-    // and there is no " / total" suffix.
+    // The empty app: no jump input and no " / total" suffix — and,
+    // with the field, no placeholder either.
     let app = App::new();
-    let mut sim = harness::view_simulator(&app);
-    assert!(sim.find(PLACEHOLDER).is_ok(), "the placeholder shows");
+    {
+        let mut sim = harness::view_simulator(&app);
+        assert!(
+            sim.find(jump_field_id()).is_err(),
+            "no input without a document"
+        );
+        assert!(
+            sim.find(PLACEHOLDER).is_err(),
+            "no placeholder without a document"
+        );
+    }
     assert_eq!(
         jump_field_suffix(&app),
         None,
         "no suffix without a document"
     );
 
-    // After a document opens, the mirror replaces the placeholder and
-    // the suffix appears.
+    // After a document opens, the mirror fills the input (no
+    // placeholder) beside the " / 2" suffix...
     let mut harness = harness::Harness::boot("sample.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
-    let mut sim = harness::view_simulator(&harness.app);
-    assert!(
-        sim.find(PLACEHOLDER).is_err(),
-        "the mirror replaces the placeholder"
-    );
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find(PLACEHOLDER).is_err(), "the mirror fills the input");
+    }
     assert_eq!(
         jump_field_content(&harness.app),
         "1",
@@ -2901,6 +2910,19 @@ fn jump_field_placeholder_guides() {
         Some(" / 2".into()),
         "the fixture's two pages"
     );
+
+    // ...and clearing the input brings the placeholder back — the
+    // only state that shows it (task 114).
+    let _task = app::update(
+        &mut harness.app,
+        Message::JumpField {
+            text: String::new(),
+        },
+    );
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(sim.find(PLACEHOLDER).is_ok(), "the placeholder guides");
+    }
 }
 
 /// The mode tabs' glyphs are centered in their buttons (task 088). The

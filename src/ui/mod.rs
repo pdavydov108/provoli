@@ -1603,8 +1603,8 @@ impl App {
     /// The jump-to-page field's displayed text (task 060; task 111): what
     /// the user is typing, else the mirrored current page — the bare
     /// number; the total is the static " / N" suffix beside the field
-    /// (task 111) — empty while no document is loaded (the field's
-    /// placeholder shows).
+    /// (task 111) — empty while no document is loaded, a state in which
+    /// the field itself is not shown (task 114).
     pub fn jump_field_text(&self) -> String {
         self.jump_field
             .clone()

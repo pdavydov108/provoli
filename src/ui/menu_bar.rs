@@ -32,7 +32,8 @@ pub fn jump_field_id() -> cosmic::iced::widget::Id {
 /// overlay, task 106) with the "Aa" match-case toggle (task 071), the
 /// next/previous result buttons, and the close button — then the
 /// jump-to-page field: the editable page input beside its static
-/// `" / total"` suffix (task 111),
+/// `" / total"` suffix (task 111), only while a document is open
+/// (task 114 — without one the right end is just the magnifier),
 /// at the header's right end (task 100's convention; the header packs
 /// its `end` elements right, so the open field sits in place of the
 /// closed magnifier and grows left from it, the header's own spacing
@@ -86,7 +87,11 @@ pub fn header_end<'a, M: 'a + 'static + Clone>(
             cosmic::widget::button::icon(search_icon()).on_press(on_toggle()),
         ));
     }
-    elements.push(jump_field(app, on_jump_input, on_jump_submit));
+    // The jump field is absent while no document is open (task 114):
+    // with nothing to jump to, its right end is just the magnifier.
+    if let Some(total) = app.page_total() {
+        elements.push(jump_field(app, total, on_jump_input, on_jump_submit));
+    }
     elements
 }
 
@@ -260,11 +265,13 @@ const SEARCH_FIELD_TEXT_SIZE: f32 = 14.0;
 /// input's value is `app.jump_field_text()` — what the user is typing,
 /// else the mirrored current page — and `on_submit` is built from that
 /// same value: iced 0.14's `on_submit` takes a pre-built message, so the
-/// closure captures the displayed text at build time. The suffix shows
-/// only while a document is open (`app.page_total()`); without one, the
-/// input with its placeholder stands alone.
+/// closure captures the displayed text at build time. `header_end`
+/// builds it only while a document is open (`total` from
+/// `app.page_total()`, task 114); without one the header's right end
+/// is just the magnifier.
 fn jump_field<'a, M: 'a + Clone>(
     app: &'a App,
+    total: usize,
     on_jump_input: impl Fn(String) -> M + 'a,
     on_jump_submit: impl Fn(String) -> M + 'a,
 ) -> cosmic::Element<'a, M> {
@@ -280,19 +287,16 @@ fn jump_field<'a, M: 'a + Clone>(
                 .width(JUMP_INPUT_WIDTH)
                 .on_input(on_jump_input)
                 .on_submit(on_jump_submit(value)),
-        ));
-    let row = match app.page_total() {
+        ))
         // The bare `Text`'s ink rides the baseline (its line box carries
         // empty descender space below), so it sits a few px above the
         // `TextInput`'s re-centered digits (task 106); the top padding
         // drops the suffix's ink onto the input's midline (measured,
         // task 111).
-        Some(total) => row.push(
+        .push(
             Container::new(text(format!(" / {total}")).font(cosmic::font::default()))
                 .padding(cosmic::iced::padding::top(JUMP_SUFFIX_TOP_NUDGE)),
-        ),
-        None => row,
-    };
+        );
     row.into()
 }
 
@@ -368,6 +372,9 @@ const JUMP_SUFFIX_TOP_NUDGE: f32 = 5.0;
 /// The jump-to-page field's placeholder (task 082): guidance, not the
 /// literal template of the mirror the input shows with a document open
 /// (the current page, beside its static `" / total"` suffix — task 111).
+/// It shows only while the user has cleared the input with a document
+/// open — never in the no-document state, where the field itself is
+/// absent (task 114).
 const JUMP_PLACEHOLDER: &str = "Go to page…";
 
 #[cfg(test)]

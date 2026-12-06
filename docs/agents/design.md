@@ -188,10 +188,12 @@ symbolic icon inside the field's left end (the pinned
 `text_input::search_input`'s convention: 16 px icon, 8 px padding),
 then the `Aa` case toggle, `‹` `›` step and `×` close to its right —
 and the jump-to-page field, at the header's very right end — the
-editable page input (the bare current page, placeholder "Go to page…",
-task 082) beside the static " / total" suffix (task 111: the total is
-plain text, impossible to type over; absent while no document is
-open). The suffix's ink is nudged down to sit on the input's midline
+editable page input (the bare current page, task 111) beside the
+static " / total" suffix (task 111: the total is plain text,
+impossible to type over); the whole field is absent while no document
+is open (task 114). The placeholder "Go to page…" (task 082) shows
+only while the user has cleared the input with a document open. The
+suffix's ink is nudged down to sit on the input's midline
 (task 111): a bare `Text` rides the baseline while the `TextInput`
 re-centers its digits (task 106), so the two would otherwise drift
 apart vertically. The header's buttons are all neutral (the cosmic
@@ -241,13 +243,14 @@ per document.
 - **Loading**: pending page/thumbnail placeholders (see above).
 - **Empty**: with no document, the main pane shows a centered muted
   hint pointing at the header's "File" menu (task 081; task 103); the
-  left pane is still blank. Jump field shows the
-  "Go to page…" placeholder and does nothing. Bookmarks mode shows "No
-  bookmarks yet"; Outline mode shows "No bookmarks".
+  left pane is still blank; the jump field is absent (task 114).
+  Bookmarks mode shows "No bookmarks yet"; Outline mode shows
+  "No bookmarks".
 - **Error**: no in-UI error state. Open/render/search failures are logged
   (`tracing`) and the app stays in the previous/empty state.
-- **Disabled**: no control ever renders a disabled state; zoom, search and
-  jump controls are pressable (silent no-ops) before a document is open.
+- **Disabled**: no control ever renders a disabled state; zoom and
+  search controls are pressable (silent no-ops) before a document is
+  open — the jump field is absent in that state (task 114).
 
 ## Known issues
 
