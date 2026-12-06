@@ -129,7 +129,9 @@ hit areas (`PANE_DIVIDER_LEEWAY`) do not follow the density either.
 The File menu's own geometry (its rows, padding, radius) is COSMIC's
 menu widget's (task 102), not ours.
 
-Fixed element widths: search field 200 px, jump-to-page field 120 px,
+Fixed element widths: search field 200 px, jump-to-page input 40 px
+(task 111's split: just wide enough for a 3-digit page; the static
+" / total" suffix beside it sizes to its digits),
 properties panel 360 px (labels 90 px). Left pane: default 160 px, minimum
 80 px, width stored per document (ratio measured against a 1280 px
 reference window).
@@ -185,8 +187,14 @@ platform's `TextInput` (it alone carries a leading icon) with the
 symbolic icon inside the field's left end (the pinned
 `text_input::search_input`'s convention: 16 px icon, 8 px padding),
 then the `Aa` case toggle, `‹` `›` step and `×` close to its right —
-and the jump-to-page field, at the header's very right end, mirrors
-`current / total`, placeholder "Go to page…" (task 082). The header's buttons are all neutral (the cosmic
+and the jump-to-page field, at the header's very right end — the
+editable page input (the bare current page, placeholder "Go to page…",
+task 082) beside the static " / total" suffix (task 111: the total is
+plain text, impossible to type over; absent while no document is
+open). The suffix's ink is nudged down to sit on the input's midline
+(task 111): a bare `Text` rides the baseline while the `TextInput`
+re-centers its digits (task 106), so the two would otherwise drift
+apart vertically. The header's buttons are all neutral (the cosmic
 standard button, no accent); the view's single accent element is the
 search field while it is focused — the theme's `Status::Focused` text
 input outline (task 086's "one accent action" rule, checked). The

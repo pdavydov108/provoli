@@ -15,7 +15,10 @@ mod harness;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use iced_test::{Simulator, runtime, selector::Target};
+use iced_test::{
+    Simulator, runtime,
+    selector::{Candidate, Target},
+};
 use provoli::app::{self, Message};
 use provoli::ui::{
     App, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, bookmark_edit_field_id,
@@ -53,8 +56,11 @@ fn first_pending(rendered: &BTreeSet<usize>) -> usize {
         .expect("a finite document has a first pending page")
 }
 
-/// The jump-to-page field's content in the app's view (task 060):
-/// whatever text the field currently shows.
+/// The jump-to-page input's content in the app's view (task 060;
+/// task 111): whatever the editable input currently shows — the bare
+/// current page while it mirrors the scroll state. The static
+/// `" / total"` suffix beside it is a separate widget
+/// (`jump_field_suffix`).
 fn jump_field_content(app: &App) -> String {
     let mut sim = harness::view_simulator(app);
     let field = sim.find(jump_field_id()).expect("the field is present");
@@ -62,6 +68,18 @@ fn jump_field_content(app: &App) -> String {
         panic!("the field is not a text input: {field:?}")
     };
     content
+}
+
+/// The jump field's static `" / total"` suffix in the app's view
+/// (task 111): the plain text widget beside the input, or `None`
+/// while no document is open.
+fn jump_field_suffix(app: &App) -> Option<String> {
+    let mut sim = harness::view_simulator(app);
+    sim.find(|candidate: Candidate<'_>| match candidate {
+        Candidate::Text { content, .. } if content.starts_with(" / ") => Some(content.to_string()),
+        _ => None,
+    })
+    .ok()
 }
 
 /// The file names of `paths`, newest list order kept, for comparing
@@ -2217,24 +2235,36 @@ fn zoom_ignores_left_view() {
     );
 }
 
-/// Task 060: the menu bar's jump field shows "current / total", holds
-/// the typed text, and mirrors a landing: typing and submitting a page
-/// number scrolls both panes to it.
+/// Task 060 (task 111's split): the header's jump field mirrors the
+/// scroll state in its input — the bare current page — beside a static
+/// " / total" suffix that typing never touches: typing and submitting a
+/// page number scrolls both panes to it.
 #[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_jump_field_shows_the_page_indicator() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
 
-    // The field mirrors the scroll state: page 1 of 10.
-    assert_eq!(jump_field_content(&harness.app), "1 / 10");
+    // The input mirrors the scroll state: page 1, beside the static
+    // " / 10" suffix (the fixture's ten pages).
+    assert_eq!(jump_field_content(&harness.app), "1");
+    assert_eq!(
+        jump_field_suffix(&harness.app),
+        Some(" / 10".into()),
+        "the total is static text"
+    );
 
-    // Typed text overrides the mirror...
+    // Typed text overrides the mirror — the suffix is untouched...
     let _task = app::update(&mut harness.app, Message::JumpField { text: "3".into() });
     assert_eq!(jump_field_content(&harness.app), "3");
+    assert_eq!(
+        jump_field_suffix(&harness.app),
+        Some(" / 10".into()),
+        "the suffix is immutable"
+    );
 
     // ...until the submit lands the panes on page 3, where the mirror
-    // moves to it.
+    // moves to it — the suffix is still " / 10".
     let task = app::update(
         &mut harness.app,
         Message::JumpSubmitted { text: "3".into() },
@@ -2246,8 +2276,13 @@ fn ui_jump_field_shows_the_page_indicator() {
     assert_eq!(harness.app.current_page(), 2, "page 3 is current");
     assert_eq!(
         jump_field_content(&harness.app),
-        "3 / 10",
-        "the field mirrors the landing"
+        "3",
+        "the input mirrors the landing"
+    );
+    assert_eq!(
+        jump_field_suffix(&harness.app),
+        Some(" / 10".into()),
+        "the suffix is untouched by the landing"
     );
 }
 
@@ -2825,28 +2860,46 @@ fn icon_controls_stay_findable_through_their_tooltips() {
     }
 }
 
-/// Task 082: the jump field's placeholder is guidance, not literal
-/// template text; it shows while the field is empty — with a document
-/// open, the "current / total" mirror replaces it. (Iced's text-input
-/// operation state reports the placeholder while the value is empty, so
-/// the sim finds it.)
+/// Task 082 (task 111's suffix): the jump field's placeholder is
+/// guidance, not literal template text; it shows while the input is
+/// empty — without a document, with no " / total" suffix; with one,
+/// the bare-page mirror replaces it and the suffix appears. (Iced's
+/// text-input operation state reports the placeholder while the value
+/// is empty, so the sim finds it.)
 #[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn jump_field_placeholder_guides() {
     const PLACEHOLDER: &str = "Go to page…";
 
-    // The empty app: the field is empty, so the placeholder shows.
+    // The empty app: the input is empty, so the placeholder shows —
+    // and there is no " / total" suffix.
     let app = App::new();
     let mut sim = harness::view_simulator(&app);
     assert!(sim.find(PLACEHOLDER).is_ok(), "the placeholder shows");
+    assert_eq!(
+        jump_field_suffix(&app),
+        None,
+        "no suffix without a document"
+    );
 
-    // After a document opens, the mirror replaces it.
+    // After a document opens, the mirror replaces the placeholder and
+    // the suffix appears.
     let mut harness = harness::Harness::boot("sample.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
     let mut sim = harness::view_simulator(&harness.app);
     assert!(
         sim.find(PLACEHOLDER).is_err(),
         "the mirror replaces the placeholder"
+    );
+    assert_eq!(
+        jump_field_content(&harness.app),
+        "1",
+        "the mirror is the bare current page"
+    );
+    assert_eq!(
+        jump_field_suffix(&harness.app),
+        Some(" / 2".into()),
+        "the fixture's two pages"
     );
 }
 

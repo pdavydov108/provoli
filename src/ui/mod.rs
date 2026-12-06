@@ -1600,21 +1600,29 @@ impl App {
         self.zoom
     }
 
-    /// The jump-to-page field's displayed text (task 060): what the user is
-    /// typing, else `"current / total"` mirroring the scroll state; empty
-    /// while no document is loaded (the field's placeholder shows).
+    /// The jump-to-page field's displayed text (task 060; task 111): what
+    /// the user is typing, else the mirrored current page — the bare
+    /// number; the total is the static " / N" suffix beside the field
+    /// (task 111) — empty while no document is loaded (the field's
+    /// placeholder shows).
     pub fn jump_field_text(&self) -> String {
         self.jump_field
             .clone()
             .unwrap_or_else(|| self.page_indicator().unwrap_or_default())
     }
 
-    /// The header's jump-field text while it mirrors the scroll state
-    /// (task 060; task 102): the current page (1-based) over the
-    /// document's total; `None` while no pages are prepared.
+    /// The header's jump field's mirrored value while it mirrors the
+    /// scroll state (task 060; task 111): the current page (1-based),
+    /// the bare number — the total is the static suffix beside the
+    /// field, `page_total` — `None` while no pages are prepared.
     pub(crate) fn page_indicator(&self) -> Option<String> {
-        let total = self.pages.len();
-        (total != 0).then(|| format!("{} / {}", self.current_page + 1, total))
+        (!self.pages.is_empty()).then(|| (self.current_page + 1).to_string())
+    }
+
+    /// The document's page count (task 111): the jump field's static
+    /// " / N" suffix; `None` while no document is loaded.
+    pub(crate) fn page_total(&self) -> Option<usize> {
+        (!self.pages.is_empty()).then_some(self.pages.len())
     }
 
     /// The user typed `text` into the jump-to-page field (task 060): the
@@ -3964,7 +3972,7 @@ mod tests {
         assert_eq!(
             parse_jump_page("3 / 42"),
             Some(3),
-            "a submitted indicator re-parses to its page"
+            "a 'current / total' style string still parses to its page"
         );
         assert_eq!(parse_jump_page("page 12 of 42"), Some(12));
         assert_eq!(parse_jump_page("0"), Some(0));
@@ -3980,21 +3988,33 @@ mod tests {
 
     #[test]
     fn jump_field_text_mirrors_the_scroll_state() {
+        // The mirror is the bare current page (task 111): the total is
+        // the static suffix beside the field, not part of the value.
         let mut app = three_page_app();
-        assert_eq!(app.jump_field_text(), "1 / 3");
+        assert_eq!(app.jump_field_text(), "1");
         // A scroll report moves the mirror to the page it names.
         let _ = app.on_scrolled(Pane::Main, 75.0, 100.0);
-        assert_eq!(app.jump_field_text(), "2 / 3");
+        assert_eq!(app.jump_field_text(), "2");
         // Typed text overrides the mirror...
         app.on_jump_field("7");
         assert_eq!(app.jump_field_text(), "7");
         // ...until a submit clears it.
         app.clear_jump_field();
-        assert_eq!(app.jump_field_text(), "2 / 3");
+        assert_eq!(app.jump_field_text(), "2");
         // ...or the next scroll report does.
         app.on_jump_field("9");
         let _ = app.on_scrolled(Pane::Main, 150.0, 100.0);
-        assert_eq!(app.jump_field_text(), "3 / 3");
+        assert_eq!(app.jump_field_text(), "3");
+    }
+
+    #[test]
+    fn page_total_is_the_document_page_count() {
+        // The suffix has no total while no document is loaded (task
+        // 111): the field shows its placeholder alone.
+        let app = App::new();
+        assert_eq!(app.page_total(), None);
+        let app = three_page_app();
+        assert_eq!(app.page_total(), Some(3));
     }
 
     #[test]
