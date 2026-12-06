@@ -12,16 +12,26 @@ edition = "2024"
 # types would not match the app's. Path deps on the submodule put
 # the whole graph on one source; the pin lives in .gitmodules.
 # `default-features = false` skips the default `dbus-config` (which
-# pulls cosmic-settings-daemon) and the multi-window daemon path;
-# `winit` selects the windowing backend, `tokio` the async executor
-# whose `time` module provides the `every` subscription behind the
-# layout save's debounce (task 063), `surface-message` (task 102) the
-# header's `responsive_menu_bar`, whose responsive state travels the
-# app's `Message::Surface` channel, and `wgpu` (task 107) the GPU
-# renderer — the fork's default features select the tiny-skia software
-# renderer, whose unoptimized debug rasterization made the debug build
-# unusably slow (master's vanilla iced 0.14 defaulted to wgpu).
-libcosmic = { path = "vendor/libcosmic", default-features = false, features = ["surface-message", "wgpu", "winit", "tokio"] }
+# pulls cosmic-settings-daemon); `winit` selects the windowing
+# backend, `tokio` the async executor whose `time` module provides the
+# `every` subscription behind the layout save's debounce (task 063),
+# `surface-message` (task 102) the header's `responsive_menu_bar`,
+# whose responsive state travels the app's `Message::Surface` channel,
+# `wgpu` (task 107) the GPU renderer — the fork's default features
+# select the tiny-skia software renderer, whose unoptimized debug
+# rasterization made the debug build unusably slow (master's vanilla
+# iced 0.14 defaulted to wgpu) — and `wayland` (task 126): libcosmic
+# gates all its Wayland integration behind the `wayland_platform` cfg
+# (`feature = "wayland"`), so without it the app never requests the
+# compositor's `ext-background-effect-v1` blur and the COSMIC frost
+# never applies; it also pulls in `multi-window` (a pure cfg —
+# `src/app.rs` adopts its `set_window_title(title, id)` shape). The
+# feature adds 6 packages to Cargo.lock — all newly compiled
+# (cosmic-client-toolkit, cosmic-protocols, wayland-server,
+# xkbcommon 0.7 + 0.8, memmap2 0.8); xkbcommon hard-links the system
+# libxkbcommon.so.0 — no new top-level dependency; logged in
+# memory/decisions.md.
+libcosmic = { path = "vendor/libcosmic", default-features = false, features = ["surface-message", "wgpu", "winit", "tokio", "wayland"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3"
 # Routes `log` crate records (the platform's logger) into tracing.

@@ -375,7 +375,14 @@ impl cosmic::Application for App {
         // ownership).
         let title = self.inner.window_title();
         self.set_header_title(title.clone());
-        Task::batch([task.map(cosmic::Action::App), self.set_window_title(title)])
+        // The `wayland` feature pulls in `multi-window`, whose setter
+        // takes a window id — the main window's.
+        let title_task = self
+            .core()
+            .main_window_id()
+            .map(|id| self.set_window_title(title, id))
+            .unwrap_or_else(cosmic::app::Task::none);
+        Task::batch([task.map(cosmic::Action::App), title_task])
     }
 
     fn subscription(&self) -> Subscription<Message> {
