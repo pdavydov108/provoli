@@ -74,8 +74,9 @@ fn jump_field_content(app: &App) -> String {
 /// (task 111; task 113): the plain text widget beside the input, or
 /// `None` while no document is open (the field itself is absent then,
 /// task 114). The match is anchored to the field's own bounds — the
-/// text must sit to the right of the input — so a bookmark title or
-/// document name starting with " / " cannot false-positive.
+/// text must sit to the right of the input and on its row (the
+/// candidate's vertical extent overlaps the input's) — so a bookmark
+/// title or document name starting with " / " cannot false-positive.
 fn jump_field_suffix(app: &App) -> Option<String> {
     let mut sim = harness::view_simulator(app);
     let field = sim.find(jump_field_id()).ok()?;
@@ -83,7 +84,11 @@ fn jump_field_suffix(app: &App) -> Option<String> {
     sim.find(|candidate: Candidate<'_>| match candidate {
         Candidate::Text {
             content, bounds, ..
-        } if content.starts_with(" / ") && bounds.x > field_bounds.x + field_bounds.width => {
+        } if content.starts_with(" / ")
+            && bounds.x > field_bounds.x + field_bounds.width
+            && bounds.y < field_bounds.y + field_bounds.height
+            && bounds.y + bounds.height > field_bounds.y =>
+        {
             Some(content.to_string())
         }
         _ => None,

@@ -96,7 +96,7 @@ standard.
 | 11 px | Page numbers under thumbnails |
 | 12 px | Thumbnail loading note |
 | 14 px | Search counter; properties labels |
-| 16 px | Everything default; main-pane loading note; properties title and values |
+| 16 px | Main-pane loading note; properties title (`PANEL_TITLE_SIZE`) |
 | 16 px | Mode-tab glyphs (`TAB_GLYPH_SIZE`) |
 
 ## Spacing & geometry
