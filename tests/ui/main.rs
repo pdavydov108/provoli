@@ -71,12 +71,21 @@ fn jump_field_content(app: &App) -> String {
 }
 
 /// The jump field's static `" / total"` suffix in the app's view
-/// (task 111): the plain text widget beside the input, or `None`
-/// while no document is open.
+/// (task 111; task 113): the plain text widget beside the input, or
+/// `None` while no document is open (the field itself is absent then,
+/// task 114). The match is anchored to the field's own bounds — the
+/// text must sit to the right of the input — so a bookmark title or
+/// document name starting with " / " cannot false-positive.
 fn jump_field_suffix(app: &App) -> Option<String> {
     let mut sim = harness::view_simulator(app);
+    let field = sim.find(jump_field_id()).ok()?;
+    let field_bounds = field.bounds();
     sim.find(|candidate: Candidate<'_>| match candidate {
-        Candidate::Text { content, .. } if content.starts_with(" / ") => Some(content.to_string()),
+        Candidate::Text {
+            content, bounds, ..
+        } if content.starts_with(" / ") && bounds.x > field_bounds.x + field_bounds.width => {
+            Some(content.to_string())
+        }
         _ => None,
     })
     .ok()

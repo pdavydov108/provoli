@@ -87,7 +87,8 @@ standard.
   `TextInput::font(cosmic::font::default())` (`src/ui/menu_bar.rs`);
   the bookmark-edit field (`src/ui/left_view.rs`, task 094) relies on
   the active theme.
-- Base text size: iced default 16 px.
+- Base text size: 14 px — the COSMIC runtime's `default_text_size`
+  (`cosmic::app::Settings::default()`), not iced's 16 px default.
 - Fixed sizes in use:
 
 | Size | Used for |
@@ -117,6 +118,7 @@ standard.
 | `header_spacing()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties header → first row |
 | `panel_padding()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties panel |
 | `row_spacing()` (task 098) | theme token: `space_xxxs` (4 px at the Standard scale) | Properties rows |
+| `jump_suffix_spacing()` (task 113) | theme token: `space_xxxs` (4 px at the Standard scale) | Header jump input → its `" / total"` suffix |
 | `FILE_MENU_WIDTH` | 200 px | The header File menu's dropdown width (task 102) |
 
 The remaining spacing values stay fixed (task 098): the 10 px ones

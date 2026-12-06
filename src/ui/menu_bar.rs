@@ -277,7 +277,7 @@ fn jump_field<'a, M: 'a + Clone>(
 ) -> cosmic::Element<'a, M> {
     let value = app.jump_field_text();
     let row = Row::new()
-        .spacing(JUMP_SUFFIX_SPACING)
+        .spacing(jump_suffix_spacing())
         .push(cosmic::Element::from(
             TextInput::new(JUMP_PLACEHOLDER, &value)
                 // The theme carries the interface font (task 101); the
@@ -362,12 +362,20 @@ const CASE_TOGGLE_LABEL: &str = "Aa";
 /// `" / total"` suffix beside it sizes to its own digits.
 const JUMP_INPUT_WIDTH: Length = Length::Fixed(40.0);
 /// The gap between the jump input and its static `" / total"` suffix
-/// (task 111); the suffix's leading space adds a little more.
-const JUMP_SUFFIX_SPACING: f32 = 4.0;
-/// The suffix's top padding (task 111): the bare `Text`'s ink rides the
-/// baseline, so without it the `" / total"` sits ~5 px above the
-/// `TextInput`'s re-centered digits (task 106); this drops the ink onto
-/// the input's midline (measured headlessly).
+/// (task 111; task 113): the theme's `space_xxxs` — the density's
+/// smallest gap, as every other 4 px gap in the app (task 098's
+/// density contract); the suffix's leading space adds a little more.
+fn jump_suffix_spacing() -> f32 {
+    super::theme::spacing().space_xxxs as f32
+}
+/// The suffix's top padding (task 111; task 113): the bare `Text`'s
+/// ink rides the baseline, so without it the `" / total"` sits ~5 px
+/// above the `TextInput`'s re-centered digits (task 106). The value
+/// is a direct measurement — at 5.0 px both ink centers land on the
+/// box midline in the 2× headless composite (task 111) — not a
+/// derivation from the padding geometry (the padded `Container`
+/// re-centers under the `Row`'s center alignment), so do not
+/// "correct" it to another number.
 const JUMP_SUFFIX_TOP_NUDGE: f32 = 5.0;
 /// The jump-to-page field's placeholder (task 082): guidance, not the
 /// literal template of the mirror the input shows with a document open
