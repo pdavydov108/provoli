@@ -4010,7 +4010,7 @@ mod tests {
     #[test]
     fn page_total_is_the_document_page_count() {
         // The suffix has no total while no document is loaded (task
-        // 111): the field shows its placeholder alone.
+        // 111): the whole jump field is hidden then (task 114).
         let app = App::new();
         assert_eq!(app.page_total(), None);
         let app = three_page_app();

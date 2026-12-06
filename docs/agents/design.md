@@ -277,8 +277,9 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
 4. ~~**Jump field placeholder is literal template text** ("page / total")
    rather than guidance~~ — fixed by task 082 (the placeholder is
    now "Go to page…", `src/ui/menu_bar.rs`); the dead-control half
-   stays by design (silent no-ops before a document opens, see
-   States).
+   stays by design only for the zoom and search controls
+   (silent no-ops before a document opens, see States) — the
+   jump field is absent in that state (task 114).
 5. ~~**Zoom state is invisible.** `+`/`−`/`100%` were fixed labels;
    the current scale (default 200 %) was shown nowhere.~~ — fixed
    by task 083 (the third button now reads the current scale as a
