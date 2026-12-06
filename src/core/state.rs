@@ -94,7 +94,8 @@ pub fn save(file: &Path, state: &WindowState) {
 /// loaded, the document's entry set (replacing any previous one), and
 /// the state saved. A path that is not valid UTF-8 cannot be stored as a
 /// yaml key: it is skipped with a logged error, `file` left untouched.
-pub fn set_document(file: &Path, path: &Path, layout: DocLayout) {
+#[cfg(test)]
+pub(crate) fn set_document(file: &Path, path: &Path, layout: DocLayout) {
     let Some(key) = path.to_str() else {
         tracing::error!(path = %path.display(), "state document path is not valid UTF-8; not recorded");
         return;

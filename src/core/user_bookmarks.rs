@@ -20,7 +20,6 @@ pub struct UserBookmark {
 /// The default bookmarks file: `$HOME/.config/provoli/bookmarks.yaml`.
 /// With `HOME` unset (never, on a Linux desktop) the path is
 /// CWD-relative.
-#[allow(dead_code, reason = "tasks 069-070 (bookmarks UI) consume this")]
 pub fn default_file() -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
     PathBuf::from(home).join(".config/provoli/bookmarks.yaml")
@@ -29,7 +28,6 @@ pub fn default_file() -> PathBuf {
 /// The user bookmarks in `file`, keyed by the document's file path. A
 /// missing file or directory returns an empty map; a corrupt or
 /// unreadable file is logged and returns an empty map, too.
-#[allow(dead_code, reason = "tasks 069-070 (bookmarks UI) consume this")]
 pub fn load(file: &Path) -> BTreeMap<String, Vec<UserBookmark>> {
     match std::fs::read_to_string(file) {
         Ok(text) => parse(&text),
@@ -45,7 +43,6 @@ pub fn load(file: &Path) -> BTreeMap<String, Vec<UserBookmark>> {
 /// bookmark without a title is stored as "Page {n}" (1-based). A path
 /// that is not valid UTF-8 cannot be stored as a yaml key: it is
 /// skipped with a logged error, `file` left untouched.
-#[allow(dead_code, reason = "tasks 069-070 (bookmarks UI) consume this")]
 pub fn add(file: &Path, path: &Path, title: Option<&str>, page: usize) {
     let Some(key) = path.to_str() else {
         tracing::error!(path = %path.display(), "bookmarks path is not valid UTF-8; not recorded");
@@ -75,7 +72,6 @@ pub fn add(file: &Path, path: &Path, title: Option<&str>, page: usize) {
 /// list empties, the document's key is dropped, so the file holds only
 /// documents with bookmarks. A path that is not valid UTF-8 is skipped
 /// with a logged error, `file` left untouched.
-#[allow(dead_code, reason = "tasks 069-070 (bookmarks UI) consume this")]
 pub fn remove(file: &Path, path: &Path, index: usize) {
     let Some(key) = path.to_str() else {
         tracing::error!(path = %path.display(), "bookmarks path is not valid UTF-8; not removed");
@@ -134,8 +130,8 @@ pub fn rename(file: &Path, path: &Path, index: usize, title: &str) {
 /// document's key. A document without bookmarks in `file` is a no-op
 /// that leaves `file` untouched. A path that is not valid UTF-8 is
 /// skipped with a logged error, `file` left untouched.
-#[allow(dead_code, reason = "tasks 069-070 (bookmarks UI) consume this")]
-pub fn clear(file: &Path, path: &Path) {
+#[cfg(test)]
+pub(crate) fn clear(file: &Path, path: &Path) {
     let Some(key) = path.to_str() else {
         tracing::error!(path = %path.display(), "bookmarks path is not valid UTF-8; not cleared");
         return;

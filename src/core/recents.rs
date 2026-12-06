@@ -9,7 +9,6 @@ const MAX_RECENTS: usize = 5;
 
 /// The default recents file: `$HOME/.config/provoli/recents.yaml`. With
 /// `HOME` unset (never, on a Linux desktop) the path is CWD-relative.
-#[allow(dead_code, reason = "task 022 (recent files menu) consumes this")]
 pub fn default_file() -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
     PathBuf::from(home).join(".config/provoli/recents.yaml")
@@ -18,7 +17,6 @@ pub fn default_file() -> PathBuf {
 /// The recent files in `file`, newest first. A missing file or
 /// directory returns an empty list; a corrupt or unreadable file is
 /// logged and returns an empty list, too.
-#[allow(dead_code, reason = "task 022 (recent files menu) consumes this")]
 pub fn load(file: &Path) -> Vec<PathBuf> {
     match std::fs::read_to_string(file) {
         Ok(text) => parse(&text),
@@ -34,7 +32,6 @@ pub fn load(file: &Path) -> Vec<PathBuf> {
 /// front, duplicates are dropped, and only the `MAX_RECENTS` newest
 /// entries are kept. A path that is not valid UTF-8 cannot be stored in
 /// yaml: it is skipped with a logged error, `file` left untouched.
-#[allow(dead_code, reason = "task 022 (open via recent files) consumes this")]
 pub fn add(file: &Path, path: &Path) {
     if path.to_str().is_none() {
         tracing::error!(path = %path.display(), "recents path is not valid UTF-8; not recorded");

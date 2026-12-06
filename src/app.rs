@@ -184,7 +184,7 @@ pub struct Flags {
 /// itself, so the menu publishes it directly; only the header's responsive
 /// state travels the `Surface` channel.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum HeaderAction {
+pub(crate) enum HeaderAction {
     /// The "Open file…" entry: pick a file.
     OpenFile,
     /// The `index`-th recent entry: open it (its path, as displayed).
@@ -400,17 +400,6 @@ impl cosmic::Application for App {
     }
 }
 
-/// App state at startup: the document named by the first command-line
-/// argument, with its images rendering in the background. With no
-/// argument the app starts empty: the file menu's "Open file…" entry is
-/// the way in.
-pub fn boot() -> (ui::App, Task<Message>) {
-    match std::env::args().nth(1) {
-        Some(argument) => boot_with(&PathBuf::from(argument)),
-        None => empty_app(),
-    }
-}
-
 /// The app with no document: the recent-files list loaded for display, the
 /// layout state loaded, and the file menu's "Open file…" entry the way in.
 fn empty_app() -> (ui::App, Task<Message>) {
@@ -491,8 +480,8 @@ pub fn window_size() -> Size {
 
 /// The app's subscriptions (task 063): the window's resize and move events
 /// update the stored window layout, and a periodic tick drives the debounced
-/// save. `main.rs` wires it into the iced application.
-pub fn subscription(_app: &ui::App) -> Subscription<Message> {
+/// save. The `Application::subscription` impl wires it into the runtime.
+pub(crate) fn subscription(_app: &ui::App) -> Subscription<Message> {
     Subscription::batch([
         cosmic::iced::window::events().filter_map(|(_id, event)| match event {
             cosmic::iced::window::Event::Resized(size) => Some(Message::WindowResized { size }),
