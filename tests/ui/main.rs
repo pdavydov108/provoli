@@ -1,19 +1,20 @@
 //! Headless UI tests: boot the real app with a fixture PDF and drive it
 //! through iced's test simulator. Task 023 covers opening a file (the
 //! pages render) and the panes' scroll sync; task 024 covers the search
-//! flow; task 025 covers bookmarks and recents; task 056 covers
-//! on-demand page rendering; task 057 covers the eviction of off-screen
-//! images; task 058 covers the large-document acceptance; task 059
-//! covers the main pane's zoom; task 060 covers the jump-to-page field;
-//! task 061 covers the page numbers under the thumbnails; task 064
-//! covers the resizable pane divider; task 065 covers the three-dots
-//! file menu; task 066 covers the document-properties popup; task 085
-//! covers the icon-only controls' tooltips.
+//! flow; task 025 covers bookmarks; task 056 covers on-demand page
+//! rendering; task 057 covers the eviction of off-screen images; task
+//! 058 covers the large-document acceptance; task 059 covers the main
+//! pane's zoom; task 060 covers the jump-to-page field; task 061 covers
+//! the page numbers under the thumbnails; task 064 covers the resizable
+//! pane divider; task 085 covers the icon-only controls' tooltips. The
+//! file menu (task 065), the recents (task 025's other half) and the
+//! document-properties popup (task 066) are covered data-level in
+//! `src/app.rs` instead: the cosmic menu widget and the header's
+//! controls are unreachable to the simulator (task 104's re-scope).
 
 mod harness;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use iced_test::{
     Simulator, runtime,
@@ -96,23 +97,9 @@ fn jump_field_suffix(app: &App) -> Option<String> {
     .ok()
 }
 
-/// The file names of `paths`, newest list order kept, for comparing
-/// recents lists without their directories.
-fn file_names(paths: &[PathBuf]) -> Vec<String> {
-    paths
-        .iter()
-        .map(|path| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
-        .collect::<Option<Vec<_>>>()
-        .expect("every recent has a file name")
-}
-
 /// Open a file → the main view contains the page images: the boot task's
 /// messages reach the app through the real `update`, and the main pane
 /// lays out the document's pages.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_open_renders_pages() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -162,7 +149,6 @@ fn ui_open_renders_pages() {
 /// scroll report turns into a command for the left pane, that command's
 /// confirmation is deduped (no sync loop), and a left-pane user scroll
 /// still syncs back.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_scroll_sync() {
     // The bookmarks fixture has two pages (612x792 pt each): the panes
@@ -249,7 +235,6 @@ fn ui_scroll_sync() {
 
 /// Task 056: after loading the ten-page fixture, only the viewport
 /// range (± the render buffer) is rendered, not every page.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn render_requests_only_the_viewport() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -278,7 +263,6 @@ fn render_requests_only_the_viewport() {
 /// Task 056: scrolling the main pane to a far page requests and renders
 /// that viewport's pages (± the render buffer); the left pane's
 /// viewport did not move, so no thumbnails are requested.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn scroll_requests_the_new_viewport() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -330,7 +314,6 @@ fn scroll_requests_the_new_viewport() {
 
 /// Task 056: a report naming a viewport whose pages are already
 /// requested is a no-op — the dedupe of in-flight requests.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn duplicate_request_is_ignored() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -388,7 +371,6 @@ fn descend_to_bottom(app: &mut App) -> f32 {
 /// Task 057: scrolling to the bottom of the document keeps the
 /// rendered set bounded — the pages the viewports leave behind are
 /// evicted back to the pending placeholder.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn descent_to_bottom_bounds_rendered() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -416,7 +398,6 @@ fn descent_to_bottom_bounds_rendered() {
 
 /// Task 057: scrolling back to the top after a descent renders the
 /// evicted pages again, bounding the rendered set from the top.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn return_scroll_bounds_rendered() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -460,7 +441,6 @@ fn return_scroll_bounds_rendered() {
 /// Task 058: opening a genuinely large document renders only the
 /// viewport range at load — a handful of the fifty pages per pane, not
 /// the whole document.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn large_fixture_renders_incrementally() {
     let mut harness = harness::Harness::boot("large.pdf");
@@ -508,7 +488,6 @@ fn large_fixture_renders_incrementally() {
 /// 0-based number of its pinned page, so the pinning holds for both
 /// off-by-one directions (an up-shifted `index + 2` and a 1-based→
 /// 0-based `index` regression).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn pending_page_shows_its_number() {
     let mut harness = harness::Harness::boot("large.pdf");
@@ -610,7 +589,7 @@ fn pending_page_shows_its_number() {
 
 /// Query → results exist, and the next/previous buttons navigate between
 /// them (wrapping at the ends), commanding both panes to the result's page.
-#[ignore = "simulator suite on cosmic: task 104"]
+#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_navigate() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -708,7 +687,7 @@ const SEARCH_RIGHT_END_GAP: f32 = 200.0;
 /// bar's right end opens the field in its place — the magnifier inside the
 /// field's left end, the field focused, the `Aa` `‹` `›` `×` controls to
 /// its right — and `×` closes it, restoring the magnifier.
-#[ignore = "simulator suite on cosmic: task 104"]
+#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_magnifier_opens_and_closes() {
     // Closed bar: the magnifier is the bar's right-end control (before the
@@ -809,7 +788,7 @@ fn ui_search_magnifier_opens_and_closes() {
 /// An active search shows its highlights (the matches the main view draws);
 /// closing the search removes them all and returns the menu bar to its
 /// closed layout.
-#[ignore = "simulator suite on cosmic: task 104"]
+#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_highlights_clear() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -865,7 +844,7 @@ fn ui_search_highlights_clear() {
 /// The "Aa" toggle re-runs the current query with the new case
 /// sensitivity (task 071): an uppercase query goes from "no results" to
 /// two matches, and back.
-#[ignore = "simulator suite on cosmic: task 104"]
+#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_case_toggle() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -950,7 +929,7 @@ fn press_case_toggle(app: &mut App, expected: bool) -> cosmic::iced::Task<Messag
 
 /// A zero-match query does not break the UI: it holds no results, the field
 /// and the "no results" indicator stay usable, and stepping is a no-op.
-#[ignore = "simulator suite on cosmic: task 104"]
+#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_search_empty() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -1003,7 +982,6 @@ fn ui_search_empty() {
 /// Switching the left pane to the outline lists the document's outline
 /// sorted by page, and clicking an entry navigates the main view to
 /// that page (task 069).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_outline_navigate() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
@@ -1118,7 +1096,6 @@ fn press_bookmarks_tab(app: &mut App) {
 /// Pressing the Bookmarks mode's add button records the current page
 /// with the default title: the row appears in the mode, and the state
 /// and the storage file hold the entry (task 070).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_bookmark_add() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -1171,7 +1148,6 @@ fn ui_bookmark_add() {
 /// Pressing a row's × removes the entry from the state and the storage
 /// file: with the last entry gone, the file drops the document's key
 /// (task 070).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_bookmark_remove() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
@@ -1224,7 +1200,6 @@ fn ui_bookmark_remove() {
 /// Clicking a user-bookmark row navigates to its page: the press emits
 /// the row's page, and the real `update` commands the main pane to it
 /// (task 070) — the same wiring the Outline rows use.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_bookmark_navigate() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -1304,7 +1279,6 @@ fn editing_field(
 /// second press within the double-click window replaces the title with
 /// the row's editing field, pre-filled with the title; Enter saves the
 /// typed title to the state and the storage file (task 094).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_bookmark_rename() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -1387,7 +1361,6 @@ fn ui_bookmark_rename() {
 /// Esc in the editing row's field cancels the rename: the edit ends,
 /// the row keeps its title, and the storage file is untouched (task
 /// 094).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_bookmark_rename_esc_cancels() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -1447,7 +1420,6 @@ fn ui_bookmark_rename_esc_cancels() {
 /// Reopening a document restores its user bookmarks from the storage
 /// file (task 070): the document swap empties the list, and the reopen
 /// reloads what the add persisted.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_bookmarks_restore_on_reopen() {
     let with_info = harness::fixtures_dir().join("with-info.pdf");
@@ -1485,7 +1457,6 @@ fn ui_bookmarks_restore_on_reopen() {
 /// the current page: the mode tab commands the left pane, and that
 /// command's confirmation is deduped, not treated as a user scroll
 /// (task 069).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_preview_recenter() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
@@ -1608,7 +1579,6 @@ fn ui_preview_recenter() {
 /// The outline mode lists the document's outline sorted by page — the
 /// entries' vertical order follows their pages — and shows the empty
 /// note on a document without an outline (task 069).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn outline_mode_shows_outline() {
     // bookmarks.pdf's outline resolves to three entries, two of them on
@@ -1667,7 +1637,6 @@ fn outline_mode_shows_outline() {
 /// content's space (task 069): a switch to a mode commands its
 /// scrollable to the offset the mode last reported, and the other
 /// modes' reports never clobber it.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn modes_keep_their_scroll() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
@@ -1740,7 +1709,6 @@ fn modes_keep_their_scroll() {
 
 /// The left pane's mode tabs: pressing each tab emits its mode, and all
 /// three modes are reachable (task 069).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_mode_tabs_switch_modes() {
     let mut harness = harness::Harness::boot("bookmarks.pdf");
@@ -1779,290 +1747,8 @@ fn ui_mode_tabs_switch_modes() {
     assert!(sim.find("Outline").is_err(), "no mode-toggle button");
 }
 
-/// Opening a file records it in the recents, the file menu lists the
-/// recents (task 065) in the "Recents" submenu, which opens on cursor
-/// hover (task 093), and pressing a listed file reopens it.
-#[ignore = "simulator suite on cosmic: task 104"]
-#[test]
-fn ui_recents_roundtrip() {
-    let sample = harness::fixtures_dir().join("sample.pdf");
-    let bookmarks = harness::fixtures_dir().join("bookmarks.pdf");
-
-    // Booting records the file: the file menu's Recents folder lists
-    // it, and only after the folder is opened on hover — the recents
-    // are not rows of the file menu itself. (The other direction — the
-    // recent absent while the folder is closed — cannot be asserted
-    // with `find`: the cosmic menu's overlay builds the folder's state
-    // tree lazily, like iced_aw's did; see the task's Notes.)
-    let mut harness = harness::Harness::boot("sample.pdf");
-    assert_eq!(file_names(harness.app.recents()), ["sample.pdf"]);
-    {
-        let mut sim = harness::view_simulator(&harness.app);
-        sim.click("File").expect("the file menu's trigger");
-        assert!(
-            sim.find("Recents").is_ok(),
-            "the recents are grouped behind the Recents row"
-        );
-        open_recents(&mut sim);
-        assert!(
-            sim.find("sample.pdf").is_ok(),
-            "hovering the row opens the submenu"
-        );
-    }
-
-    // Opening another file moves it to the front; the previous one stays
-    // listed behind it.
-    let open = app::update(
-        &mut harness.app,
-        Message::FileChosen {
-            path: bookmarks.clone(),
-        },
-    );
-    assert!(
-        runtime::task::into_stream(open).is_some(),
-        "opening commands the render and the panes' reset"
-    );
-    assert_eq!(
-        file_names(harness.app.recents()),
-        ["bookmarks.pdf", "sample.pdf"]
-    );
-    {
-        let mut sim = harness::view_simulator(&harness.app);
-        sim.click("File").expect("the file menu's trigger");
-        open_recents(&mut sim);
-        assert!(sim.find("bookmarks.pdf").is_ok());
-        assert!(sim.find("sample.pdf").is_ok());
-    }
-
-    // Pressing the listed file reopens it: the press emits the file's
-    // open, and the real `update` loads the document, moving the file to
-    // the front again.
-    let mut sim = harness::view_simulator(&harness.app);
-    sim.click("File").expect("the file menu's trigger");
-    open_recents(&mut sim);
-    sim.click("sample.pdf").expect("the listed file");
-    let messages = sim.into_messages().collect::<Vec<_>>();
-    let [Message::FileChosen { path }] = messages.as_slice() else {
-        panic!(
-            "the press emits the file's open, got {} message(s)",
-            messages.len()
-        );
-    };
-    assert_eq!(path, &sample);
-    let reopen = app::update(&mut harness.app, Message::FileChosen { path: path.clone() });
-    assert_eq!(
-        file_names(harness.app.recents()),
-        ["sample.pdf", "bookmarks.pdf"]
-    );
-
-    // The document actually reloaded: the render task renders sample's
-    // two pages, and the bookmarks list is sample's — none, its outline
-    // is empty.
-    let rendered = harness::feed_task(&mut harness.app, reopen);
-    assert_eq!(rendered.len(), 4, "two pages, image and thumbnail each");
-    assert_eq!(harness.app.pages_rendered(), 2);
-    assert!(harness.app.bookmarks().is_empty());
-}
-
-/// The recents list keeps at most five: opening more evicts the oldest.
-#[ignore = "simulator suite on cosmic: task 104"]
-#[test]
-fn ui_recents_cap() {
-    let mut harness = harness::Harness::boot("sample.pdf");
-    assert_eq!(file_names(harness.app.recents()), ["sample.pdf"]);
-
-    // Six more opens, each under a distinct name: the core drops
-    // duplicates, so only distinct paths grow the list.
-    let dir = std::env::temp_dir().join(format!("provoli-ui-recents-cap-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir for the cap fixtures");
-    let copies: Vec<PathBuf> = (1..=6)
-        .map(|index| {
-            let copy = dir.join(format!("recent-{index}.pdf"));
-            std::fs::copy(harness::fixtures_dir().join("sample.pdf"), &copy)
-                .expect("copy the fixture under a distinct name");
-            copy
-        })
-        .collect();
-    for path in &copies {
-        let _task = app::update(&mut harness.app, Message::FileChosen { path: path.clone() });
-    }
-
-    // Five remain, newest first: the boot's file and the oldest copy are
-    // evicted.
-    assert_eq!(
-        file_names(harness.app.recents()),
-        [
-            "recent-6.pdf",
-            "recent-5.pdf",
-            "recent-4.pdf",
-            "recent-3.pdf",
-            "recent-2.pdf"
-        ]
-    );
-
-    // The file menu's Recents submenu (tasks 065/093) shows exactly
-    // those: the evicted files are gone.
-    let mut sim = harness::view_simulator(&harness.app);
-    sim.click("File").expect("the file menu's trigger");
-    open_recents(&mut sim);
-    for name in [
-        "recent-6.pdf",
-        "recent-5.pdf",
-        "recent-4.pdf",
-        "recent-3.pdf",
-        "recent-2.pdf",
-    ] {
-        assert!(sim.find(name).is_ok(), "{name} is listed");
-    }
-    assert!(
-        sim.find("sample.pdf").is_err(),
-        "the boot's file is evicted"
-    );
-    assert!(
-        sim.find("recent-1.pdf").is_err(),
-        "the oldest open is evicted"
-    );
-
-    // Leave no copies behind: the next run removes this dir first anyway.
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Task 093: with no recents, the ⋮ menu has no "Recents" row (and no
-/// divider for it) — "Open file…" is the only entry while no document
-/// is open.
-#[ignore = "simulator suite on cosmic: task 104"]
-#[test]
-fn ui_recents_row_absent_without_recents() {
-    // Boot with the (per-test) recents store removed: an app without a
-    // document and without recents.
-    let _home = harness::HomeGuard::new();
-    let _ = std::fs::remove_file(harness::recents_file());
-    let (app, _task) = app::boot();
-    let mut sim = harness::view_simulator(&app);
-    sim.click("File").expect("the file menu's trigger");
-    assert!(sim.find("Open file…").is_ok(), "the menu still opens");
-    assert!(sim.find("Recents").is_err(), "no recents, no Recents row");
-    // The submenu indicator is the cosmic menu's own `pan-end-symbolic`
-    // icon (task 101), not the ▶ glyph it used to be — no text to find.
-    assert!(
-        sim.find("▶").is_err(),
-        "no Recents row, no submenu indicator"
-    );
-}
-
-/// Task 097, task 101: the "Recents" folder row ends in a right-aligned
-/// submenu indicator — now the cosmic menu's own `pan-end-symbolic`
-/// icon (task 101 replaced the ▶ glyph), placed by the widget itself
-/// (the row is the label, a fill space, and the right-aligned icon, so
-/// the icon's right-alignment is the library's, not ours to pin). The
-/// sim cannot find the icon by text, so the observable is the row's
-/// label: it sits at the same x as its siblings' labels, i.e. the
-/// folder row is a row of the same menu, not a different layout.
-#[ignore = "simulator suite on cosmic: task 104"]
-#[test]
-fn ui_recents_row_labels_align_with_the_other_rows() {
-    let harness = harness::Harness::boot("sample.pdf");
-    let mut sim = harness::view_simulator(&harness.app);
-    sim.click("File").expect("the file menu's trigger");
-    let row = sim.find("Recents").expect("the Recents row");
-    let other = sim.find("Open file…").expect("a regular row");
-    let (row, other) = (row.bounds(), other.bounds());
-    assert_eq!(
-        row.x, other.x,
-        "the Recents row's label aligns with its siblings': row {row:?} \
-         vs other {other:?}"
-    );
-}
-
-/// Task 093: point at the "Recents" row's center and fire the cursor
-/// move that opens its submenu — iced_aw runs `try_open_menu` on
-/// `CursorMoved` while the menu is open — leaving the cursor there.
-/// The menu must already be open.
-fn open_recents(sim: &mut Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>) {
-    let row = sim.find("Recents").expect("the Recents row");
-    let Some(center) = row.visible_bounds().map(|bounds| bounds.center()) else {
-        panic!("the Recents row is visible")
-    };
-    sim.point_at(center);
-    sim.simulate([cosmic::iced::Event::Mouse(
-        cosmic::iced::mouse::Event::CursorMoved { position: center },
-    )]);
-}
-
-/// Task 059: the file menu's zoom rows change the main pane's render
-/// scale, and the real `update` re-renders the visible pages at it.
-/// (Task 099 moved the zoom controls out of the bar into the menu.)
-#[ignore = "simulator suite on cosmic: task 104"]
-#[test]
-fn zoom_button_rerenders_visible_pages() {
-    let mut harness = harness::Harness::boot("many-pages.pdf");
-    harness::feed_task(&mut harness.app, harness.boot_task);
-    assert_eq!(harness.app.pages_rendered(), 3);
-
-    // The zoom rows live in the "File" menu's dropdown; the bar itself
-    // carries no zoom controls (task 099).
-    let mut sim = harness::view_simulator(&harness.app);
-    assert!(sim.find("+").is_err(), "no zoom buttons in the bar");
-    assert!(sim.find("200%").is_err(), "no scale label in the bar");
-    sim.click("File").expect("the file menu's trigger");
-    assert!(sim.find("Zoom in").is_ok(), "zoom in");
-    assert!(sim.find("Zoom out").is_ok(), "zoom out");
-    assert!(sim.find("Reset zoom to 100%").is_ok(), "reset");
-
-    // Clicking "Zoom in" produces the zoom message through the real
-    // view.
-    sim.click("Zoom in").expect("the zoom in row");
-    let messages = sim.into_messages().collect::<Vec<_>>();
-    let [Message::Zoom { change }] = messages.as_slice() else {
-        panic!(
-            "the click produces exactly the zoom message, got {} message(s)",
-            messages.len()
-        )
-    };
-    assert_eq!(*change, Zoom::In);
-
-    // "Zoom out" reports its message the same way (the menu closed on
-    // the item's press, so it opens again for this press).
-    let messages = {
-        let mut sim = harness::view_simulator(&harness.app);
-        sim.click("File").expect("the file menu's trigger");
-        sim.click("Zoom out").expect("the zoom out row");
-        sim.into_messages().collect::<Vec<_>>()
-    };
-    let [Message::Zoom { change }] = messages.as_slice() else {
-        panic!(
-            "the click produces exactly the zoom message, got {} message(s)",
-            messages.len()
-        )
-    };
-    assert_eq!(*change, Zoom::Out);
-
-    // The real `update` re-prepares the pages at the new scale and
-    // re-renders the viewport's range — the re-prepare cleared the
-    // requested set, so the pages come back.
-    let task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
-    let rendered = harness::feed_task(&mut harness.app, task);
-    assert_eq!(harness.app.zoom(), 2.25);
-    assert!(
-        !page_indices(&rendered).is_empty(),
-        "the viewport's range re-renders"
-    );
-    assert!(
-        thumbnail_indices(&rendered).is_empty(),
-        "the left pane never zooms"
-    );
-
-    // The main pane's content grew with the scale: 792 pt pages at 2.25
-    // are 1782 px, 10 apart.
-    let mut sim = harness::view_simulator(&harness.app);
-    let (content, _) = harness::pane_content(&mut sim, Pane::Main);
-    assert_eq!(content.height, 10.0 * 1782.0 + 9.0 * 10.0);
-}
-
 /// Task 059: the "100%" button resets the main pane to scale 1.0 (72
 /// dpi), whatever the zoom was.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn zoom_reset() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -2087,50 +1773,8 @@ fn zoom_reset() {
     assert_eq!(content.height, 10.0 * 792.0 + 9.0 * 10.0);
 }
 
-/// Task 099: the zoom rows' labels are static — the reset row names the
-/// 100 % target (the bar's scale label left with task 083's zoom
-/// cluster) — and pressing the reset row keeps the reset behavior.
-#[ignore = "simulator suite on cosmic: task 104"]
-#[test]
-fn file_menu_zoom_rows_are_static_and_reset_works() {
-    let mut harness = harness::Harness::boot("many-pages.pdf");
-    harness::feed_task(&mut harness.app, harness.boot_task);
-
-    // One zoom-in: the scale is no longer the default, but the rows'
-    // labels do not follow it (they never did — the scale label was the
-    // bar's, task 083).
-    let _task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
-    let messages: Vec<Message> = {
-        let mut sim = harness::view_simulator(&harness.app);
-        assert!(sim.find("225%").is_err(), "no scale label in the bar");
-        sim.click("File").expect("the file menu's trigger");
-        assert!(
-            sim.find("Reset zoom to 100%").is_ok(),
-            "the reset row names the 100 % target"
-        );
-        sim.click("Reset zoom to 100%").expect("the reset row");
-        sim.into_messages().collect()
-    };
-    let [Message::Zoom { change }] = messages.as_slice() else {
-        panic!(
-            "the reset row reports exactly the zoom message, got {} message(s)",
-            messages.len()
-        )
-    };
-    assert_eq!(*change, Zoom::Reset, "pressing the row keeps the reset");
-    let task = app::update(
-        &mut harness.app,
-        Message::Zoom {
-            change: Zoom::Reset,
-        },
-    );
-    harness::feed_task(&mut harness.app, task);
-    assert_eq!(harness.app.zoom(), 1.0);
-}
-
 /// Task 059: while Ctrl is held, a wheel over the main pane zooms
 /// instead of scrolling; without Ctrl, the wheel still scrolls.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ctrl_wheel_zooms_instead_of_scrolling() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -2171,7 +1815,6 @@ fn ctrl_wheel_zooms_instead_of_scrolling() {
 /// Task 059: a zoom keeps the current page in view: the re-prepare
 /// preserves the synced page, and the re-render targets that page's
 /// viewport at the new scale (the scroll command aims at its top).
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn zoom_keeps_current_page() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -2211,7 +1854,6 @@ fn zoom_keeps_current_page() {
 
 /// Task 059: a zoom leaves the left pane untouched: the thumbnail
 /// geometry and the rendered thumbnails stay where they are.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn zoom_ignores_left_view() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -2253,7 +1895,7 @@ fn zoom_ignores_left_view() {
 /// scroll state in its input — the bare current page — beside a static
 /// " / total" suffix that typing never touches: typing and submitting a
 /// page number scrolls both panes to it.
-#[ignore = "simulator suite on cosmic: task 104"]
+#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn ui_jump_field_shows_the_page_indicator() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -2303,7 +1945,6 @@ fn ui_jump_field_shows_the_page_indicator() {
 /// Task 060: submitting the jump field scrolls both panes to the typed
 /// page — clamping above the total to the last page — and a submit that
 /// names no page commands nothing.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn ui_jump_submit_scrolls_both_panes() {
     let mut harness = harness::Harness::boot("many-pages.pdf");
@@ -2353,7 +1994,6 @@ fn ui_jump_submit_scrolls_both_panes() {
 /// Task 061: each thumbnail in the left pane is followed by its 1-based
 /// page number: the numbers are the pages' 1-based indices, under their
 /// thumbnails, stacked one entry apart.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn thumbnails_show_page_numbers() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -2399,7 +2039,6 @@ fn thumbnails_show_page_numbers() {
 /// Task 061: the current page's number is visually distinguished: at
 /// boot the chip is under page 1's number, and clicking page 2's
 /// thumbnail moves it under page 2's.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn current_page_thumbnail_highlighted() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -2460,7 +2099,6 @@ fn current_page_thumbnail_highlighted() {
 /// reports the split's new ratio on the drag's move, the real `update`
 /// moves the split to it, and the view re-lays the panes out at the new
 /// width.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn divider_drag_resizes_the_left_pane() {
     let mut harness = harness::Harness::boot("sample.pdf");
@@ -2531,186 +2169,12 @@ fn divider_drag_resizes_the_left_pane() {
     );
 }
 
-/// Task 065: the file menu's recent entries — pressing one reports the
-/// open flow for that file (the same `FileChosen` the picker returns),
-/// and feeding it to the real `update` opens the file.
-#[ignore = "simulator suite on cosmic: task 104"]
-#[test]
-fn file_menu_recent_opens_the_file() {
-    let mut harness = harness::Harness::boot("many-pages.pdf");
-    harness::feed_task(&mut harness.app, harness.boot_task);
-
-    // A second recent, so the menu lists more than the loaded document.
-    let sample = harness::fixtures_dir().join("sample.pdf");
-    harness.app.record_recent(&harness::recents_file(), &sample);
-
-    // Open the file menu, hover the Recents row open (task 093), and
-    // press the recent entry: it reports exactly the open message
-    // naming that file — nothing else, the trigger's own press reports
-    // no message.
-    let messages: Vec<Message> = {
-        let mut sim = harness::view_simulator(&harness.app);
-        sim.click("File").expect("the file menu's trigger");
-        open_recents(&mut sim);
-        sim.click("sample.pdf").expect("the recent entry");
-        sim.into_messages().collect()
-    };
-    let [Message::FileChosen { path }] = messages.as_slice() else {
-        panic!(
-            "the recent press reports exactly the open message, got {} message(s)",
-            messages.len()
-        );
-    };
-    assert_eq!(path, &sample, "the press names the pressed recent");
-
-    // The real `update` opens the file: a successful open records it, so
-    // it ends up first in the recents.
-    let task = app::update(
-        &mut harness.app,
-        Message::FileChosen {
-            path: sample.clone(),
-        },
-    );
-    harness::feed_task(&mut harness.app, task);
-    assert_eq!(
-        harness.app.recents().first(),
-        Some(&sample),
-        "the press opened sample.pdf"
-    );
-}
-
-/// Task 066: the file menu's "Document properties…" entry (present only
-/// with a document open) opens the properties popup; a press outside
-/// the panel — the popup's backdrop — closes it, as does a re-press on
-/// the menu. Task 082: the panel's `×` close button closes it too.
-#[ignore = "simulator suite on cosmic: task 104"]
-#[test]
-fn properties_popup_opens_and_closes() {
-    // Without a document the entry is absent.
-    {
-        let app = App::new();
-        let mut sim = harness::view_simulator(&app);
-        sim.click("File").expect("the file menu's trigger");
-        assert!(
-            sim.find("Open file…").is_ok(),
-            "the file menu lists the open entry"
-        );
-        assert!(
-            sim.find("Document properties…").is_err(),
-            "no properties entry without a document"
-        );
-    }
-
-    let mut harness = harness::Harness::boot("with-info.pdf");
-    harness::feed_task(&mut harness.app, harness.boot_task);
-
-    // With a document open, pressing the entry reports exactly the open
-    // message.
-    let messages: Vec<Message> = {
-        let mut sim = harness::view_simulator(&harness.app);
-        sim.click("File").expect("the file menu's trigger");
-        sim.click("Document properties…")
-            .expect("the properties entry");
-        sim.into_messages().collect()
-    };
-    let [Message::DocumentProperties] = messages.as_slice() else {
-        panic!(
-            "the press reports exactly the open message, got {} message(s)",
-            messages.len()
-        );
-    };
-
-    // The real `update` opens the popup: the panel is in the view,
-    // titled, with its close button (task 082).
-    let _task = app::update(&mut harness.app, Message::DocumentProperties);
-    let mut sim = harness::view_simulator(&harness.app);
-    assert!(
-        sim.find("Provoli Properties Fixture").is_ok(),
-        "the panel lists the document's title"
-    );
-    assert!(
-        sim.find("Document properties").is_ok(),
-        "the panel carries its title"
-    );
-    assert!(sim.find("×").is_ok(), "the close button is in the panel");
-
-    // A press on the close button reports exactly the close message —
-    // the button captures the event, so the backdrop does not report it
-    // a second time — and the real `update` closes the popup.
-    let messages: Vec<Message> = {
-        sim.click("×").expect("the panel's close button");
-        sim.into_messages().collect()
-    };
-    let [Message::PropertiesClosed] = messages.as_slice() else {
-        panic!(
-            "the close button's press reports exactly the close message, got {} message(s)",
-            messages.len()
-        );
-    };
-    let _task = app::update(&mut harness.app, Message::PropertiesClosed);
-    assert!(
-        harness::view_simulator(&harness.app)
-            .find("Provoli Properties Fixture")
-            .is_err(),
-        "the close button closed the popup"
-    );
-
-    // A press outside the panel (the backdrop) reports exactly the
-    // close message, and the real `update` closes the popup — the
-    // secondary close path (task 082).
-    let _task = app::update(&mut harness.app, Message::DocumentProperties);
-    let messages: Vec<Message> = {
-        let mut sim = harness::view_simulator(&harness.app);
-        sim.point_at(cosmic::iced::Point::new(900.0, 650.0));
-        sim.simulate([cosmic::iced::Event::Mouse(
-            cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
-        )]);
-        sim.into_messages().collect()
-    };
-    let [Message::PropertiesClosed] = messages.as_slice() else {
-        panic!(
-            "the backdrop press reports exactly the close message, got {} message(s)",
-            messages.len()
-        );
-    };
-    let _task = app::update(&mut harness.app, Message::PropertiesClosed);
-    assert!(
-        harness::view_simulator(&harness.app)
-            .find("Provoli Properties Fixture")
-            .is_err(),
-        "the panel is gone"
-    );
-
-    // Re-pressing the menu with the popup open closes it the same way:
-    // the backdrop catches the press before the menu does.
-    let _task = app::update(&mut harness.app, Message::DocumentProperties);
-    let messages: Vec<Message> = {
-        let mut sim = harness::view_simulator(&harness.app);
-        sim.click("File").expect("the file menu's trigger");
-        sim.into_messages().collect()
-    };
-    let [Message::PropertiesClosed] = messages.as_slice() else {
-        panic!(
-            "the re-press reports exactly the close message, got {} message(s)",
-            messages.len()
-        );
-    };
-    let _task = app::update(&mut harness.app, Message::PropertiesClosed);
-    assert!(
-        harness::view_simulator(&harness.app)
-            .find("Provoli Properties Fixture")
-            .is_err(),
-        "the re-press closed the popup"
-    );
-}
-
 /// Task 081: with no document open, the main pane shows a centered
 /// muted hint pointing at the file menu; it is gone once a document
 /// opens.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn empty_state_hint() {
-    const HINT: &str = "No document open — open a file from the ⋮ menu";
+    const HINT: &str = "No document open — open a file from the File menu";
 
     // The empty app: the hint is in the main pane.
     let app = App::new();
@@ -2761,7 +2225,6 @@ fn hover_over(
 /// findable in the sim — iced 0.14's tooltip overlay exposes no
 /// operation, so the rendered frame is the observable; the labels are
 /// pinned by the diff, task Acceptance, and the Notes.)
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn tooltips_render_on_hover_and_clear_on_leave() {
     const LEAVE_AT: cosmic::iced::Point = cosmic::iced::Point::new(500.0, 400.0);
@@ -2831,7 +2294,6 @@ fn remove_temp_files_prefixed(prefix: &str) {
 /// nor swallows the control). Task 110 dropped the search's tooltips
 /// (the magnifier, the "Aa" toggle, the step and close buttons), so the
 /// search's controls are no longer listed here.
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn icon_controls_stay_findable_through_their_tooltips() {
     const LEAVE_AT: cosmic::iced::Point = cosmic::iced::Point::new(500.0, 400.0);
@@ -2881,7 +2343,7 @@ fn icon_controls_stay_findable_through_their_tooltips() {
 /// placeholder back — the only state that shows it. (Iced's
 /// text-input operation state reports the placeholder while the value
 /// is empty, so the sim finds it.)
-#[ignore = "simulator suite on cosmic: task 104"]
+#[ignore = "header frame in the harness: task 118"]
 #[test]
 fn jump_field_is_absent_without_a_document() {
     const PLACEHOLDER: &str = "Go to page…";
@@ -2948,7 +2410,6 @@ fn jump_field_is_absent_without_a_document() {
 /// (task 088's Notes). (The ⋮ trigger's case was removed with the
 /// glyph itself, task 099: the "File" label is plain text, centered by
 /// iced like any label.)
-#[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn tab_glyphs_center_in_their_buttons() {
     const TOLERANCE: f32 = 2.0;

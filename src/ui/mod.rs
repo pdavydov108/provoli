@@ -2089,11 +2089,14 @@ mod tests {
         assert_ne!(LeftMode::Bookmarks.id(), LeftMode::Outline.id());
     }
 
-    #[ignore = "simulator suite on cosmic: task 104"]
     #[test]
     fn view_builds_layout() {
-        // A headless build of the real view: the menu bar's controls and
-        // the two pane scrollables, each under its own stable id.
+        // A headless build of the real view: the left pane's mode tabs
+        // and the two pane scrollables, each under its own stable id.
+        // The header's controls live in the runtime's header bar, which
+        // this content-level view does not include (task 104's
+        // re-scope); the File menu's data is tested without a
+        // simulator (app.rs's file_menu_* tests).
         use iced_test::simulator;
 
         let app = App::new();
@@ -2113,14 +2116,8 @@ mod tests {
         );
         let mut ui = simulator(element);
 
-        // The menu bar: the file menu's "File" label (task 065; the ⋮ icon
-        // became the label, task 099) and the magnifier that opens the
-        // search (task 100). The menu's entries are not in the tree while
-        // the menu is closed. The left pane's mode tabs (task 069) sit at
-        // the top of the left pane, not in the menu bar.
-        assert!(ui.find("File").is_ok(), "file menu trigger");
-        assert!(ui.find("Open file…").is_err(), "menu closed");
-        assert!(ui.find("\u{1F50D}").is_ok(), "search magnifier");
+        // The left pane's mode tabs (task 069) sit at the top of the
+        // left pane.
         assert!(ui.find("▦").is_ok(), "pages tab");
         assert!(ui.find("★").is_ok(), "bookmarks tab");
         assert!(ui.find("☰").is_ok(), "outline tab");
@@ -2157,174 +2154,6 @@ mod tests {
         );
     }
 
-    #[ignore = "simulator suite on cosmic: task 104"]
-    #[test]
-    fn file_menu_items() {
-        // The file menu (task 065) lists "Open file…" and the recent
-        // files behind the "Recents" row's submenu (task 093) — up to
-        // 5, newest first. Record 6: the core keeps the newest 5, and
-        // the submenu lists exactly those, in order.
-        use iced_test::simulator;
-
-        let file = temp_file("file-menu-items");
-        let mut app = App::new();
-        for name in [
-            "oldest.pdf",
-            "sixth.pdf",
-            "fifth.pdf",
-            "fourth.pdf",
-            "third.pdf",
-            "newest.pdf",
-        ] {
-            app.record_recent(&file, Path::new(name));
-        }
-
-        let element = app.view(
-            |_, _| (),
-            |_| (),
-            |_, _| (),
-            |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
-            |_| (),
-        );
-        let mut ui = simulator(element);
-        ui.click("File").expect("the file menu's trigger");
-
-        // Task 097: the COSMIC menu geometry, pinned through the layout —
-        // the label's line box is 14 px × the default 1.3 line height =
-        // 18.2 (the pre-097 16 px read 20.8), and the vertical pitch
-        // between adjacent rows is exactly 37.0: the 36 px row plus the
-        // 1 px divider, with zero item spacing.
-        let open_bounds = ui
-            .find("Open file…")
-            .expect("the menu opens with Open file…")
-            .bounds();
-        // Task 093: the recents sit behind the "Recents" row's submenu —
-        // hover the row open before the entries are listed.
-        let recents = ui.find("Recents").expect("the Recents row");
-        let recents_bounds = recents.bounds();
-        assert!(
-            (open_bounds.height - 18.2).abs() < 0.05 && (recents_bounds.height - 18.2).abs() < 0.05,
-            "the labels are the 14 px COSMIC Body (line box 18.2): \
-             {open_bounds:?} and {recents_bounds:?}"
-        );
-        assert!(
-            (recents_bounds.y - open_bounds.y - 37.0).abs() < 0.05,
-            "the row pitch is the 36 px row plus the 1 px divider, no \
-             item spacing: {open_bounds:?} vs {recents_bounds:?}"
-        );
-        let center = recents
-            .visible_bounds()
-            .map(|bounds| bounds.center())
-            .expect("the Recents row is visible");
-        ui.point_at(center);
-        ui.simulate([cosmic::iced::Event::Mouse(
-            cosmic::iced::mouse::Event::CursorMoved { position: center },
-        )]);
-        // The 5 the core keeps, newest first...
-        let mut previous = ui
-            .find("newest.pdf")
-            .expect("the newest recent is listed")
-            .bounds();
-        for name in ["third.pdf", "fourth.pdf", "fifth.pdf", "sixth.pdf"] {
-            let bounds = ui.find(name).expect(name).bounds();
-            assert!(
-                bounds.y > previous.y,
-                "{name} lists below the newer entries: {previous:?} vs {bounds:?}"
-            );
-            previous = bounds;
-        }
-        assert!(
-            ui.find("oldest.pdf").is_err(),
-            "the 6th recent is dropped from the list"
-        );
-        finish(&file);
-    }
-
-    #[ignore = "simulator suite on cosmic: task 104"]
-    #[test]
-    fn file_menu_without_recents() {
-        // With no recent files (task 065) — no document open — the file
-        // menu holds "Open file…" and the zoom rows (task 099): the
-        // "Document properties…" entry (task 066) appears only with a
-        // document open.
-        use iced_test::simulator;
-
-        let app = App::new();
-        let element = app.view(
-            |_, _| (),
-            |_| (),
-            |_, _| (),
-            |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
-            |_| (),
-        );
-        let mut ui = simulator(element);
-        ui.click("File").expect("the file menu's trigger");
-
-        assert!(
-            ui.find("Open file…").is_ok(),
-            "the menu opens with Open file…"
-        );
-        assert!(
-            ui.find("sample.pdf").is_err(),
-            "no recent entries are listed"
-        );
-        assert!(
-            ui.find("Document properties…").is_err(),
-            "no properties entry without a document"
-        );
-        assert!(
-            ui.find("Zoom in").is_ok(),
-            "the zoom rows stand on their own, divider and all"
-        );
-    }
-
-    #[ignore = "simulator suite on cosmic: task 104"]
-    #[test]
-    fn file_menu_opens_picker() {
-        // Pressing "Open file…" in the file menu (task 065) reports the
-        // open-file message — the picker flow the old button had — and
-        // nothing else: the trigger's press reports no message of its
-        // own.
-        use iced_test::simulator;
-
-        let app = App::new();
-        let element = app.view(
-            |_, _| "scrolled_left",
-            |_| "thumbnail",
-            |_, _| "scrolled_main",
-            |_| "pane_resized",
-            |_| "mode",
-            || "bookmark_added",
-            |_| "bookmark_removed",
-            |_| "bookmark_clicked",
-            |_| "bookmark_edit_input",
-            || "bookmark_edit_submitted",
-            || "bookmark_edit_canceled",
-            |_| "zoom",
-        );
-        let mut ui = simulator(element);
-        ui.click("File").expect("the file menu's trigger");
-        ui.click("Open file…").expect("the entry");
-
-        let messages = ui.into_messages().collect::<Vec<_>>();
-        assert_eq!(messages, vec!["open"]);
-    }
-
-    #[ignore = "simulator suite on cosmic: task 104"]
     #[test]
     fn default_left_width() {
         // The left pane's default is the new constant — narrower than

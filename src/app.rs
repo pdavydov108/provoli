@@ -1152,7 +1152,6 @@ mod tests {
     /// lists every field with its value, a document without /Info lists
     /// dashes for the metadata, and without `open_properties` the panel
     /// is absent.
-    #[ignore = "simulator suite on cosmic: task 104"]
     #[test]
     fn properties_popup_content() {
         use iced_test::simulator;
@@ -1666,6 +1665,139 @@ mod tests {
         ));
     }
 
+    /// The File menu without a document and without recents (task
+    /// 104's re-scope, the widget test's data-level successor):
+    /// "Open file…", the divider, and the zoom rows — nothing else,
+    /// in that order, each row its action.
+    #[test]
+    fn file_menu_without_document_or_recents() {
+        use cosmic::widget::menu::Item;
+
+        let app = ui::App::new();
+        let menu = file_menu_items(&app);
+        let [(label, items)] = menu.as_slice() else {
+            panic!("the single File menu root");
+        };
+        assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
+        match items.as_slice() {
+            [
+                Item::Button(open, _, HeaderAction::OpenFile),
+                Item::Divider,
+                Item::Button(zoom_in, _, HeaderAction::Zoom(ui::Zoom::In)),
+                Item::Button(zoom_out, _, HeaderAction::Zoom(ui::Zoom::Out)),
+                Item::Button(zoom_reset, _, HeaderAction::Zoom(ui::Zoom::Reset)),
+            ] => {
+                assert_eq!(open, ui::menu_bar::OPEN_FILE_TEXT);
+                assert_eq!(zoom_in, ui::menu_bar::ZOOM_IN_TEXT);
+                assert_eq!(zoom_out, ui::menu_bar::ZOOM_OUT_TEXT);
+                assert_eq!(zoom_reset, ui::menu_bar::ZOOM_RESET_TEXT);
+            }
+            _ => panic!("no document, no recents: the open entry, the divider, the zoom rows"),
+        }
+    }
+
+    /// The File menu with recents (task 104's re-scope): the
+    /// "Recents" folder lists the recents' displayed names — the
+    /// core keeps the 5 newest, newest first — each entry its own
+    /// action, indexed as displayed.
+    #[test]
+    fn file_menu_lists_the_recents_behind_the_folder() {
+        use cosmic::widget::menu::Item;
+
+        let file = temp_state_file("file-menu-recents");
+        let mut app = ui::App::new();
+        for name in [
+            "oldest.pdf",
+            "sixth.pdf",
+            "fifth.pdf",
+            "fourth.pdf",
+            "third.pdf",
+            "newest.pdf",
+        ] {
+            app.record_recent(&file, Path::new(name));
+        }
+
+        let menu = file_menu_items(&app);
+        let [(label, items)] = menu.as_slice() else {
+            panic!("the single File menu root");
+        };
+        assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
+        match items.as_slice() {
+            [
+                Item::Button(_, _, HeaderAction::OpenFile),
+                Item::Divider,
+                Item::Folder(recents, children),
+                Item::Divider,
+                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::In)),
+                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::Out)),
+                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::Reset)),
+            ] => {
+                assert_eq!(recents, ui::menu_bar::RECENTS_TEXT);
+                match children.as_slice() {
+                    [
+                        Item::Button(n0, _, HeaderAction::Recent(0)),
+                        Item::Button(n1, _, HeaderAction::Recent(1)),
+                        Item::Button(n2, _, HeaderAction::Recent(2)),
+                        Item::Button(n3, _, HeaderAction::Recent(3)),
+                        Item::Button(n4, _, HeaderAction::Recent(4)),
+                    ] => {
+                        // The 5 the core keeps, newest first — the
+                        // 6th is dropped.
+                        assert_eq!(n0, "newest.pdf");
+                        assert_eq!(n1, "third.pdf");
+                        assert_eq!(n2, "fourth.pdf");
+                        assert_eq!(n3, "fifth.pdf");
+                        assert_eq!(n4, "sixth.pdf");
+                    }
+                    _ => {
+                        panic!("the folder lists the 5 recents, newest first, indexed as displayed")
+                    }
+                }
+            }
+            _ => panic!(
+                "with recents: the open entry, the Recents folder, the divider, the zoom rows"
+            ),
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// The File menu with a document open (task 104's re-scope):
+    /// the "Document properties…" row stands between the (absent
+    /// here) recents and the zoom rows — it is the only entry
+    /// conditioned on the document state.
+    #[test]
+    fn file_menu_lists_properties_with_a_document() -> Result<(), core::open::OpenError> {
+        use cosmic::widget::menu::Item;
+
+        let path = fixture_path("sample.pdf");
+        let document = core::open::open_document(&path)?;
+        let mut app = ui::App::new();
+        app.load(Arc::new(document), &path);
+
+        let menu = file_menu_items(&app);
+        let [(label, items)] = menu.as_slice() else {
+            panic!("the single File menu root");
+        };
+        assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
+        match items.as_slice() {
+            [
+                Item::Button(_, _, HeaderAction::OpenFile),
+                Item::Divider,
+                Item::Button(properties, _, HeaderAction::DocumentProperties),
+                Item::Divider,
+                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::In)),
+                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::Out)),
+                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::Reset)),
+            ] => {
+                assert_eq!(properties, ui::menu_bar::PROPERTIES_TEXT);
+            }
+            _ => panic!(
+                "with a document: the open entry, the properties row, the divider, the zoom rows"
+            ),
+        }
+        Ok(())
+    }
+
     #[test]
     fn update_recent_opened_opens_the_entry_as_displayed() -> Result<(), core::open::OpenError> {
         // The menu's action carries the entry's index, not its path
@@ -2123,7 +2255,6 @@ mod tests {
     /// a match — on the main pane, not in the header (task 102) —
     /// "no results" for an open search with zero matches, and gone when
     /// the search closes.
-    #[ignore = "simulator suite on cosmic: task 104"]
     #[test]
     fn search_counter_on_main_pane() -> Result<(), core::open::OpenError> {
         use iced_test::simulator;
@@ -2170,9 +2301,14 @@ mod tests {
     /// The search's counter `label` floats on the main pane (task 067;
     /// task 102): since task 102 the top row is the COSMIC header,
     /// outside the content's view, so the counter's placement is pinned
-    /// against the left pane — its left edge is at or past the main
-    /// pane's left edge, never in the left pane's territory.
+    /// against the pane split — the panes share the content's width
+    /// by ratio, so the left pane renders at `left_width` scaled to
+    /// the simulator's width, not the stored value — and the counter
+    /// is never in the left pane's territory. The counter's own
+    /// padding is smaller than the pane's, so it floats over the
+    /// main pane's padding, at the left of its scrollable's content.
     fn counter_on_main_pane(app: &ui::App, label: &str) {
+        use iced_test::selector::Candidate;
         use iced_test::simulator;
 
         let mut sim = simulator(view(app));
@@ -2180,11 +2316,30 @@ mod tests {
             .find(label)
             .map(|text| text.bounds())
             .unwrap_or_else(|other| panic!("the main pane's {label:?} counter: {other:?}"));
-        let main_left = app.left_width();
+        // The panes' scrollables, by their ids: the iced fork's
+        // scrollable reports a `PreOperation` candidate for its id
+        // before the scrollable's own candidate, so select the
+        // candidate directly.
+        let mut pane_bounds = |pane_id: cosmic::widget::Id| {
+            sim.find(move |candidate: Candidate<'_>| match candidate {
+                Candidate::Scrollable {
+                    id: Some(candidate_id),
+                    bounds,
+                    ..
+                } if *candidate_id == pane_id => Some(bounds),
+                _ => None,
+            })
+            .expect("the pane's scrollable")
+        };
+        let left = pane_bounds(ui::Pane::Left.id());
+        let main = pane_bounds(ui::Pane::Main.id());
+        let left_right = left.x + left.width;
         assert!(
-            bounds.x >= main_left,
-            "the counter floats on the main pane (its left edge is at {main_left}), not in the left pane: counter x {x}",
-            x = bounds.x
+            left_right < bounds.x && bounds.x <= main.x,
+            "the counter floats on the main pane (between the panes' content edges: {left_right} < {x} <= {main_x}), not in the left pane",
+            left_right = left_right,
+            x = bounds.x,
+            main_x = main.x
         );
     }
 
