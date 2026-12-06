@@ -176,8 +176,10 @@ for the runtime to intercept (the pinned libcosmic's own
 (task 100) — the platform's own symbolic search icon
 (`system-search-symbolic`, resolved against the system icon theme —
 task 100's U+1F50D stand-in is gone, the icon's ink is the theme's),
-in an icon button at the header's right end when closed — icon-only,
-so its tooltip names it ("Search in document", task 085); clicking it
+in an icon button at the header's right end when closed — no tooltip
+(task 110 removed the search's, matching COSMIC Files: the header has
+no room above, so a tooltip lands on the button and steals its hover);
+clicking it
 opens the field in its place, right-aligned and growing left — the
 platform's `TextInput` (it alone carries a leading icon) with the
 symbolic icon inside the field's left end (the pinned
@@ -296,6 +298,13 @@ each lists its task. When a task lands, mark its entry fixed (strikethrough).
    the ⋮, the zoom cluster, the search controls, the properties `×`,
    the mode tabs, and the bookmark-row `×` — carries a tooltip with its
    meaning; iced's default top position, snapped to stay on-screen);
+   then superseded for the search by task 110: the magnifier and the
+   open search's `Aa` `‹` `›` `×` carry no tooltips (COSMIC Files'
+   search is tooltip-free; in the 32 px header a top-positioned
+   tooltip has no room and lands on the button, stealing its hover).
+   The ⋮ and zoom-cluster tooltips left with tasks 099/102; the
+   remaining tooltip-wrapped controls are the properties `×`, the
+   mode tabs, and the bookmark-row `×`.
    button-style side fixed by task 086 (only the Search toggle keeps
    the palette primary/accent; the zoom cluster, the search's `Aa`
    `‹` `›` `×`, and the close/remove `×` controls are neutral

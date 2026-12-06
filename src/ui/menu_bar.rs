@@ -9,8 +9,7 @@
 
 use std::path::Path;
 
-use cosmic::iced::widget::tooltip::Position;
-use cosmic::iced::widget::{Container, Stack, TextInput, text, tooltip};
+use cosmic::iced::widget::{Container, Stack, TextInput, text};
 use cosmic::iced::{Background, Length};
 use cosmic::widget::button::Catalog;
 
@@ -56,40 +55,34 @@ pub fn header_end<'a, M: 'a + 'static + Clone>(
     let mut elements = Vec::new();
     if app.search().is_open() {
         elements.push(search_field(app, on_input));
-        elements.push(cosmic::Element::from(case_toggle(
+        elements.push(case_toggle(
             app.search().case_sensitive(),
             on_case_sensitive,
-        )));
+        ));
         // The result steps and the close are complementary actions, so
-        // they read neutral (not the accent, task 086).
-        elements.push(cosmic::Element::from(tooltip(
+        // they read neutral (not the accent, task 086). They carry no
+        // tooltips (task 110): the header has no room above, so the
+        // tooltip would land on the button and steal its hover.
+        elements.push(cosmic::Element::from(
             cosmic::widget::button::text("‹").on_press(on_step(SearchStep::Previous)),
-            text("Previous result"),
-            Position::Top,
-        )));
-        elements.push(cosmic::Element::from(tooltip(
+        ));
+        elements.push(cosmic::Element::from(
             cosmic::widget::button::text("›").on_press(on_step(SearchStep::Next)),
-            text("Next result"),
-            Position::Top,
-        )));
-        elements.push(cosmic::Element::from(tooltip(
+        ));
+        elements.push(cosmic::Element::from(
             cosmic::widget::button::text("×").on_press(on_toggle()),
-            text("Close search"),
-            Position::Top,
-        )));
+        ));
     } else {
         // The magnifier (task 100; the real icon, task 102): COSMIC
         // Files' search, at the bar's right end — the platform's own
         // symbolic search icon in an icon button, which follows the
         // theme (task 100's U+1F50D stand-in is gone: the platform
-        // now provides the icon itself). It is icon-only, so its
-        // tooltip names it (task 085), and it reads neutral — the
-        // accent is the focused search field, not a button fill (task
-        // 086's "one accent action" rule).
+        // now provides the icon itself). It reads neutral — the accent
+        // is the focused search field, not a button fill (task 086's
+        // "one accent action" rule) — and, like COSMIC Files' own
+        // search, it carries no tooltip (task 110).
         elements.push(cosmic::Element::from(
-            cosmic::widget::button::icon(search_icon())
-                .on_press(on_toggle())
-                .tooltip(SEARCH_ICON_TOOLTIP),
+            cosmic::widget::button::icon(search_icon()).on_press(on_toggle()),
         ));
     }
     elements.push(cosmic::Element::from(jump_field(
@@ -106,18 +99,16 @@ pub fn header_end<'a, M: 'a + 'static + Clone>(
 /// show the state too, but its label is drawn, not a `Text` child, so the
 /// UI tests could not find or press it. The highlight is the pane's
 /// neutral chip, not the accent (task 086), so the Search toggle stays
-/// the view's only accent action. The toggle is icon-only, so its tooltip
-/// names it (task 085).
+/// the view's only accent action. Like the rest of the search's
+/// controls, it carries no tooltip (task 110).
 fn case_toggle<'a, M: 'a + 'static + Clone>(
     case_sensitive: bool,
     on_case_sensitive: impl Fn(bool) -> M + 'a,
-) -> cosmic::iced::widget::tooltip::Tooltip<'a, M, cosmic::Theme, cosmic::Renderer> {
-    tooltip(
+) -> cosmic::Element<'a, M> {
+    cosmic::Element::from(
         cosmic::widget::button::standard(CASE_TOGGLE_LABEL)
             .on_press(on_case_sensitive(!case_sensitive))
             .class(case_toggle_class(case_sensitive)),
-        text(CASE_TOGGLE_TOOLTIP),
-        Position::Top,
     )
 }
 
@@ -329,10 +320,6 @@ const SEARCH_ICON_X: f32 = 16.0;
 /// The open field's left padding (task 106): reserves the space the
 /// overlaid magnifier occupies, so the typed text begins to its right.
 const SEARCH_TEXT_LEFT_PADDING: f32 = 48.0;
-/// The magnifier button's tooltip (task 085): the button is icon-only,
-/// so the tooltip names it.
-const SEARCH_ICON_TOOLTIP: &str = "Search in document";
-
 /// The header's search icon (task 102): the symbolic XDG icon named
 /// `SEARCH_ICON_NAME` — the lookup follows the active icon theme, so
 /// the icon's ink is the theme's, not ours.
@@ -347,9 +334,6 @@ const SEARCH_PLACEHOLDER: &str = "Search…";
 /// The search's match-case toggle's label (task 071): highlighted while
 /// matching distinguishes case.
 const CASE_TOGGLE_LABEL: &str = "Aa";
-/// The toggle's tooltip (task 085): the "Aa" is icon-only, so the
-/// tooltip names it.
-const CASE_TOGGLE_TOOLTIP: &str = "Toggle case sensitivity";
 /// The jump-to-page field's width (task 060): wide enough for
 /// `"current / total"` at a realistic total.
 const JUMP_FIELD_WIDTH: Length = Length::Fixed(120.0);

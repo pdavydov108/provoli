@@ -2779,22 +2779,23 @@ fn remove_temp_files_prefixed(prefix: &str) {
 /// wrapper is transparent to the harness's find-by-text mechanism — in
 /// each state the control exists in, it is found by its glyph, and it
 /// stays found while its tooltip is open (the tooltip neither replaces
-/// nor swallows the control).
+/// nor swallows the control). Task 110 dropped the search's tooltips
+/// (the magnifier, the "Aa" toggle, the step and close buttons), so the
+/// search's controls are no longer listed here.
 #[ignore = "simulator suite on cosmic: task 104"]
 #[test]
 fn icon_controls_stay_findable_through_their_tooltips() {
     const LEAVE_AT: cosmic::iced::Point = cosmic::iced::Point::new(500.0, 400.0);
 
-    // Closed bar + mode tabs (the empty app). Task 099 removed the ⋮
-    // trigger (now the plain "File" label, no tooltip) and the zoom
-    // buttons (now rows in the "File" menu, not bar controls), and task
-    // 100 made the "Search" button the magnifier icon (still
-    // tooltip-wrapped, now found by its glyph), so the tooltip-wrapped
-    // bar controls are the magnifier and the mode tabs.
+    // Mode tabs (the empty app). Task 099 removed the ⋮ trigger (now
+    // the plain "File" label, no tooltip) and the zoom buttons (now
+    // rows in the "File" menu, not bar controls), and task 110 dropped
+    // the search's tooltips — so the only tooltip-wrapped header
+    // controls are the mode tabs.
     {
         let app = App::new();
         let mut sim = harness::view_simulator(&app);
-        for control in ["\u{1F50D}", "▦", "★", "☰"] {
+        for control in ["▦", "★", "☰"] {
             hover_over(&mut sim, control, LEAVE_AT);
             assert!(
                 sim.find(control).is_ok(),
@@ -2803,22 +2804,10 @@ fn icon_controls_stay_findable_through_their_tooltips() {
         }
     }
 
-    // The open search's controls, the bookmark row's ×, and the
-    // properties panel's × (a document is needed for all three).
+    // The bookmark row's × and the properties panel's × (a document is
+    // needed for both).
     let mut harness = harness::Harness::boot("sample.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
-
-    let _task = app::update(&mut harness.app, Message::SearchToggled);
-    {
-        let mut sim = harness::view_simulator(&harness.app);
-        for control in ["Aa", "‹", "›", "×"] {
-            hover_over(&mut sim, control, LEAVE_AT);
-            assert!(
-                sim.find(control).is_ok(),
-                "{control} stays findable through its tooltip"
-            );
-        }
-    }
 
     press_bookmarks_tab(&mut harness.app);
     press_add_bookmark(&mut harness.app);
