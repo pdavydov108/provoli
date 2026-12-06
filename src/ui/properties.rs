@@ -28,8 +28,8 @@ use crate::core::properties::Properties;
 /// The document-properties popup: `content` wrapped so that, while
 /// `properties` is `Some`, the read-only panel is shown above it.
 /// `on_close` is reported by every press while the panel is open; the
-/// message is pre-built at view time, as iced 0.14's `on_press` takes
-/// it.
+/// message is pre-built at view time, as the vendored iced's `on_press`
+/// takes it.
 pub fn popup<'a, M: 'a + Clone>(
     content: cosmic::Element<'a, M>,
     properties: Option<&'a Properties>,
@@ -447,8 +447,8 @@ const PANEL_WIDTH: f32 = 360.0;
 fn panel_padding() -> f32 {
     cosmic::theme::spacing().space_xs as f32
 }
-/// The panel's background: lighter than the bar, so the panel reads as
-/// floating above it.
+/// The panel's background: one step lighter than the pane, so the panel
+/// reads as floating above it.
 const PANEL_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
 /// A row's label width: enough for "File size" at the label size.
 const LABEL_WIDTH: f32 = 90.0;

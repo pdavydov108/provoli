@@ -59,9 +59,10 @@ values reach the widgets through the platform:
 - **The built-in fallback:** while the system theme is absent,
   cosmic-theme's own dark defaults apply.
 The app stays dark regardless (always-dark, task 080's decision —
-following the system light mode is a possible follow-up). `src/ui/theme.rs`
-is now just the `spacing()` accessor the density-driven values read
-the active theme's scale through (task 101).
+following the system light mode is a possible follow-up). The
+density-driven values read the active theme's scale through
+`cosmic::theme::spacing()` directly (task 119 deleted the old
+`src/ui/theme.rs` accessor module).
 
 **Button style — one accent action per view (task 086, task 100,
 task 102):** the theme primary (the system accent) is reserved for the

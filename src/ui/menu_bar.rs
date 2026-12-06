@@ -275,9 +275,9 @@ const SEARCH_FIELD_TEXT_SIZE: f32 = 14.0;
 /// (task 111: the total is plain text, impossible to type over). The
 /// input's value is `app.jump_field_text()` — what the user is typing,
 /// else the mirrored current page — and `on_submit` is built from that
-/// same value: iced 0.14's `on_submit` takes a pre-built message, so the
-/// closure captures the displayed text at build time. `header_end`
-/// builds it only while a document is open (`total` from
+/// same value: the vendored iced's `on_submit` takes a pre-built
+/// message, so the closure captures the displayed text at build time.
+/// `header_end` builds it only while a document is open (`total` from
 /// `app.page_total()`, task 114); without one the header's right end
 /// is just the magnifier.
 fn jump_field<'a, M: 'a + Clone>(

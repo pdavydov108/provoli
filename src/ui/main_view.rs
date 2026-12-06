@@ -80,7 +80,7 @@ pub fn main_view<'a, M: 'a>(
     // overlays — the layers capture no events, so the wheel and presses
     // still reach the scrollable below (iced dispatches events to the
     // whole tree; a text captures nothing). The fill layers do the
-    // positioning: 0.14 has no element alignment.
+    // positioning: the vendored iced has no element alignment.
     let hint = (!has_document).then(|| empty_hint().into());
     let counter = search_counter(search).map(|counter| {
         Column::new()
@@ -118,9 +118,10 @@ fn search_counter<'a, M: 'a>(search: &'a SearchState) -> Option<cosmic::Element<
     )
 }
 
-/// The counter's fill: lighter than the pane, so it reads as floating
-/// above it (the properties popup's panel, task 066).
-const COUNTER_COLOR: cosmic::iced::Color = cosmic::iced::Color::from_rgb8(0x3a, 0x3a, 0x3a);
+/// The counter's fill: the pane's neutral chip — `HIGHLIGHT_COLOR`, one
+/// step lighter than the pane, so it reads as floating above it (the
+/// properties popup's panel, task 066).
+const COUNTER_COLOR: cosmic::iced::Color = super::HIGHLIGHT_COLOR;
 /// The counter's text size.
 const COUNTER_TEXT_SIZE: f32 = 14.0;
 /// The counter's padding (task 098): the theme's `space_xxs`.

@@ -1,4 +1,6 @@
-//! PDF processing core, separated from the UI.
+//! The app's core: pdf processing (bookmarks, open, properties,
+//! render, search) plus app persistence (recents, state,
+//! user_bookmarks), separated from the UI.
 //!
 //! The core never references UI types; the UI calls core functions.
 

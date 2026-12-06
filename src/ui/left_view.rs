@@ -263,8 +263,11 @@ fn mode_tab<'a, M: 'a + Clone>(
     // task 088: the glyph's line box is centered in a fill-size container
     // (the button's content) — and pushed by the mode's ink nudge, so
     // the ink (which the providing fonts draw off-center in the line
-    // box) reads centered in the button. The `id` marks that zone for
-    // the bounds test (the button itself carries no id in iced 0.14).
+    // box) reads centered in the button. The `id` sits on that inner
+    // `Container` for the bounds test: the fork's `Button::id` is not
+    // surfaced to the operations (`Button::operate` reports only
+    // `container(None, …)`), so a button id would be invisible to the
+    // simulator's find.
     let nudge = tab_ink_nudge(mode);
     let padding = if nudge >= 0.0 {
         // lift the line box: bottom padding shrinks the content from

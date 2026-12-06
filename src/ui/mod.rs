@@ -1899,8 +1899,9 @@ pub(crate) fn parse_jump_page(text: &str) -> Option<usize> {
 pub(crate) const PANE_COLOR: Color = Color::from_rgb8(0x24, 0x24, 0x24);
 /// The pane's highlight fill: brighter than the pane, so a highlighted
 /// element reads as a chip. Shared by the current page's number chip
-/// (task 061), the active mode tab (task 069), and the search's engaged
-/// "Aa" toggle (task 086), so the pane's highlights read consistently.
+/// (task 061), the active mode tab (task 069), the search's result
+/// counter (task 067), and the search's engaged "Aa" toggle (task 086),
+/// so the pane's highlights read consistently.
 pub(crate) const HIGHLIGHT_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
 /// The main pane's render scale when a document loads (task 059, 1.0 =
 /// 72 dpi): `App::new`'s default and `App::load`'s placeholders.
@@ -1943,9 +1944,9 @@ pub(crate) const THUMBNAIL_SPACING: u32 = 10;
 /// (task 061).
 pub(crate) const THUMBNAIL_NUMBER_GAP: f32 = 2.0;
 /// The exact layout height of the page-number line under each thumbnail
-/// (task 061): the number's fixed height — 0.14's `layout::sized`
-/// resolves a fixed `Length` exactly, regardless of the font's line
-/// height, so `pane_geometry` can count it per entry.
+/// (task 061): the number's fixed height — the vendored iced's
+/// `layout::sized` resolves a fixed `Length` exactly, regardless of the
+/// font's line height, so `pane_geometry` can count it per entry.
 pub(crate) const THUMBNAIL_NUMBER_HEIGHT: f32 = 14.0;
 /// Vertical gap between entries in the left pane's bookmark list
 /// (task 098): the theme's `space_xxxs` — the density's smallest gap.
