@@ -440,13 +440,13 @@ const CLOSE_TOOLTIP: &str = "Close document properties";
 /// The gap between the panel's header and its first row (task 082,
 /// 098): the theme's `space_xs`.
 fn header_spacing() -> f32 {
-    super::theme::spacing().space_xs as f32
+    cosmic::theme::spacing().space_xs as f32
 }
 /// The panel's width.
 const PANEL_WIDTH: f32 = 360.0;
 /// The panel's content padding (task 098): the theme's `space_xs`.
 fn panel_padding() -> f32 {
-    super::theme::spacing().space_xs as f32
+    cosmic::theme::spacing().space_xs as f32
 }
 /// The panel's background: lighter than the bar, so the panel reads as
 /// floating above it.
@@ -458,7 +458,7 @@ const LABEL_SIZE: f32 = 14.0;
 /// A row's spacing (task 098): the theme's `space_xxxs` — the
 /// density's smallest gap.
 fn row_spacing() -> f32 {
-    super::theme::spacing().space_xxxs as f32
+    cosmic::theme::spacing().space_xxxs as f32
 }
 
 #[cfg(test)]

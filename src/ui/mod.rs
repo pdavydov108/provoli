@@ -4,7 +4,6 @@ mod left_view;
 mod main_view;
 pub(crate) mod menu_bar;
 pub(crate) mod properties;
-pub mod theme;
 
 pub use left_view::{
     bookmark_edit_field_id, current_thumbnail_number_id, tab_button_id, tab_ink_nudge,
@@ -1981,7 +1980,7 @@ pub(crate) const THUMBNAIL_NUMBER_HEIGHT: f32 = 14.0;
 /// Vertical gap between entries in the left pane's bookmark list
 /// (task 098): the theme's `space_xxxs` — the density's smallest gap.
 pub(crate) fn bookmark_spacing() -> f32 {
-    theme::spacing().space_xxxs as f32
+    cosmic::theme::spacing().space_xxxs as f32
 }
 /// The window within which two presses on the same user bookmark row
 /// read as a double-click (task 094): iced 0.14 has no double-click

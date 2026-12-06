@@ -192,7 +192,7 @@ fn search_field<'a, M: 'a + 'static + Clone>(
     app: &'a App,
     on_input: impl Fn(String) -> M + 'a,
 ) -> cosmic::Element<'a, M> {
-    let spacing = f32::from(cosmic::theme::active().cosmic().space_xxs());
+    let spacing = cosmic::theme::spacing().space_xxs as f32;
     let field = cosmic::widget::text_input::TextInput::new("", app.search().query())
         .font(cosmic::font::default())
         .padding(cosmic::iced::Padding {
@@ -377,7 +377,7 @@ const JUMP_INPUT_WIDTH: Length = Length::Fixed(40.0);
 /// smallest gap, as every other 4 px gap in the app (task 098's
 /// density contract); the suffix's leading space adds a little more.
 fn jump_suffix_spacing() -> f32 {
-    super::theme::spacing().space_xxxs as f32
+    cosmic::theme::spacing().space_xxxs as f32
 }
 /// The suffix's top padding (task 111; task 113): the bare `Text`'s
 /// ink rides the baseline, so without it the `" / total"` sits ~5 px

@@ -61,12 +61,12 @@ const TAB_HEIGHT: f32 = 28.0;
 /// The spacing between the mode tabs (task 069, 098): the theme's
 /// `space_xxxs` — the density's smallest gap.
 fn tab_spacing() -> f32 {
-    super::theme::spacing().space_xxxs as f32
+    cosmic::theme::spacing().space_xxxs as f32
 }
 /// The spacing between the tabs row and the pane's content (task 069,
 /// 098): the theme's `space_xxs`.
 fn tab_content_spacing() -> f32 {
-    super::theme::spacing().space_xxs as f32
+    cosmic::theme::spacing().space_xxs as f32
 }
 /// The mode tabs' glyph size (task 069).
 const TAB_GLYPH_SIZE: f32 = 16.0;

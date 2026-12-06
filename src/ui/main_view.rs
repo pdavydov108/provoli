@@ -125,7 +125,7 @@ const COUNTER_COLOR: cosmic::iced::Color = cosmic::iced::Color::from_rgb8(0x3a, 
 const COUNTER_TEXT_SIZE: f32 = 14.0;
 /// The counter's padding (task 098): the theme's `space_xxs`.
 fn counter_padding() -> f32 {
-    super::theme::spacing().space_xxs as f32
+    cosmic::theme::spacing().space_xxs as f32
 }
 
 /// The empty-state hint (task 081): the muted note centered in the main
