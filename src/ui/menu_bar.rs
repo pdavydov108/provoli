@@ -13,7 +13,7 @@ use cosmic::iced::widget::{Container, Row, Stack, TextInput, text};
 use cosmic::iced::{Background, Length};
 use cosmic::widget::button::Catalog;
 
-use super::{App, HIGHLIGHT_COLOR, SearchStep};
+use super::{App, HIGHLIGHT_COLOR, SearchStep, frost_aware};
 
 /// The [`Id`](cosmic::iced::widget::Id) of the search field, used to command a
 /// focus when the search opens.
@@ -138,22 +138,22 @@ fn case_toggle_class(case_sensitive: bool) -> cosmic::theme::Button {
     cosmic::theme::Button::Custom {
         active: Box::new(|focused, theme| {
             let mut style = theme.active(focused, false, &cosmic::theme::Button::Standard);
-            case_toggle_highlight(&mut style);
+            case_toggle_highlight(theme, &mut style);
             style
         }),
         disabled: Box::new(|theme| {
             let mut style = theme.disabled(&cosmic::theme::Button::Standard);
-            case_toggle_highlight(&mut style);
+            case_toggle_highlight(theme, &mut style);
             style
         }),
         hovered: Box::new(|focused, theme| {
             let mut style = theme.hovered(focused, false, &cosmic::theme::Button::Standard);
-            case_toggle_highlight(&mut style);
+            case_toggle_highlight(theme, &mut style);
             style
         }),
         pressed: Box::new(|focused, theme| {
             let mut style = theme.pressed(focused, false, &cosmic::theme::Button::Standard);
-            case_toggle_highlight(&mut style);
+            case_toggle_highlight(theme, &mut style);
             style
         }),
     }
@@ -161,9 +161,10 @@ fn case_toggle_class(case_sensitive: bool) -> cosmic::theme::Button {
 
 /// The "Aa" toggle's on-state highlight: the pane's neutral chip as
 /// the button's fill (the highlight is `Some`, overriding the
-/// standard class's own fill).
-fn case_toggle_highlight(style: &mut cosmic::widget::button::Style) {
-    style.background = Some(Background::Color(HIGHLIGHT_COLOR));
+/// standard class's own fill). The fill is frost-aware (task 127):
+/// the toggle sits in the header, so it frosts with the theme chrome.
+fn case_toggle_highlight(theme: &cosmic::theme::Theme, style: &mut cosmic::widget::button::Style) {
+    style.background = Some(Background::Color(frost_aware(theme, HIGHLIGHT_COLOR)));
 }
 
 /// The open search's field (task 100; the icon follows the theme,

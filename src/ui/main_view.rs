@@ -18,7 +18,10 @@ use cosmic::iced::{Alignment, ContentFit, Event, Point, Rectangle, Size, Vector}
 
 use crate::core::search::Match;
 
-use super::{PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_container};
+use super::{
+    PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_container,
+    pane_container_opaque,
+};
 
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.
@@ -199,7 +202,9 @@ fn pending_page<'a, M: 'a>(
     .height(height)
     .center_x(Length::Fill)
     .center_y(height)
-    .class(pane_container(PENDING_PAGE_COLOR))
+    // Opaque (task 127): the placeholder stands in for the (opaque)
+    // page, so it does not frost with the pane around it.
+    .class(pane_container_opaque(PENDING_PAGE_COLOR))
 }
 
 /// The main pane's Ctrl+wheel zoom wrapper (task 059), around the pane's

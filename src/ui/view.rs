@@ -135,9 +135,42 @@ pub(crate) fn pane_style(color: Color) -> container::Style {
 
 /// The pane's container class (task 101): the cosmic theme styles its
 /// containers through a class, not a style function, so the pane's flat
-/// background wraps `pane_style` in the class's `Custom` variant.
+/// background wraps `pane_style` in the class's `Custom` variant. The
+/// fill is frost-aware (task 127): while the theme's frost is on, the
+/// surface draws at the theme's frost alpha, so the compositor's blur
+/// shows through it.
 pub(crate) fn pane_container(color: Color) -> cosmic::theme::Container<'static> {
+    cosmic::theme::Container::custom(move |theme| pane_style(frost_aware(theme, color)))
+}
+
+/// The pane's container class, opaque no matter the theme's frost
+/// (task 127): for the content stand-ins — the pending page and
+/// thumbnail placeholders — which stand in for the (opaque) page and
+/// thumbnail, so the compositor's blur must not show through them.
+pub(crate) fn pane_container_opaque(color: Color) -> cosmic::theme::Container<'static> {
     cosmic::theme::Container::custom(move |_theme| pane_style(color))
+}
+
+/// A hand-rolled surface color under the given theme (task 127): while
+/// the theme's frost is on, the color's alpha becomes the theme's frost
+/// alpha — the same alpha the theme puts on its own frosted backgrounds
+/// (`cosmic.background(true).base`, derived from the theme's
+/// `alpha_map`) — so the compositor's blur shows through the surface;
+/// the hue stays, the palette is ours. While the frost is off the color
+/// is untouched, so the frost-off rendering is byte-identical to
+/// before. The class closures receive the live theme, so a runtime
+/// frost flip re-styles the surfaces without any app-side caching.
+pub(crate) fn frost_aware(theme: &cosmic::theme::Theme, color: Color) -> Color {
+    if theme.transparent {
+        // The fork's `Color` has no `with_alpha`: a struct update keeps
+        // the hue, replaces the alpha.
+        Color {
+            a: theme.cosmic().background(true).base.alpha,
+            ..color
+        }
+    } else {
+        color
+    }
 }
 
 /// Background color of the side and main panes.
@@ -159,4 +192,81 @@ const PANE_ROW_SPACING: f32 = 10.0;
 /// (task 098): the theme's `space_xxxs` — the density's smallest gap.
 pub(crate) fn bookmark_spacing() -> f32 {
     cosmic::theme::spacing().space_xxxs as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A theme with the runtime frost flag on — the flag the
+    /// compositor's `BlurEnabled` action flips on the live theme.
+    fn frosted_theme() -> cosmic::theme::Theme {
+        cosmic::theme::Theme {
+            transparent: true,
+            ..cosmic::theme::Theme::dark()
+        }
+    }
+
+    /// The pane class's style under a theme: the class always is the
+    /// `Custom` variant, whose closure is the pane's appearance —
+    /// calling it with a constructed theme is how the tests read the
+    /// surface color (the color object is the assertion target, per
+    /// task 127's test plan).
+    fn style_of(
+        class: &cosmic::theme::Container,
+        theme: &cosmic::theme::Theme,
+    ) -> container::Style {
+        match class {
+            cosmic::theme::Container::Custom(style) => style(theme),
+            _ => panic!("the pane's class is the Custom variant"),
+        }
+    }
+
+    fn pane_style_of(theme: &cosmic::theme::Theme, color: Color) -> container::Style {
+        style_of(&pane_container(color), theme)
+    }
+
+    #[test]
+    fn frost_aware_is_identity_while_the_frost_is_off() {
+        let theme = cosmic::theme::Theme::dark();
+        assert_eq!(frost_aware(&theme, PANE_COLOR), PANE_COLOR);
+    }
+
+    #[test]
+    fn frost_aware_keeps_the_hue_and_takes_the_theme_alpha() {
+        let theme = frosted_theme();
+        let frosted = frost_aware(&theme, PANE_COLOR);
+        assert_eq!(
+            (frosted.r, frosted.g, frosted.b),
+            (PANE_COLOR.r, PANE_COLOR.g, PANE_COLOR.b)
+        );
+        assert_eq!(frosted.a, theme.cosmic().background(true).base.alpha);
+    }
+
+    #[test]
+    fn the_pane_stays_opaque_while_the_frost_is_off() {
+        let style = pane_style_of(&cosmic::theme::Theme::dark(), PANE_COLOR);
+        assert_eq!(style.background, Some(Background::Color(PANE_COLOR)));
+    }
+
+    #[test]
+    fn the_pane_carries_the_frost_alpha_while_the_frost_is_on() {
+        let theme = frosted_theme();
+        let style = pane_style_of(&theme, PANE_COLOR);
+        let expected = Color {
+            a: theme.cosmic().background(true).base.alpha,
+            ..PANE_COLOR
+        };
+        assert_eq!(style.background, Some(Background::Color(expected)));
+    }
+
+    #[test]
+    fn the_opaque_pane_ignores_the_frost() {
+        // The content stand-ins (the pending page/thumbnail
+        // placeholders) must not frost, even while the theme's frost is
+        // on: they stand in for the opaque page/thumbnail.
+        let theme = frosted_theme();
+        let style = style_of(&pane_container_opaque(PANE_COLOR), &theme);
+        assert_eq!(style.background, Some(Background::Color(PANE_COLOR)));
+    }
 }

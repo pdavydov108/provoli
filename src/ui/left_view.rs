@@ -29,7 +29,7 @@ use cosmic::iced::{Event, Rectangle};
 
 use super::{
     LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
-    ThumbnailState, bookmark_spacing, pane_container,
+    ThumbnailState, bookmark_spacing, frost_aware, pane_container, pane_container_opaque,
 };
 
 /// The fill of a pending thumbnail's loading indicator: the same light
@@ -327,10 +327,12 @@ fn tab_tooltip(tab: LeftMode) -> &'static str {
 /// style — no fill, the muted glyph (task 080): the default style's
 /// black text is invisible on the dark pane, and the default theme's
 /// accent would read louder than the active tab.
-fn tab_style(active: bool) -> ButtonStyle {
+fn tab_style(theme: &cosmic::theme::Theme, active: bool) -> ButtonStyle {
     if active {
         ButtonStyle {
-            background: Some(Background::Color(TAB_ACTIVE_COLOR)),
+            // The active tab's fill is frost-aware (task 127): the
+            // tab sits on the pane, so it frosts with it.
+            background: Some(Background::Color(frost_aware(theme, TAB_ACTIVE_COLOR))),
             text_color: TAB_ACTIVE_TEXT_COLOR,
             ..ButtonStyle::default()
         }
@@ -347,7 +349,8 @@ fn tab_style(active: bool) -> ButtonStyle {
 /// variant, with the same style for every state — the tab is
 /// unpressable-looking, its only state is active or not.
 fn tab_class(active: bool) -> cosmic::theme::iced::Button {
-    cosmic::theme::iced::Button::Custom(Box::new(move |_, _| tab_style(active)))
+    // The closure's theme drives the active tab's frost (task 127).
+    cosmic::theme::iced::Button::Custom(Box::new(move |theme, _| tab_style(theme, active)))
 }
 
 /// One bookmark entry: its title on the left, and the page it points to,
@@ -736,7 +739,9 @@ fn thumbnail_element<'a, M: 'a + Clone>(
                 .height(height)
                 .center_x(width)
                 .center_y(height)
-                .class(pane_container(PENDING_THUMBNAIL_COLOR))
+                // Opaque (task 127): the placeholder stands in for the
+                // (opaque) thumbnail, so it does not frost.
+                .class(pane_container_opaque(PENDING_THUMBNAIL_COLOR))
                 .into()
         }
     };

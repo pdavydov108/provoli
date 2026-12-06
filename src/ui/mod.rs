@@ -27,4 +27,7 @@ pub(crate) use state::{
 // re-export exists only there.
 #[cfg(test)]
 pub(crate) use state::{DEFAULT_LEFT_PANE_WIDTH, DEFAULT_ZOOM, MAX_ZOOM, page_sizes};
-pub(crate) use view::{HIGHLIGHT_COLOR, PANE_COLOR, bookmark_spacing, pane_container};
+pub(crate) use view::{
+    HIGHLIGHT_COLOR, PANE_COLOR, bookmark_spacing, frost_aware, pane_container,
+    pane_container_opaque,
+};

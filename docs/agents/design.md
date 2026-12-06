@@ -41,6 +41,26 @@ All surfaces are neutral grays. Values and their defining constants:
 | `TAB_ACTIVE_TEXT_COLOR` | `#e0e0e0` (alias of the above) | Active mode-tab glyph | `src/ui/left_view.rs` |
 | `HIGHLIGHT_COLOR` (search) | `rgba(255, 255, 0, 0.5)` | Search match highlights, main pane (a private const of the same name, distinct from the pane's gray chip above) | `src/ui/main_view.rs` |
 
+**Frost (task 127):** while the live theme's frost is on
+(`cosmic::theme::Theme::transparent` — the compositor's blur, flipped at
+runtime by `Action::BlurEnabled`), the hand-rolled gray surfaces draw at
+the theme's frost alpha — the alpha the theme puts on its own frosted
+backgrounds (`cosmic.background(true).base`, derived from the theme's
+`alpha_map`; ≈ 0.76 on COSMIC's Medium preset) — so the compositor's
+blur shows through them; the hues above are unchanged. Frosted:
+`PANE_COLOR` (both panes, incl. the main pane's background around the
+pages), `COUNTER_COLOR`, `PANEL_COLOR`, `CURRENT_THUMBNAIL_CHIP_COLOR`,
+`TAB_ACTIVE_COLOR`, and `HIGHLIGHT_COLOR`'s chip uses (the `Aa` toggle).
+Still opaque: `PENDING_PAGE_COLOR` / `PENDING_THUMBNAIL_COLOR` (they
+stand in for page/thumbnail *content*, not chrome — built with
+`pane_container_opaque`, which never applies the frost) and the yellow
+search highlight (on the page). Mechanism: each surface's theme-class
+closure receives the live theme at styling time (`frost_aware`,
+`src/ui/view.rs`), so a runtime frost flip re-styles the surfaces with no
+app-side caching; with the frost off the rendering is byte-identical to
+before. The `⋮` dropdown is the theme's own `responsive_menu_bar`
+(task 101) — theme chrome, not a hand-rolled surface.
+
 **Chrome — the COSMIC theme (task 080; task 101):** the app runs on
 libcosmic's own theme: `cosmic::theme::Theme::system_dark()` set from
 `Settings` at boot, process-global, so the window background, all
