@@ -441,10 +441,14 @@ fn user_bookmark_order(bookmarks: &[crate::core::user_bookmarks::UserBookmark]) 
 }
 
 /// The Bookmarks mode's add button (task 070): a press records the
-/// current page as a bookmark with the default title.
+/// current page as a bookmark with the default title. A bookmark add
+/// is a routine action, so it reads neutral (secondary), not the
+/// accent (task 086: the accent stays with the view's one accent
+/// action, the focused search field), matching the rows' remove ×.
 fn add_bookmark_button<'a, M>(on_press: M) -> Button<'a, M, cosmic::Theme, cosmic::Renderer> {
     Button::new(text("+ Add current page"))
         .on_press(on_press)
+        .class(cosmic::theme::iced::Button::Secondary)
         .width(Length::Fill)
 }
 

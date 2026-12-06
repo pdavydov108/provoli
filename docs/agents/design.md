@@ -65,15 +65,15 @@ density-driven values read the active theme's scale through
 `src/ui/theme.rs` accessor module).
 
 **Button style — one accent action per view (task 086, task 100,
-task 102):** the theme primary (the system accent) is reserved for the
-view's single main action. Task 100 made it the **focused search
-field's outline** (the theme's focused text-input border — the
-platform `TextInput`'s default class, task 102), not a button
-fill: every header button — the closed-header magnifier, the
+task 102, task 125):** the theme primary (the system accent) is
+reserved for the view's single main action. Task 100 made it the
+**focused search field's outline** (the theme's focused text-input
+border — the platform `TextInput`'s default class, task 102), not a
+button fill: every header button — the closed-header magnifier, the
 search's `Aa` `‹` `›` `×` — and the close/remove `×` controls (the
-properties panel, the bookmark rows) use the cosmic standard
-button (a neutral fill derived from the background, never the
-accent). The
+properties panel, the bookmark rows) plus the bookmarks' add button
+(task 125) use the cosmic standard button (a neutral fill derived
+from the background, never the accent). The
 search's `Aa` keeps its on/off signal without the accent: case-matching
 on carries the pane's neutral `HIGHLIGHT_COLOR` chip, off is plain
 standard.
