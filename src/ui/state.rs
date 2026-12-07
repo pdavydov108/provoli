@@ -148,6 +148,13 @@ pub struct App {
     /// document's layout and restored on open; the view applies it as the
     /// pane split's ratio (task 064).
     left_width: f32,
+    /// Whether the left pane is visible (task 128): persisted with each
+    /// document's layout and restored on open; while `false` the pane
+    /// split holds the main pane alone, and the header's toggle shows
+    /// the pane-hidden icon. `left_width`, the active mode, and the
+    /// per-mode offsets are untouched by the toggle, so the pane comes
+    /// back unchanged.
+    left_visible: bool,
     /// The pane split the two panes are laid out with (task 064): a single
     /// vertical split, whose ratio `left_width` is converted to. Owned here
     /// (not rebuilt per frame) so iced keeps its state — the divider drag,
@@ -475,6 +482,7 @@ impl App {
             window_layout: crate::core::state::WindowLayout::default(),
             dirty: false,
             left_width: DEFAULT_LEFT_PANE_WIDTH,
+            left_visible: true,
             pane_state: build_pane_state(left_width_ratio(DEFAULT_LEFT_PANE_WIDTH)),
         }
     }
@@ -523,9 +531,9 @@ impl App {
         // Restore the incoming document's stored layout, then record its live
         // layout under its path: the debounced save persists it.
         self.apply_stored_layout(path);
-        // The pane split is rebuilt to the restored left width (task 064); the
-        // reset above had defaulted it.
-        self.pane_state = build_pane_state(left_width_ratio(self.left_width));
+        // The pane split is rebuilt to the restored layout (task 064,
+        // 128); the reset above had defaulted it.
+        self.pane_state = pane_state_for(self.left_visible, self.left_width);
         self.store_current_layout();
         // The map changed (a new entry at least): persist on the next tick.
         self.dirty = true;
@@ -537,10 +545,11 @@ impl App {
 
     /// Restore the stored layout of the document at `path` (task 063): its
     /// zoom is applied to the main pane (clamped to the zoom range, so a
-    /// hand-edited file cannot name an out-of-range scale), and its
+    /// hand-edited file cannot name an out-of-range scale), its
     /// left-width is applied to the pane split (task 064, clamped to the
     /// pane's range the same way, so a hand-edited file cannot collapse the
-    /// pane or consume the window). A path that is not valid UTF-8, or a
+    /// pane or consume the window), and its left-pane visibility (task
+    /// 128) is applied as is. A path that is not valid UTF-8, or a
     /// document with no stored entry, leaves the defaults in place.
     fn apply_stored_layout(&mut self, path: &Path) {
         let Some(key) = path.to_str() else {
@@ -554,14 +563,16 @@ impl App {
             MIN_LEFT_PANE_WIDTH,
             LEFT_WIDTH_REFERENCE - MIN_LEFT_PANE_WIDTH,
         );
+        self.left_visible = layout.left_visible;
     }
 
     /// The current document's live layout (task 063): the main pane's zoom
-    /// and the left pane's width.
+    /// and the left pane's width and visibility (task 128).
     fn current_doc_layout(&self) -> crate::core::state::DocLayout {
         crate::core::state::DocLayout {
             left_width: self.left_width,
             zoom: self.zoom,
+            left_visible: self.left_visible,
         }
     }
 
@@ -973,6 +984,79 @@ impl App {
         let width = event.ratio * LEFT_WIDTH_REFERENCE;
         self.pane_state.resize(event.split, left_width_ratio(width));
         self.set_left_width(width);
+    }
+
+    /// Whether the left pane is visible (task 128): the header's toggle
+    /// shows the pane's icon by it, and while `false` the pane split
+    /// holds the main pane alone.
+    pub fn left_visible(&self) -> bool {
+        self.left_visible
+    }
+
+    /// The user pressed the header's left-pane toggle (task 128): hide
+    /// the pane, or show it again.
+    ///
+    /// Hiding collapses the pane split to the main pane alone, which
+    /// fills the row; the divider is gone with the split, so no resize
+    /// can reach `left_width`, and the active mode and the per-mode
+    /// offsets are untouched — the pane comes back unchanged. An
+    /// in-flight left scroll command is dropped with its mark: its
+    /// scrollable is gone, so its confirmation can never arrive, and a
+    /// mark left behind would swallow the user's next scroll. Nothing is
+    /// commanded: the main pane's own state survives the collapse (the
+    /// grid's diff keeps its subtree), so it keeps its offset.
+    ///
+    /// Showing rebuilds the split at the stored `left_width`, and
+    /// commands what the rebuild loses: the grid's diff drops the main
+    /// pane's subtree when the second pane re-enters, so the main
+    /// scrollable is commanded back to the offset it last reported
+    /// (settled with iced's own formula, so the command lands where the
+    /// pane settles); and the left pane returns the way a switch to its
+    /// active mode does (task 069) — the previews recenter on the
+    /// current page (task 019), the other modes restore their
+    /// remembered offset. Returns the commands the toggle implies —
+    /// `None` on a hide, and on a show that commands nothing (no
+    /// document loaded, and no main report to restore).
+    pub fn toggle_left_pane(&mut self) -> Option<Vec<(cosmic::iced::widget::Id, f32)>> {
+        if self.left_visible {
+            self.left_visible = false;
+            self.pane_state = pane_state_for(self.left_visible, self.left_width);
+            self.pending_left_scroll = None;
+            self.mark_layout_dirty();
+            return None;
+        }
+        self.left_visible = true;
+        self.pane_state = pane_state_for(self.left_visible, self.left_width);
+        self.mark_layout_dirty();
+        let mut commands = Vec::new();
+        match self.left_mode {
+            // The previews recenter on the current page (task 019), as
+            // a switch to them does — with its mark, so the
+            // confirmation is not mistaken for a user scroll.
+            LeftMode::Pages => {
+                if let Some(offset) = self.center_on(Pane::Left, self.current_page) {
+                    self.mark_left_command(offset);
+                    commands.push((LeftMode::Pages.id(), offset));
+                }
+            }
+            // The other modes restore their remembered offset (task
+            // 069), as a switch to them does — no mark: a report while
+            // the pane shows another mode is ignored by the sync logic.
+            mode => commands.push((mode.id(), self.left_offset(mode))),
+        }
+        // The main pane's subtree was rebuilt at offset 0: command it
+        // back to where the user left it, settled to the range iced
+        // clamps the command to. No report yet means the pane never
+        // moved from the top: nothing to restore.
+        if let Some(viewport) = self.viewport(Pane::Main) {
+            let offset = self.settled_offset(Pane::Main, self.last_main_offset, viewport);
+            commands.push((Pane::Main.id(), offset));
+        }
+        if commands.is_empty() {
+            None
+        } else {
+            Some(commands)
+        }
     }
 
     /// What the left pane shows.
@@ -1745,6 +1829,17 @@ fn build_pane_state(ratio: f32) -> pane_grid::State<Pane> {
     })
 }
 
+/// The pane split the app's left layout lays out with (task 064, 128):
+/// the split at `left_width`'s ratio while the pane is visible, the
+/// main pane alone while it is hidden.
+fn pane_state_for(left_visible: bool, left_width: f32) -> pane_grid::State<Pane> {
+    if left_visible {
+        build_pane_state(left_width_ratio(left_width))
+    } else {
+        pane_grid::State::with_configuration(pane_grid::Configuration::Pane(Pane::Main))
+    }
+}
+
 /// The (width, height) in pixels of every page at `scale`, for the pane
 /// placeholders. Each entry is the size `core::render::render_page` actually
 /// produces for that page (see `core::render::rendered_size`), so a
@@ -2097,6 +2192,7 @@ mod tests {
             crate::core::state::DocLayout {
                 left_width: 220.0,
                 zoom: 2.0,
+                left_visible: true,
             },
         );
 
@@ -2117,6 +2213,196 @@ mod tests {
             left_width_ratio(220.0),
             "the split is the stored width's ratio"
         );
+        finish(&file);
+        Ok(())
+    }
+
+    /// Four pages in both panes, tall enough that neither scrollable's
+    /// content fits its viewport: the toggle's commands settle against
+    /// real clamps. The main tops are 0, 1010, 2020, 3030 (content
+    /// 4030); the left ones 0, 126, 252, 378 (thumbnails plus the
+    /// number lines, content 494).
+    fn four_page_app() -> App {
+        let mut app = App::new();
+        app.prepare_pages(&[(200, 1000), (200, 1000), (200, 1000), (200, 1000)]);
+        app.prepare_thumbnails(&[(10, 100), (10, 100), (10, 100), (10, 100)]);
+        app
+    }
+
+    #[test]
+    fn left_pane_defaults_to_visible() {
+        let app = App::new();
+        assert!(app.left_visible());
+        assert!(
+            matches!(
+                app.pane_state.layout(),
+                cosmic::iced::widget::pane_grid::Node::Split { .. }
+            ),
+            "the panes open split: {:?}",
+            app.pane_state.layout(),
+        );
+    }
+
+    #[test]
+    fn toggle_left_pane_hides_and_shows_the_split() {
+        let mut app = four_page_app();
+        app.set_left_width(220.0);
+        // The left pane settles into its viewport, then the main pane
+        // moves to page 3: the sync commands the previews to its top
+        // and marks the command in flight.
+        let _ = app.on_scrolled(Pane::Left, 30.0, 400.0);
+        let (pane, offset) = app
+            .on_scrolled(Pane::Main, 2500.0, 500.0)
+            .sync()
+            .expect("page changed");
+        assert_eq!((pane, offset), (Pane::Left, 252.0));
+        assert!(
+            app.pending_left_scroll.is_some(),
+            "the sync marks its command"
+        );
+
+        // The toggle hides the pane: the split collapses to the main
+        // pane alone, nothing is commanded, and the in-flight mark is
+        // dropped — its scrollable is gone, so its confirmation can
+        // never arrive.
+        assert!(app.toggle_left_pane().is_none(), "a hide commands nothing");
+        assert!(!app.left_visible());
+        assert!(
+            app.pending_left_scroll.is_none(),
+            "the in-flight mark is dropped"
+        );
+        assert!(app.dirty, "the hide is persisted");
+        assert!(
+            matches!(
+                app.pane_state.layout(),
+                cosmic::iced::widget::pane_grid::Node::Pane(_)
+            ),
+            "the split collapses to the main pane alone: {:?}",
+            app.pane_state.layout(),
+        );
+
+        // Showing restores the split at the stored width and commands
+        // the panes back: the previews recenter on the current page —
+        // page 3's thumbnail (top 252, height 100) centered in the
+        // 400-tall viewport is 102, clamped to the content's range
+        // (494 - 400) — and the main pane returns to its offset
+        // (2500, inside its range of 4030 - 500).
+        let commands = app.toggle_left_pane().expect("the show commands the panes");
+        assert!(app.left_visible());
+        assert!(app.dirty, "the show is persisted");
+        assert_eq!(
+            commands,
+            vec![(LeftMode::Pages.id(), 94.0), (Pane::Main.id(), 2500.0),],
+            "the previews recenter, the main pane returns to its offset"
+        );
+        let ratio = match app.pane_state.layout() {
+            cosmic::iced::widget::pane_grid::Node::Split { ratio, .. } => *ratio,
+            other => panic!("the panes are one split: {other:?}"),
+        };
+        assert_eq!(
+            ratio,
+            left_width_ratio(220.0),
+            "the split returns at the stored width"
+        );
+
+        // The toggle touched nothing else: the width, the zoom, the
+        // mode, and the mode's remembered offset are as before.
+        assert_eq!(app.left_width(), 220.0);
+        assert_eq!(app.zoom(), super::DEFAULT_ZOOM);
+        assert_eq!(app.left_mode(), LeftMode::Pages);
+        assert_eq!(app.left_offset(LeftMode::Pages), 30.0);
+    }
+
+    #[test]
+    fn toggle_left_pane_restores_the_other_modes() {
+        let mut app = App::new();
+        app.prepare_pages(&[(200, 1000), (200, 1000)]);
+        app.prepare_thumbnails(&[(10, 100), (10, 100)]);
+        // The outline is shown; it settles a little in, and the main
+        // pane moves to page 2.
+        let _ = app.set_left_mode(LeftMode::Outline);
+        let _ = app.on_scrolled(Pane::Left, 40.0, 400.0);
+        assert!(
+            app.on_scrolled(Pane::Main, 1500.0, 500.0).sync().is_none(),
+            "a main report in the outline names no left offset"
+        );
+
+        assert!(app.toggle_left_pane().is_none(), "a hide commands nothing");
+        assert!(!app.left_visible());
+
+        // Showing restores the outline's remembered offset — not the
+        // previews' recenter — plus the main pane's offset; the other
+        // modes carry no mark.
+        let commands = app.toggle_left_pane().expect("the show commands the panes");
+        assert_eq!(
+            commands,
+            vec![(LeftMode::Outline.id(), 40.0), (Pane::Main.id(), 1500.0)],
+            "the outline restores its own offset"
+        );
+        assert_eq!(app.left_mode(), LeftMode::Outline);
+        assert!(
+            app.pending_left_scroll.is_none(),
+            "the other modes carry no mark"
+        );
+    }
+
+    #[test]
+    fn toggle_left_pane_without_a_document() {
+        let mut app = App::new();
+        // Nothing loaded: the hide and the show still flip the flag
+        // and the split, but command nothing — no pages to recenter,
+        // no main report to restore.
+        assert!(app.toggle_left_pane().is_none());
+        assert!(!app.left_visible());
+        assert!(app.toggle_left_pane().is_none());
+        assert!(app.left_visible());
+        assert!(
+            matches!(
+                app.pane_state.layout(),
+                cosmic::iced::widget::pane_grid::Node::Split { .. }
+            ),
+            "the split comes back: {:?}",
+            app.pane_state.layout(),
+        );
+    }
+
+    #[test]
+    fn hidden_pane_persists_per_document() -> Result<(), crate::core::open::OpenError> {
+        let file = temp_file("hidden-pane");
+        let fixture = fixture_path("sample.pdf");
+
+        let mut app = App::new();
+        app.load(
+            Arc::new(crate::core::open::open_document(&fixture)?),
+            &fixture,
+        );
+        assert!(app.left_visible());
+        assert!(app.toggle_left_pane().is_none());
+        app.save_state(&file);
+
+        // A fresh app opens the same document with the stored state:
+        // the pane comes back hidden, its split collapsed, its width
+        // and zoom as stored.
+        let mut reopened = App::new();
+        reopened.load_state(&file);
+        reopened.load(
+            Arc::new(crate::core::open::open_document(&fixture)?),
+            &fixture,
+        );
+        assert!(
+            !reopened.left_visible(),
+            "the hidden state is restored on open"
+        );
+        assert!(
+            matches!(
+                reopened.pane_state.layout(),
+                cosmic::iced::widget::pane_grid::Node::Pane(_)
+            ),
+            "the split opens collapsed: {:?}",
+            reopened.pane_state.layout(),
+        );
+        assert_eq!(reopened.left_width(), super::DEFAULT_LEFT_PANE_WIDTH);
+        assert_eq!(reopened.zoom(), super::DEFAULT_ZOOM);
         finish(&file);
         Ok(())
     }

@@ -16,14 +16,25 @@ pub struct WindowLayout {
     pub position: (i32, i32),
 }
 
-/// The per-document layout: the left pane's width and the main pane's
-/// zoom.
+/// The per-document layout: the left pane's width, its visibility
+/// (task 128), and the main pane's zoom.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DocLayout {
     /// The left pane's width in pixels.
     pub left_width: f32,
     /// The main pane's zoom scale.
     pub zoom: f32,
+    /// Whether the left pane is visible (task 128): files written before
+    /// the field existed carry no entry, which this default loads as
+    /// visible.
+    #[serde(default = "default_true")]
+    pub left_visible: bool,
+}
+
+/// The serde default for `DocLayout`'s `left_visible` (task 128): a
+/// layout file predating the field opens with the pane visible.
+fn default_true() -> bool {
+    true
 }
 
 /// The app's layout state: the global window layout and a per-document
@@ -52,6 +63,9 @@ impl Default for DocLayout {
             // document without a stored layout opens at.
             left_width: 160.0,
             zoom: 2.0,
+            // The pane is visible by default (task 128): a document
+            // without a stored layout opens with it shown.
+            left_visible: true,
         }
     }
 }
@@ -174,6 +188,7 @@ mod tests {
                     DocLayout {
                         left_width: 280.0,
                         zoom: 2.25,
+                        left_visible: true,
                     },
                 ),
                 (
@@ -181,6 +196,7 @@ mod tests {
                     DocLayout {
                         left_width: 320.0,
                         zoom: 1.0,
+                        left_visible: false,
                     },
                 ),
             ]),
@@ -206,6 +222,41 @@ mod tests {
         let state = sample();
         save(&path, &state);
         assert_eq!(load(&path), state);
+        finish(&path);
+    }
+
+    #[test]
+    fn state_legacy_file_loads_the_pane_visible() {
+        // A layout file written before `left_visible` existed (task
+        // 128) carries no entry for it: the serde default loads the
+        // pane as visible, and the other fields land as written.
+        let path = temp_file("legacy");
+        let text = "window:\n  size: [1024, 768]\n  position: [12, 34]\ndocuments:\n  \"/tmp/provoli-a.pdf\":\n    left_width: 280.0\n    zoom: 2.25\n";
+        std::fs::write(&path, text).expect("legacy file writes");
+        let state = load(&path);
+        assert_eq!(
+            state.documents.get("/tmp/provoli-a.pdf"),
+            Some(&DocLayout {
+                left_width: 280.0,
+                zoom: 2.25,
+                left_visible: true,
+            }),
+            "the missing field defaults to visible"
+        );
+        // A hidden entry, written with the field, still loads hidden.
+        std::fs::write(
+            &path,
+            text.replace("zoom: 2.25", "zoom: 2.25\n    left_visible: false"),
+        )
+        .expect("hidden file writes");
+        assert_eq!(
+            load(&path)
+                .documents
+                .get("/tmp/provoli-a.pdf")
+                .map(|layout| layout.left_visible),
+            Some(false),
+            "an explicit false is kept"
+        );
         finish(&path);
     }
 
@@ -248,6 +299,7 @@ mod tests {
             DocLayout {
                 left_width: 260.0,
                 zoom: 1.5,
+                left_visible: true,
             },
         );
         let state = load(&path);
@@ -256,6 +308,7 @@ mod tests {
             Some(&DocLayout {
                 left_width: 260.0,
                 zoom: 1.5,
+                left_visible: true,
             })
         );
         // Setting the same document again replaces its entry (an
@@ -266,6 +319,7 @@ mod tests {
             DocLayout {
                 left_width: 300.0,
                 zoom: 2.0,
+                left_visible: false,
             },
         );
         let state = load(&path);
@@ -275,6 +329,7 @@ mod tests {
             Some(&DocLayout {
                 left_width: 300.0,
                 zoom: 2.0,
+                left_visible: false,
             }),
             "the second layout replaced the first"
         );

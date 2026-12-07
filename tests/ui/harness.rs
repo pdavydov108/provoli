@@ -130,9 +130,9 @@ pub fn view_simulator(app: &App) -> Simulator<'_, Message, cosmic::Theme, cosmic
 }
 
 /// A headless simulator over the app's frame — the runtime's header
-/// (the File menu at the start, the search's controls and the
-/// jump-to-page field at the end) over the content — at the default
-/// 1024x768, built the way the runtime builds it
+/// (the left-pane toggle and the File menu at the start, the search's
+/// controls and the jump-to-page field at the end) over the content —
+/// at the default 1024x768, built the way the runtime builds it
 /// (`vendor/libcosmic/src/app/mod.rs`, `view`): `header_bar()` with the
 /// `Application`'s `header_start`/`header_end` elements, the content
 /// below in a 2-item column (task 118). The header's inputs and buttons
@@ -145,9 +145,10 @@ pub fn frame_simulator(app: &App) -> Simulator<'_, Message, cosmic::Theme, cosmi
     // The title is the owned `String` (not a borrow): the header takes
     // a `Cow`, and the simulator outlives the `window_title()`
     // temporary.
-    let mut header = cosmic::widget::header_bar()
-        .title(app.window_title())
-        .start(app::header_start(&cosmic::Core::default(), app));
+    let mut header = cosmic::widget::header_bar().title(app.window_title());
+    for element in app::header_start(&cosmic::Core::default(), app) {
+        header = header.start(element);
+    }
     for element in app::header_end(app) {
         header = header.end(element);
     }

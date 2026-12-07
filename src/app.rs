@@ -65,6 +65,9 @@ pub enum Message {
     LeftModeChanged {
         mode: ui::LeftMode,
     },
+    /// The user pressed the header's left-pane toggle (task 128): hide
+    /// the pane, or show it again at its previous width.
+    LeftPaneToggled,
     /// The user pressed the Bookmarks mode's add button (task 070):
     /// record the current page as a bookmark with the default title and
     /// persist it.
@@ -294,24 +297,54 @@ fn file_menu_items(
     vec![(ui::menu_bar::FILE_MENU_LABEL.into(), items)]
 }
 
-/// The header's start element (task 102; task 118): the File menu. The
-/// `Application` impl and the tests' frame compositor
-/// (`harness::frame_simulator`) build it from here, the one place. The
-/// tests pass a default core: the menu bar's responsive state (its
-/// collapse) is tracked in the real core by the runtime and is empty
-/// here, so the bar renders expanded.
-pub fn header_start<'a>(core: &cosmic::Core, app: &ui::App) -> cosmic::Element<'a, Message> {
+/// The header's left-pane toggle's id (task 128), used to find it in
+/// the tests: the icon itself reports no candidate to the simulator,
+/// but the button's does — carrying this id (task 118's convention).
+pub fn left_pane_toggle_id() -> cosmic::iced::id::Id {
+    cosmic::iced::id::Id::new("left-pane-toggle")
+}
+
+/// The header's left-pane toggle button (task 128): the platform's own
+/// sidebar-toggle look — `navbar-open-symbolic` while the pane is
+/// visible, `navbar-closed-symbolic` while it is hidden — in an icon
+/// button with the platform's toggle class and padding: the exact
+/// appearance `cosmic::widget::nav_bar_toggle` renders, built by hand
+/// so the button carries the stable id the tests' simulator finds.
+fn left_pane_toggle(visible: bool) -> cosmic::Element<'static, Message> {
+    let icon = if visible {
+        "navbar-open-symbolic"
+    } else {
+        "navbar-closed-symbolic"
+    };
+    cosmic::widget::button::icon(cosmic::widget::icon::from_name(icon))
+        .id(left_pane_toggle_id())
+        .on_press(Message::LeftPaneToggled)
+        .class(cosmic::theme::Button::NavToggle)
+        .padding([8, 16])
+        .into()
+}
+
+/// The header's start elements (task 102; task 118): the left-pane
+/// toggle (task 128), then the File menu. The `Application` impl and
+/// the tests' frame compositor (`harness::frame_simulator`) build them
+/// from here, the one place. The tests pass a default core: the menu
+/// bar's responsive state (its collapse) is tracked in the real core by
+/// the runtime and is empty here, so the bar renders expanded.
+pub fn header_start<'a>(core: &cosmic::Core, app: &ui::App) -> Vec<cosmic::Element<'a, Message>> {
     use cosmic::widget::menu::ItemWidth;
 
-    cosmic::widget::responsive_menu_bar()
-        .item_width(ItemWidth::Uniform(ui::menu_bar::FILE_MENU_WIDTH))
-        .into_element(
-            core,
-            &std::collections::HashMap::new(),
-            menu_bar_id(),
-            Message::Surface,
-            file_menu_items(app),
-        )
+    vec![
+        left_pane_toggle(app.left_visible()),
+        cosmic::widget::responsive_menu_bar()
+            .item_width(ItemWidth::Uniform(ui::menu_bar::FILE_MENU_WIDTH))
+            .into_element(
+                core,
+                &std::collections::HashMap::new(),
+                menu_bar_id(),
+                Message::Surface,
+                file_menu_items(app),
+            ),
+    ]
 }
 
 /// The header's end elements (task 102; task 118): the search's
@@ -393,13 +426,13 @@ impl cosmic::Application for App {
         view(&self.inner)
     }
 
-    /// The COSMIC header's start region (task 102; task 118): the File
-    /// menu — the in-content bar of task 101, now hosted by the real
-    /// header. The menu publishes its [`HeaderAction`]s as app messages
-    /// directly; the `Surface` channel carries only its responsive
-    /// state.
+    /// The COSMIC header's start region (task 102; task 118): the
+    /// left-pane toggle (task 128), then the File menu — the in-content
+    /// bar of task 101, now hosted by the real header. The menu
+    /// publishes its [`HeaderAction`]s as app messages directly; the
+    /// `Surface` channel carries only its responsive state.
     fn header_start(&self) -> Vec<cosmic::Element<'_, Message>> {
-        vec![header_start(self.core(), &self.inner)]
+        header_start(self.core(), &self.inner)
     }
 
     /// The COSMIC header's end region (task 102; task 118): the
@@ -743,6 +776,25 @@ fn left_mode_changed(app: &mut ui::App, mode: ui::LeftMode) -> Task<Message> {
     }
 }
 
+/// The `LeftPaneToggled` arm (task 128): hide the left pane, or show
+/// it again at its previous width.
+fn left_pane_toggled(app: &mut ui::App) -> Task<Message> {
+    match app.toggle_left_pane() {
+        // The show commands the panes back: the left mode to its
+        // position, the main pane to its offset. The commands' own
+        // confirmation reports are deduped, so no sync loop.
+        Some(commands) => Task::batch(
+            commands
+                .into_iter()
+                .map(|(id, offset)| command_scroll(id, offset)),
+        ),
+        // A hide, or a show that commands nothing (no document loaded,
+        // no main report to restore): the flag and the split have
+        // changed, nothing to command.
+        None => Task::none(),
+    }
+}
+
 /// The `BookmarkAdded` arm: record the current page, persisting it
 /// under the open document's canonical path (task 096).
 fn bookmark_added(app: &mut ui::App) -> Task<Message> {
@@ -913,7 +965,8 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 /// through the results, which scrolls both panes), switch the left
 /// pane's mode (re-centering the previews on the current page when
 /// switching to them, restoring the mode's own position otherwise,
-/// task 069), or open a picked file (replacing the loaded document).
+/// task 069), hide or show the left pane (task 128), or open a picked
+/// file (replacing the loaded document).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => page_rendered(app, index, image),
@@ -932,6 +985,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::JumpField { text } => jump_field(app, text),
         Message::JumpSubmitted { text } => jump_submitted(app, text),
         Message::LeftModeChanged { mode } => left_mode_changed(app, mode),
+        Message::LeftPaneToggled => left_pane_toggled(app),
         Message::BookmarkAdded => bookmark_added(app),
         Message::BookmarkRemoved { index } => bookmark_removed(app, index),
         Message::BookmarkClicked { index } => bookmark_clicked(app, index),
@@ -966,8 +1020,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 }
 
 /// Full window layout (task 102): the panes only — the top row is the
-/// COSMIC header (the File menu, the search and the jump field), built by
-/// the `Application` impl's `header_start`/`header_end`. The pane
+/// COSMIC header (the left-pane toggle, the File menu, the search and
+/// the jump field), built by the `Application` impl's
+/// `header_start`/`header_end`. The pane
 /// scrollables report the user's scrolling, the left pane reports clicked
 /// thumbnails, the Bookmarks mode reports its add button, the pressed
 /// row's × (task 070), a pressed row (a single press navigates; the
@@ -2431,6 +2486,7 @@ mod tests {
             core::state::DocLayout {
                 left_width: 300.0,
                 zoom: 1.5,
+                left_visible: true,
             },
         );
 
@@ -2469,9 +2525,11 @@ mod tests {
                 .get(first.to_str().expect("the fixture path is UTF-8")),
             Some(&core::state::DocLayout {
                 // The document had no stored layout, so the width is the
-                // app's default — the narrow pane width (task 064).
+                // app's default — the narrow pane width (task 064) — and
+                // the pane is visible (task 128's default).
                 left_width: ui::DEFAULT_LEFT_PANE_WIDTH,
                 zoom: 2.25,
+                left_visible: true,
             }),
             "the closed document's layout is saved under its path"
         );

@@ -20,7 +20,7 @@ use iced_test::{
     Simulator, runtime,
     selector::{Candidate, Target},
 };
-use provoli::app::{self, Message, menu_bar_id};
+use provoli::app::{self, Message, left_pane_toggle_id, menu_bar_id};
 use provoli::ui::{
     App, EVICTION_BUFFER, LeftMode, Pane, RENDER_BUFFER, SearchStep, Zoom, bookmark_edit_field_id,
     current_thumbnail_number_id, jump_field_id, magnifier_button_id, search_field_id,
@@ -2192,6 +2192,175 @@ fn divider_drag_resizes_the_left_pane() {
         before_bounds.width,
         after.width
     );
+}
+
+/// Task 128: the header's left-pane toggle hides and shows the left
+/// pane. Hiding collapses the split to the main pane alone — the left
+/// scrollable is gone and the main pane fills the row — and commands
+/// nothing: the main pane's own state survives the collapse. Showing
+/// returns the pane at its previous width, the mode and the mode's
+/// scroll position kept, and commands the panes back to them; the
+/// zoom is untouched by the toggle.
+#[test]
+fn ui_header_toggle_hides_and_shows_the_left_pane() {
+    // The bookmarks fixture has two pages (612x792 pt each): the panes
+    // have a page to sync to, and both overflow their viewports.
+    let mut harness = harness::Harness::boot("bookmarks.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // The toggle is the header's start element, ahead of the File menu.
+    {
+        let mut sim = harness::frame_simulator(&harness.app);
+        let toggle = sim.find(left_pane_toggle_id()).expect("the toggle");
+        let menu = sim.find(menu_bar_id()).expect("the file menu");
+        assert!(
+            toggle.bounds().x < menu.bounds().x,
+            "the toggle sits ahead of the file menu: toggle {:?} vs menu {:?}",
+            toggle.bounds(),
+            menu.bounds()
+        );
+    }
+
+    // The panes carry offsets: the previews scrolled within page one
+    // (no sync), then the main pane scrolled past page two's top (1584
+    // + 10 = 1594) — the sync commands the previews and marks the
+    // command in flight.
+    let (left_offset, left_viewport) = harness::wheel_scrolled(&harness.app, Pane::Left, 100.0);
+    assert!(left_offset > 0.0, "the previews scrolled: {left_offset}");
+    let _task = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Left,
+            offset: left_offset,
+            viewport_height: left_viewport,
+        },
+    );
+    let (main_offset, main_viewport) = harness::wheel_scrolled(&harness.app, Pane::Main, 2500.0);
+    assert!(
+        main_offset > 1594.0,
+        "scrolled past page two's top: {main_offset}"
+    );
+    let sync = app::update(
+        &mut harness.app,
+        Message::Scrolled {
+            pane: Pane::Main,
+            offset: main_offset,
+            viewport_height: main_viewport,
+        },
+    );
+    assert!(
+        runtime::task::into_stream(sync).is_some(),
+        "the page change syncs the panes"
+    );
+    assert_eq!(harness.app.current_page(), 1);
+
+    // The panes' pre-toggle geometry: the left pane's width, the main
+    // pane's bounds.
+    let (left_before, main_before) = {
+        let mut sim = harness::view_simulator(&harness.app);
+        (
+            harness::pane_scrollable(&mut sim, Pane::Left).0,
+            harness::pane_scrollable(&mut sim, Pane::Main).0,
+        )
+    };
+
+    // Clicking the toggle reports LeftPaneToggled; the real update
+    // hides the pane and commands nothing — the main pane's state
+    // survives the collapse, so there is nothing to restore.
+    let hide = {
+        let mut sim = harness::frame_simulator(&harness.app);
+        sim.click(left_pane_toggle_id()).expect("the toggle");
+        sim.into_messages().collect::<Vec<_>>()
+    };
+    let [Message::LeftPaneToggled] = hide.as_slice() else {
+        panic!(
+            "the toggle's press reports the toggle, got {} message(s)",
+            hide.len()
+        )
+    };
+    let hide_task = app::update(&mut harness.app, Message::LeftPaneToggled);
+    assert!(
+        runtime::task::into_stream(hide_task).is_none(),
+        "a hide issues no command: the main pane's state survives"
+    );
+    assert!(!harness.app.left_visible(), "the pane is hidden");
+
+    // Hidden: the left pane's scrollable is gone, and the main pane's
+    // fills the row — it starts where the left pane was and is wider by
+    // the left pane's width.
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find(|candidate: Candidate<'_>| {
+                matches!(
+                    candidate,
+                    Candidate::Scrollable {
+                        id: Some(id),
+                        ..
+                    } if *id == Pane::Left.id()
+                )
+                .then_some(())
+            })
+            .is_err(),
+            "the left pane's scrollable is gone"
+        );
+        let (main_hidden, _, _) = harness::pane_scrollable(&mut sim, Pane::Main);
+        assert!(
+            main_hidden.x < main_before.x,
+            "the main pane starts where the left pane was: {:?} vs {:?}",
+            main_hidden,
+            main_before
+        );
+        assert!(
+            main_hidden.width > main_before.width + left_before.width,
+            "the main pane fills the row: {} vs {} + {}",
+            main_hidden.width,
+            main_before.width,
+            left_before.width
+        );
+    }
+
+    // The toggle touched nothing else: the mode, the mode's offset,
+    // and the zoom are as before.
+    assert_eq!(harness.app.left_mode(), LeftMode::Pages);
+    assert_eq!(harness.app.left_offset(LeftMode::Pages), left_offset);
+    let zoom = harness.app.zoom();
+
+    // Clicking the toggle again reports it; the real update shows the
+    // pane and commands the panes back — the previews recenter on the
+    // current page, the main pane returns to its offset.
+    let show = {
+        let mut sim = harness::frame_simulator(&harness.app);
+        sim.click(left_pane_toggle_id()).expect("the toggle");
+        sim.into_messages().collect::<Vec<_>>()
+    };
+    let [Message::LeftPaneToggled] = show.as_slice() else {
+        panic!(
+            "the toggle's press reports the toggle, got {} message(s)",
+            show.len()
+        )
+    };
+    let show_task = app::update(&mut harness.app, Message::LeftPaneToggled);
+    assert!(
+        runtime::task::into_stream(show_task).is_some(),
+        "the show commands the panes back"
+    );
+    assert!(harness.app.left_visible(), "the pane is visible again");
+
+    // The pane returns at its previous width, the mode and the mode's
+    // offset kept, the zoom untouched.
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        let (left_after, _, _) = harness::pane_scrollable(&mut sim, Pane::Left);
+        assert_eq!(
+            left_after.width, left_before.width,
+            "the pane returns at its previous width: {:?} vs {:?}",
+            left_after, left_before
+        );
+    }
+    assert_eq!(harness.app.left_mode(), LeftMode::Pages);
+    assert_eq!(harness.app.left_offset(LeftMode::Pages), left_offset);
+    assert_eq!(harness.app.zoom(), zoom, "the zoom is untouched");
 }
 
 /// Task 081: with no document open, the main pane shows a centered
