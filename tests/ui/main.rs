@@ -941,6 +941,103 @@ fn ui_key_plumbing_suppresses_the_focused_field() {
     }
 }
 
+/// Press `event` in the app's view and route what the key subscription
+/// reports through `update` (task 131): the simulator decides the
+/// view's status — no field is focused, so the press is left
+/// unconsumed — the real key subscription reports it, and the app acts
+/// on the report, as the runtime would. Returns the app's task for the
+/// press.
+fn key_press_task(app: &mut App, event: &cosmic::iced::Event) -> cosmic::iced::Task<Message> {
+    // The simulator's borrow of the app must end before `update` takes
+    // it mutably, so the status is the block's only survivor.
+    let status = {
+        let mut sim = harness::frame_simulator(app);
+        sim.simulate([event.clone()])
+            .first()
+            .copied()
+            .expect("the simulated press has a status")
+    };
+    assert_eq!(
+        status,
+        cosmic::iced::event::Status::Ignored,
+        "no field is focused, so the view leaves the press unconsumed"
+    );
+    let reported = harness::key_subscription_messages(event, status);
+    let [message] = reported.as_slice() else {
+        panic!(
+            "the key subscription reports the press, got {} message(s)",
+            reported.len()
+        )
+    };
+    let Message::Key { key, modifiers } = message else {
+        panic!("the press reports the key message, got {message:?}")
+    };
+    // The slice borrow leaves `key` as a reference; the clone owns it
+    // for the message.
+    app::update(
+        app,
+        Message::Key {
+            key: key.clone(),
+            modifiers: *modifiers,
+        },
+    )
+}
+
+/// The page-navigation hotkeys (task 131): real key presses through the
+/// real key subscription — Page Down lands both panes on the next page
+/// (the jump field mirrors it), Page Up steps back, and Page Up on the
+/// first page does nothing: no wrap.
+#[test]
+fn ui_page_navigation_hotkeys_step_the_pages() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    assert_eq!(
+        harness.app.current_page(),
+        0,
+        "the two-page fixture opens on page 1"
+    );
+
+    let page_down = harness::key_press_event(
+        cosmic::iced::keyboard::key::Named::PageDown,
+        cosmic::iced::keyboard::Modifiers::empty(),
+        None,
+    );
+    let page_up = harness::key_press_event(
+        cosmic::iced::keyboard::key::Named::PageUp,
+        cosmic::iced::keyboard::Modifiers::empty(),
+        None,
+    );
+
+    // Page Down: the press reports `Message::Key`, and the app
+    // commands the panes to page 2 — the field mirrors it. The task
+    // carries only the panes' scroll commands (the harness cannot apply
+    // them), so the landing is asserted on the app's state.
+    let task = key_press_task(&mut harness.app, &page_down);
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the panes are commanded to the next page"
+    );
+    assert_eq!(harness.app.current_page(), 1, "both panes on page 2");
+    assert_eq!(jump_field_content(&harness.app), "2");
+
+    // Page Up steps back to page 1.
+    let task = key_press_task(&mut harness.app, &page_up);
+    assert!(
+        runtime::task::into_stream(task).is_some(),
+        "the panes are commanded to the previous page"
+    );
+    assert_eq!(harness.app.current_page(), 0, "both panes on page 1");
+    assert_eq!(jump_field_content(&harness.app), "1");
+
+    // Page Up on the first page does nothing: no command, no move.
+    let task = key_press_task(&mut harness.app, &page_up);
+    assert!(
+        runtime::task::into_stream(task).is_none(),
+        "the step that would not move commands nothing"
+    );
+    assert_eq!(harness.app.current_page(), 0, "the page never moved");
+}
+
 /// The "Aa" toggle re-runs the current query with the new case
 /// sensitivity (task 071): an uppercase query goes from "no results" to
 /// two matches, and back.

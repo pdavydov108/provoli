@@ -183,6 +183,21 @@ pub enum SearchStep {
     Next,
 }
 
+/// Which page a navigation hotkey steps to (task 131): the previous or
+/// next page (Page Up / Page Down), or the first / last
+/// (Ctrl+Home / Ctrl+End).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageStep {
+    /// The previous page (Page Up).
+    Previous,
+    /// The next page (Page Down).
+    Next,
+    /// The first page (Ctrl+Home).
+    First,
+    /// The last page (Ctrl+End).
+    Last,
+}
+
 /// The search field's state: open or closed, the query, and its matches.
 ///
 /// The default is the field closed, with no query and no matches, and
@@ -702,6 +717,30 @@ impl App {
             self.mark_left_command(left_top);
         }
         Some((main_top, left_top))
+    }
+
+    /// The 1-based page a navigation hotkey lands on (task 131), or
+    /// `None` when the press would not move the panes: no document is
+    /// loaded, or the step is a no-op — the first page already current
+    /// (Page Up), the last (Page Down), the page the jump names
+    /// (Ctrl+Home / Ctrl+End). The callers treat `None` as "do
+    /// nothing": no scroll command, and the jump field keeps whatever
+    /// it shows.
+    pub fn navigation_target(&self, step: PageStep) -> Option<usize> {
+        let total = self.page_total()?;
+        let current = self.current_page() + 1;
+        let target = match step {
+            PageStep::First => 1,
+            PageStep::Last => total,
+            PageStep::Previous => current.saturating_sub(1),
+            PageStep::Next => current + 1,
+        };
+        // Clamp the step to the document (Page Down past the last lands
+        // on the last, Page Up before the first on the first), then
+        // report `None` when the target is the current page: no wrap,
+        // no re-scroll.
+        let target = target.clamp(1, total);
+        (target != current).then_some(target)
     }
 
     /// The search state, for the header's view and tests (task 102).
@@ -1919,9 +1958,9 @@ pub const EVICTION_BUFFER: usize = 5;
 #[cfg(test)]
 mod tests {
     use super::{
-        App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, Pane,
-        SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING, ZOOM_RESET,
-        Zoom, left_width_ratio, parse_jump_page,
+        App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, PageStep,
+        Pane, SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
+        ZOOM_RESET, Zoom, left_width_ratio, parse_jump_page,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -3907,6 +3946,44 @@ mod tests {
         assert_eq!((id, offset), (LeftMode::Bookmarks.id(), 0.0));
         let (id, offset) = app.set_left_mode(LeftMode::Outline).expect("to outline");
         assert_eq!((id, offset), (LeftMode::Outline.id(), 300.0));
+    }
+
+    #[test]
+    fn navigation_target_steps_mid_document() {
+        let mut app = three_page_app();
+        // The middle page (1-based 2): the steps name their neighbors,
+        // the jumps the ends.
+        app.current_page = 1;
+        assert_eq!(app.navigation_target(PageStep::Previous), Some(1));
+        assert_eq!(app.navigation_target(PageStep::Next), Some(3));
+        assert_eq!(app.navigation_target(PageStep::First), Some(1));
+        assert_eq!(app.navigation_target(PageStep::Last), Some(3));
+    }
+
+    #[test]
+    fn navigation_target_is_none_where_the_step_would_not_move() {
+        let mut app = three_page_app();
+        // The first page: Page Up and Ctrl+Home would stay put.
+        assert_eq!(app.current_page, 0);
+        assert_eq!(app.navigation_target(PageStep::Previous), None);
+        assert_eq!(app.navigation_target(PageStep::First), None);
+        // The last page: Page Down and Ctrl+End would stay put.
+        app.current_page = 2;
+        assert_eq!(app.navigation_target(PageStep::Next), None);
+        assert_eq!(app.navigation_target(PageStep::Last), None);
+    }
+
+    #[test]
+    fn navigation_target_is_none_without_a_document() {
+        let app = App::new();
+        for step in [
+            PageStep::Previous,
+            PageStep::Next,
+            PageStep::First,
+            PageStep::Last,
+        ] {
+            assert_eq!(app.navigation_target(step), None, "{step:?}");
+        }
     }
 
     #[test]

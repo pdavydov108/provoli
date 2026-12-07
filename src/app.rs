@@ -160,9 +160,10 @@ pub enum Message {
     SaveDue,
     /// A shortcut key press the view's widgets left unconsumed (task 130):
     /// the key with the modifiers held. While a header text field is
-    /// focused, the field keeps its own keys (typing, Enter, arrows) and
-    /// they never arrive here. Auto-repeat arrives as repeated messages.
-    /// The app-level hotkeys (tasks 131–133) match it.
+    /// focused, the field keeps its own keys (typing, Enter, arrows,
+    /// Page Up/Down, Home/End) and they never arrive here. Auto-repeat
+    /// arrives as repeated messages. The app-level hotkeys (task 131's
+    /// page navigation; tasks 132–133 follow) match it.
     Key {
         key: cosmic::iced::keyboard::Key,
         modifiers: cosmic::iced::keyboard::Modifiers,
@@ -796,6 +797,53 @@ fn jump_submitted(app: &mut ui::App, text: String) -> Task<Message> {
     }
 }
 
+/// The `Key` arm (task 130's plumbing; the app-level hotkeys, task 131
+/// onward): route the unconsumed key press to its hotkey. Task 131
+/// binds the page-navigation keys — Page Up / Page Down with no other
+/// modifiers, Home / End with exactly Ctrl (evince's bindings); plain
+/// Home/End and the modified Page presses stay unbound; tasks 132–133
+/// add their matches here. An unbound press does nothing.
+fn key_pressed(
+    app: &mut ui::App,
+    key: cosmic::iced::keyboard::Key,
+    modifiers: cosmic::iced::keyboard::Modifiers,
+) -> Task<Message> {
+    use cosmic::iced::keyboard::{Key, Modifiers, key::Named};
+
+    let step = match (key, modifiers) {
+        (Key::Named(Named::PageUp), modifiers) if modifiers.is_empty() => ui::PageStep::Previous,
+        (Key::Named(Named::PageDown), modifiers) if modifiers.is_empty() => ui::PageStep::Next,
+        (Key::Named(Named::Home), Modifiers::CTRL) => ui::PageStep::First,
+        (Key::Named(Named::End), Modifiers::CTRL) => ui::PageStep::Last,
+        _ => return Task::none(),
+    };
+    page_navigated(app, step)
+}
+
+/// The page-navigation hotkeys' landing (task 131): the same as a jump
+/// submitted in the jump field — both panes land on the page, the
+/// current page updates, and the field mirrors it again.
+fn page_navigated(app: &mut ui::App, step: ui::PageStep) -> Task<Message> {
+    let Some(page) = app.navigation_target(step) else {
+        // No document, or the step would not move the panes (the first
+        // or last page already current — no wrap): nothing is done, and
+        // the field keeps whatever it shows.
+        return Task::none();
+    };
+    // The panes move, so the field mirrors the (new) current page
+    // again, dropping any unsubmitted typed text, as a submitted jump
+    // does.
+    app.clear_jump_field();
+    match app.jump_to_page(page) {
+        // Both panes land on the page (top-aligned, deduped); their
+        // confirmation reports request the renders, as in the
+        // jump-submitted arm.
+        Some((main_top, left_top)) => scroll_main_and_left(main_top, left_top),
+        // `navigation_target` found pages, so the jump cannot miss.
+        None => Task::none(),
+    }
+}
+
 /// The `LeftModeChanged` arm: switch the left pane's mode, commanding
 /// its scrollable to the mode's position.
 fn left_mode_changed(app: &mut ui::App, mode: ui::LeftMode) -> Task<Message> {
@@ -1001,10 +1049,10 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 /// pane's mode (re-centering the previews on the current page when
 /// switching to them, restoring the mode's own position otherwise,
 /// task 069), hide or show the left pane (task 128), open a picked
-/// file (replacing the loaded document), or acknowledge a shortcut key
-/// press the view's widgets left unconsumed (task 130 — the app-level
-/// hotkeys, tasks 131–133, match it; until they land, the press is
-/// dropped).
+/// file (replacing the loaded document), or act on a shortcut key press
+/// the view's widgets left unconsumed (task 130's plumbing — task 131's
+/// page-navigation hotkeys match it; the rest of the press is dropped
+/// until tasks 132–133 bind it).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => page_rendered(app, index, image),
@@ -1051,9 +1099,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::WindowMoved { position } => window_moved(app, position),
         Message::PaneResized(event) => pane_resized(app, event),
         Message::SaveDue => save_due(app),
-        // The key plumbing (task 130): tasks 131–133 match the press
-        // into their hotkeys; until they land, the press is dropped.
-        Message::Key { .. } => Task::none(),
+        Message::Key { key, modifiers } => key_pressed(app, key, modifiers),
         // The header's channel is intercepted by the `Application` impl
         // (task 102) before it reaches the app state — unreachable here.
         Message::Surface(_) => Task::none(),
@@ -2667,6 +2713,219 @@ mod tests {
         );
         let _ = std::fs::remove_file(&source);
         let _ = std::fs::remove_file(&target);
+    }
+
+    /// The app on the 10-page fixture, settled on its third page — the
+    /// navigation hotkeys' mid-document starting point (task 131).
+    fn mid_document_app() -> Result<ui::App, core::open::OpenError> {
+        let path = fixture_path("many-pages.pdf");
+        let (mut app, _boot) = load_document(Arc::new(core::open::open_document(&path)?), &path);
+        // A submitted jump settles the panes on the named page.
+        let _task = update(&mut app, Message::JumpSubmitted { text: "3".into() });
+        Ok(app)
+    }
+
+    /// The Page Down hotkey (task 131): from mid-document it lands both
+    /// panes on the next page — the task commands the scroll, the
+    /// current page updates, and the jump field mirrors it.
+    #[test]
+    fn update_key_page_down_steps_to_the_next_page() -> Result<(), core::open::OpenError> {
+        let mut app = mid_document_app()?;
+        assert_eq!(app.current_page(), 2);
+
+        let task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Named(
+                    cosmic::iced::keyboard::key::Named::PageDown,
+                ),
+                modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the panes are commanded to the next page"
+        );
+        assert_eq!(app.current_page(), 3, "the panes land on the 4th page");
+        assert_eq!(
+            app.jump_field_text(),
+            "4",
+            "the field mirrors the landed page"
+        );
+        Ok(())
+    }
+
+    /// The Page Up hotkey (task 131): from mid-document it lands both
+    /// panes on the previous page.
+    #[test]
+    fn update_key_page_up_steps_to_the_previous_page() -> Result<(), core::open::OpenError> {
+        let mut app = mid_document_app()?;
+        assert_eq!(app.current_page(), 2);
+
+        let task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::PageUp),
+                modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the panes are commanded to the previous page"
+        );
+        assert_eq!(app.current_page(), 1, "the panes land on the 2nd page");
+        assert_eq!(app.jump_field_text(), "2");
+        Ok(())
+    }
+
+    /// The Ctrl+Home hotkey (task 131): from mid-document it lands both
+    /// panes on the first page.
+    #[test]
+    fn update_key_ctrl_home_lands_on_the_first_page() -> Result<(), core::open::OpenError> {
+        let mut app = mid_document_app()?;
+        assert_eq!(app.current_page(), 2);
+
+        let task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::Home),
+                modifiers: cosmic::iced::keyboard::Modifiers::CTRL,
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the panes are commanded to the first page"
+        );
+        assert_eq!(app.current_page(), 0);
+        assert_eq!(app.jump_field_text(), "1");
+        Ok(())
+    }
+
+    /// The Ctrl+End hotkey (task 131): from mid-document it lands both
+    /// panes on the last page.
+    #[test]
+    fn update_key_ctrl_end_lands_on_the_last_page() -> Result<(), core::open::OpenError> {
+        let mut app = mid_document_app()?;
+        assert_eq!(app.current_page(), 2);
+
+        let task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::End),
+                modifiers: cosmic::iced::keyboard::Modifiers::CTRL,
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the panes are commanded to the last page"
+        );
+        assert_eq!(app.current_page(), 9, "the 10th page");
+        assert_eq!(app.jump_field_text(), "10");
+        Ok(())
+    }
+
+    /// The navigation hotkeys' no-wrap (task 131): Page Up on the first
+    /// page and Page Down on the last page do nothing — no command, no
+    /// page change.
+    #[test]
+    fn update_key_navigation_does_not_wrap() -> Result<(), core::open::OpenError> {
+        let path = fixture_path("many-pages.pdf");
+        let (mut app, _boot) = load_document(Arc::new(core::open::open_document(&path)?), &path);
+
+        // Page Up on the first page (the document opens there): the
+        // press does nothing.
+        assert_eq!(app.current_page(), 0);
+        let task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::PageUp),
+                modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "no command at the first page"
+        );
+        assert_eq!(app.current_page(), 0, "the page never moved");
+
+        // Page Down on the last page: the press does nothing.
+        let _task = update(&mut app, Message::JumpSubmitted { text: "10".into() });
+        assert_eq!(app.current_page(), 9);
+        let task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Named(
+                    cosmic::iced::keyboard::key::Named::PageDown,
+                ),
+                modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "no command at the last page"
+        );
+        assert_eq!(app.current_page(), 9, "the page never moved");
+        Ok(())
+    }
+
+    /// The unbound presses (task 131): plain Home/End (evince maps them
+    /// to the page's top/bottom, which our page-based scrolling has no
+    /// use for) and a modified Page press leave the app alone.
+    #[test]
+    fn update_key_leaves_the_unbound_presses_alone() -> Result<(), core::open::OpenError> {
+        let mut app = mid_document_app()?;
+        assert_eq!(app.current_page(), 2);
+
+        for (key, modifiers) in [
+            (
+                cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::Home),
+                cosmic::iced::keyboard::Modifiers::empty(),
+            ),
+            (
+                cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::End),
+                cosmic::iced::keyboard::Modifiers::empty(),
+            ),
+            (
+                cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::PageDown),
+                cosmic::iced::keyboard::Modifiers::SHIFT,
+            ),
+        ] {
+            let task = update(&mut app, Message::Key { key, modifiers });
+            assert!(
+                iced_test::runtime::task::into_stream(task).is_none(),
+                "the press is unbound"
+            );
+        }
+        assert_eq!(app.current_page(), 2, "the page never moved");
+        Ok(())
+    }
+
+    /// The navigation hotkeys drop the jump field's typed text (task
+    /// 131): the panes move, so the field mirrors the landed page
+    /// again, as a submitted jump does.
+    #[test]
+    fn update_key_navigation_drops_the_field_typed_text() -> Result<(), core::open::OpenError> {
+        let mut app = mid_document_app()?;
+        // The user has a number typed but not submitted…
+        let _task = update(&mut app, Message::JumpField { text: "7".into() });
+        assert_eq!(app.jump_field_text(), "7");
+        // …and Page Down moves the panes: the typed text is dropped and
+        // the field mirrors the new page.
+        let _task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Named(
+                    cosmic::iced::keyboard::key::Named::PageDown,
+                ),
+                modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+            },
+        );
+        assert_eq!(
+            app.jump_field_text(),
+            "4",
+            "the landed page, not the typed 7"
+        );
+        Ok(())
     }
 
     /// Feed the key subscription (task 130) a single interaction with the

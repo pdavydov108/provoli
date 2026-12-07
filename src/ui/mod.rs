@@ -14,8 +14,8 @@ pub use left_view::{
 };
 pub use menu_bar::{jump_field_id, magnifier_button_id, search_field_id};
 pub use state::{
-    App, EVICTION_BUFFER, LeftMode, PageState, Pane, RENDER_BUFFER, SearchState, SearchStep,
-    ThumbnailState, Zoom,
+    App, EVICTION_BUFFER, LeftMode, PageState, PageStep, Pane, RENDER_BUFFER, SearchState,
+    SearchStep, ThumbnailState, Zoom,
 };
 pub(crate) use state::{
     PAGE_SPACING, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SCALE,
