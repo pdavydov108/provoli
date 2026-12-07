@@ -163,7 +163,7 @@ pub enum Message {
     /// focused, the field keeps its own keys (typing, Enter, arrows,
     /// Page Up/Down, Home/End) and they never arrive here. Auto-repeat
     /// arrives as repeated messages. The app-level hotkeys (task 131's
-    /// page navigation; tasks 132–133 follow) match it.
+    /// page navigation, task 132's zoom; task 133 follows) match it.
     Key {
         key: cosmic::iced::keyboard::Key,
         modifiers: cosmic::iced::keyboard::Modifiers,
@@ -801,8 +801,10 @@ fn jump_submitted(app: &mut ui::App, text: String) -> Task<Message> {
 /// onward): route the unconsumed key press to its hotkey. Task 131
 /// binds the page-navigation keys — Page Up / Page Down with no other
 /// modifiers, Home / End with exactly Ctrl (evince's bindings); plain
-/// Home/End and the modified Page presses stay unbound; tasks 132–133
-/// add their matches here. An unbound press does nothing.
+/// Home/End and the modified Page presses stay unbound. Task 132
+/// binds the zoom keys — Ctrl+= / Ctrl+- / Ctrl+0, the header's zoom
+/// buttons' operations on the main view (the left view never zooms).
+/// Task 133 adds its matches here. An unbound press does nothing.
 fn key_pressed(
     app: &mut ui::App,
     key: cosmic::iced::keyboard::Key,
@@ -810,14 +812,28 @@ fn key_pressed(
 ) -> Task<Message> {
     use cosmic::iced::keyboard::{Key, Modifiers, key::Named};
 
-    let step = match (key, modifiers) {
-        (Key::Named(Named::PageUp), modifiers) if modifiers.is_empty() => ui::PageStep::Previous,
-        (Key::Named(Named::PageDown), modifiers) if modifiers.is_empty() => ui::PageStep::Next,
-        (Key::Named(Named::Home), Modifiers::CTRL) => ui::PageStep::First,
-        (Key::Named(Named::End), Modifiers::CTRL) => ui::PageStep::Last,
-        _ => return Task::none(),
-    };
-    page_navigated(app, step)
+    // `as_ref` makes `Key::Character` a `&str`, so the character
+    // bindings match on the logical character the press produced.
+    match (key.as_ref(), modifiers) {
+        // The page-navigation hotkeys (task 131).
+        (Key::Named(Named::PageUp), modifiers) if modifiers.is_empty() => {
+            page_navigated(app, ui::PageStep::Previous)
+        }
+        (Key::Named(Named::PageDown), modifiers) if modifiers.is_empty() => {
+            page_navigated(app, ui::PageStep::Next)
+        }
+        (Key::Named(Named::Home), Modifiers::CTRL) => page_navigated(app, ui::PageStep::First),
+        (Key::Named(Named::End), Modifiers::CTRL) => page_navigated(app, ui::PageStep::Last),
+        // The zoom hotkeys (task 132): the header's zoom buttons'
+        // operations, on the main view only. Ctrl+= is matched on the
+        // `=` character: the physical key is shared with `+` on most
+        // layouts, so the "Ctrl++" users say is the same press (no
+        // Shift involved); a shifted `+` stays unbound.
+        (Key::Character("="), Modifiers::CTRL) => zoom(app, ui::Zoom::In),
+        (Key::Character("-"), Modifiers::CTRL) => zoom(app, ui::Zoom::Out),
+        (Key::Character("0"), Modifiers::CTRL) => zoom(app, ui::Zoom::Reset),
+        _ => Task::none(),
+    }
 }
 
 /// The page-navigation hotkeys' landing (task 131): the same as a jump
@@ -1050,9 +1066,9 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 /// switching to them, restoring the mode's own position otherwise,
 /// task 069), hide or show the left pane (task 128), open a picked
 /// file (replacing the loaded document), or act on a shortcut key press
-/// the view's widgets left unconsumed (task 130's plumbing — task 131's
-/// page-navigation hotkeys match it; the rest of the press is dropped
-/// until tasks 132–133 bind it).
+/// the view's widgets left unconsumed (task 130's plumbing — tasks
+/// 131–132's hotkeys match it; the rest of the press is dropped until
+/// task 133 binds it).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => page_rendered(app, index, image),
@@ -2925,6 +2941,131 @@ mod tests {
             "4",
             "the landed page, not the typed 7"
         );
+        Ok(())
+    }
+
+    /// A Ctrl+character key message (task 132's tests): the zoom
+    /// hotkeys' presses.
+    fn ctrl_char(c: char) -> Message {
+        Message::Key {
+            key: cosmic::iced::keyboard::Key::Character(c.into()),
+            modifiers: cosmic::iced::keyboard::Modifiers::CTRL,
+        }
+    }
+
+    /// The Ctrl+= hotkey (task 132): one step in from the default zoom,
+    /// the header's zoom-in button's operation — the viewport
+    /// re-renders at the new scale.
+    #[test]
+    fn update_key_ctrl_equal_zooms_in_one_step() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        assert_eq!(app.zoom(), ui::DEFAULT_ZOOM, "the default zoom");
+
+        let task = update(&mut app, ctrl_char('='));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the viewport re-renders at the new scale"
+        );
+        assert_eq!(app.zoom(), 2.25, "one step up (2.0 + 0.25)");
+        Ok(())
+    }
+
+    /// The Ctrl+- hotkey (task 132): one step out from the default
+    /// zoom, the header's zoom-out button's operation.
+    #[test]
+    fn update_key_ctrl_minus_zooms_out_one_step() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        assert_eq!(app.zoom(), ui::DEFAULT_ZOOM, "the default zoom");
+
+        let task = update(&mut app, ctrl_char('-'));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the viewport re-renders at the new scale"
+        );
+        assert_eq!(app.zoom(), 1.75, "one step down (2.0 - 0.25)");
+        Ok(())
+    }
+
+    /// The zoom hotkeys' clamping (task 132): the steps stop at
+    /// `MIN_ZOOM` and `MAX_ZOOM` — the step that moves nothing
+    /// commands nothing.
+    #[test]
+    fn update_key_zoom_steps_clamp_at_the_limits() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        // Step out to the bottom clamp: the step that no longer moves
+        // the scale commands nothing.
+        while iced_test::runtime::task::into_stream(update(&mut app, ctrl_char('-'))).is_some() {}
+        assert_eq!(app.zoom(), 0.5, "the bottom clamp (MIN_ZOOM)");
+        let task = update(&mut app, ctrl_char('-'));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "a step at the clamp asks for nothing"
+        );
+
+        // Step in to the top clamp, and stop there.
+        while iced_test::runtime::task::into_stream(update(&mut app, ctrl_char('='))).is_some() {}
+        assert_eq!(app.zoom(), ui::MAX_ZOOM, "the top clamp");
+        let task = update(&mut app, ctrl_char('='));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "a step at the clamp asks for nothing"
+        );
+        Ok(())
+    }
+
+    /// The Ctrl+0 hotkey (task 132): restores `ZOOM_RESET` (100%) from
+    /// any zoom.
+    #[test]
+    fn update_key_ctrl_zero_resets_the_zoom() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        // From the default zoom...
+        let task = update(&mut app, ctrl_char('0'));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the viewport re-renders at 100%"
+        );
+        assert_eq!(app.zoom(), 1.0, "the reset (ZOOM_RESET)");
+        // ...and from a stepped zoom.
+        let _task = update(&mut app, ctrl_char('='));
+        assert_eq!(app.zoom(), 1.25, "one step up");
+        let task = update(&mut app, ctrl_char('0'));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the viewport re-renders at 100%"
+        );
+        assert_eq!(app.zoom(), 1.0, "the reset (ZOOM_RESET)");
+        Ok(())
+    }
+
+    /// The Ctrl+0 hotkey at 100% (task 132): the reset that would not
+    /// move the scale does nothing — no command.
+    #[test]
+    fn update_key_ctrl_zero_at_the_reset_zoom_does_nothing() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        let _task = update(&mut app, ctrl_char('0'));
+        assert_eq!(app.zoom(), 1.0, "the reset (ZOOM_RESET)");
+
+        let task = update(&mut app, ctrl_char('0'));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the reset at 100% asks for nothing"
+        );
+        assert_eq!(app.zoom(), 1.0, "the scale never moved");
         Ok(())
     }
 
