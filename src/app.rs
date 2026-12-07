@@ -160,10 +160,15 @@ pub enum Message {
     SaveDue,
     /// A shortcut key press the view's widgets left unconsumed (task 130):
     /// the key with the modifiers held. While a header text field is
-    /// focused, the field keeps its own keys (typing, Enter, arrows,
-    /// Page Up/Down, Home/End) and they never arrive here. Auto-repeat
-    /// arrives as repeated messages. The app-level hotkeys (task 131's
-    /// page navigation, task 132's zoom; task 133 follows) match it.
+    /// focused, the field keeps its own keys (typing — including the
+    /// hotkeys' letters as plain typed characters — Ctrl+A/C/V/X, Enter,
+    /// Backspace/Delete, Home/End, arrows, Escape) and they never arrive
+    /// here. The hotkeys themselves pass the focused field through
+    /// (task 133): a Ctrl+letter arrives with its control character as
+    /// its typed text, which the widget filters, and F9 delivers no text
+    /// at all — evince's accelerator semantics. Auto-repeat arrives as
+    /// repeated messages. The app-level hotkeys (task 131's page
+    /// navigation, task 132's zoom, task 133's actions) match it.
     Key {
         key: cosmic::iced::keyboard::Key,
         modifiers: cosmic::iced::keyboard::Modifiers,
@@ -722,6 +727,20 @@ fn search_toggled(app: &mut ui::App) -> Task<Message> {
     focus_search_if_open(app.search().is_open())
 }
 
+/// The Ctrl+F hotkey (task 133): open the search and focus its field.
+/// A closed search takes the magnifier's path (open, then focus); an
+/// already-open search just gets the focus command again — evince's
+/// Ctrl+F opens (and refocuses) the bar; it never toggles it closed.
+/// The command is idempotent, so a repeat press on the focused field
+/// is a no-op that needs no focus state of its own.
+fn search_opened(app: &mut ui::App) -> Task<Message> {
+    if app.search().is_open() {
+        focus(ui::search_field_id())
+    } else {
+        search_toggled(app)
+    }
+}
+
 /// The `QueryChanged` arm: run the field's new query.
 fn query_changed(app: &mut ui::App, query: String) -> Task<Message> {
     app.on_query(&query);
@@ -797,14 +816,17 @@ fn jump_submitted(app: &mut ui::App, text: String) -> Task<Message> {
     }
 }
 
-/// The `Key` arm (task 130's plumbing; the app-level hotkeys, task 131
-/// onward): route the unconsumed key press to its hotkey. Task 131
+/// The `Key` arm (task 130's plumbing; the app-level hotkeys, tasks
+/// 131–133): route the unconsumed key press to its hotkey. Task 131
 /// binds the page-navigation keys — Page Up / Page Down with no other
 /// modifiers, Home / End with exactly Ctrl (evince's bindings); plain
 /// Home/End and the modified Page presses stay unbound. Task 132
 /// binds the zoom keys — Ctrl+= / Ctrl+- / Ctrl+0, the header's zoom
 /// buttons' operations on the main view (the left view never zooms).
-/// Task 133 adds its matches here. An unbound press does nothing.
+/// Task 133 binds the action keys — Ctrl+F / Ctrl+L / Ctrl+O with
+/// exactly Ctrl, and the unmodified F9; the modified letter presses
+/// and the modifier-held F9 stay unbound. An unbound press does
+/// nothing.
 fn key_pressed(
     app: &mut ui::App,
     key: cosmic::iced::keyboard::Key,
@@ -832,6 +854,16 @@ fn key_pressed(
         (Key::Character("="), Modifiers::CTRL) => zoom(app, ui::Zoom::In),
         (Key::Character("-"), Modifiers::CTRL) => zoom(app, ui::Zoom::Out),
         (Key::Character("0"), Modifiers::CTRL) => zoom(app, ui::Zoom::Reset),
+        // The action hotkeys (task 133): evince's Ctrl+F / Ctrl+L /
+        // Ctrl+O and the unmodified side-pane key F9. The letters
+        // match on the logical character, as the zoom keys do —
+        // `winit` reports them as `Character(c)` even with Ctrl held
+        // (no layout shift) — so a shifted letter stays unbound;
+        // F9 with any modifier held does nothing.
+        (Key::Character("f"), Modifiers::CTRL) => search_opened(app),
+        (Key::Character("l"), Modifiers::CTRL) => focus(ui::jump_field_id()),
+        (Key::Character("o"), Modifiers::CTRL) => open_file_picker(),
+        (Key::Named(Named::F9), modifiers) if modifiers.is_empty() => left_pane_toggled(app),
         _ => Task::none(),
     }
 }
@@ -1067,8 +1099,7 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 /// task 069), hide or show the left pane (task 128), open a picked
 /// file (replacing the loaded document), or act on a shortcut key press
 /// the view's widgets left unconsumed (task 130's plumbing — tasks
-/// 131–132's hotkeys match it; the rest of the press is dropped until
-/// task 133 binds it).
+/// 131–133's hotkeys match it; any other press is dropped).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => page_rendered(app, index, image),
@@ -3067,6 +3098,140 @@ mod tests {
         );
         assert_eq!(app.zoom(), 1.0, "the scale never moved");
         Ok(())
+    }
+
+    /// An unmodified character key press (task 133's tests): the
+    /// letters the hotkeys bind, without Ctrl.
+    fn plain_char(c: char) -> Message {
+        Message::Key {
+            key: cosmic::iced::keyboard::Key::Character(c.into()),
+            modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+        }
+    }
+
+    /// An unmodified named-key press (task 133's tests): F9.
+    fn named_key(n: cosmic::iced::keyboard::key::Named) -> Message {
+        Message::Key {
+            key: cosmic::iced::keyboard::Key::Named(n),
+            modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+        }
+    }
+
+    /// The Ctrl+F hotkey (task 133): opens the search, as the
+    /// magnifier does, and focuses its field — no document involved.
+    #[test]
+    fn update_key_ctrl_f_opens_the_search() {
+        let mut app = ui::App::new();
+        assert!(!app.search().is_open());
+
+        let task = update(&mut app, ctrl_char('f'));
+        assert!(app.search().is_open(), "the search is open");
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the field's focus command"
+        );
+    }
+
+    /// The Ctrl+F hotkey on an open search (task 133): it keeps the
+    /// search open — evince's Ctrl+F never toggles the bar closed —
+    /// and re-issues the focus command.
+    #[test]
+    fn update_key_ctrl_f_on_an_open_search_keeps_it_open() {
+        let mut app = ui::App::new();
+        let _task = update(&mut app, Message::SearchToggled);
+        assert!(app.search().is_open());
+
+        let task = update(&mut app, ctrl_char('f'));
+        assert!(app.search().is_open(), "Ctrl+F does not toggle it closed");
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the focus command is re-issued"
+        );
+    }
+
+    /// The Ctrl+L hotkey (task 133): focuses the jump-to-page field —
+    /// the command is issued even without a document, where the field
+    /// is absent and the command finds nothing.
+    #[test]
+    fn update_key_ctrl_l_focuses_the_jump_field() {
+        let mut app = ui::App::new();
+
+        let task = update(&mut app, ctrl_char('l'));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the field's focus command"
+        );
+    }
+
+    /// The F9 hotkey (task 133): toggles the left pane (task 128's
+    /// deferred shortcut). The hide commands nothing; the show
+    /// commands the panes back (the main pane's remembered offset,
+    /// the previews' recentering needs the left viewport this app
+    /// never reported).
+    #[test]
+    fn update_key_f9_toggles_the_left_pane() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        assert!(app.left_visible());
+        // The main pane settles in: its remembered offset is what the
+        // show commands back.
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: 0.0,
+                viewport_height: 500.0,
+            },
+        );
+
+        // F9 hides the pane: the split collapses, nothing is commanded.
+        let task = update(&mut app, named_key(cosmic::iced::keyboard::key::Named::F9));
+        assert!(!app.left_visible(), "the pane is hidden");
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "a hide commands nothing"
+        );
+
+        // F9 shows it again: the split returns, the main pane is
+        // commanded to its offset.
+        let task = update(&mut app, named_key(cosmic::iced::keyboard::key::Named::F9));
+        assert!(app.left_visible(), "the pane is back");
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_some(),
+            "the show commands the panes back"
+        );
+        Ok(())
+    }
+
+    /// The action hotkeys' exact modifiers (task 133): the letters
+    /// without Ctrl and F9 with a modifier held are unbound — they do
+    /// nothing.
+    #[test]
+    fn update_key_unbound_action_presses_do_nothing() {
+        let mut app = ui::App::new();
+
+        for message in [plain_char('f'), plain_char('l'), plain_char('o')] {
+            let task = update(&mut app, message);
+            assert!(
+                iced_test::runtime::task::into_stream(task).is_none(),
+                "the unmodified letter is unbound"
+            );
+        }
+        assert!(!app.search().is_open(), "the search never opened");
+        let task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::F9),
+                modifiers: cosmic::iced::keyboard::Modifiers::SHIFT,
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the modifier-held F9 is unbound"
+        );
+        assert!(app.left_visible(), "the pane never toggled");
     }
 
     /// Feed the key subscription (task 130) a single interaction with the
