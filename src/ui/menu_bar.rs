@@ -2,10 +2,10 @@
 //! repurposed): the search toggle, the search field, the next/previous
 //! result buttons, and the jump-to-page field — the header's end region,
 //! built by [`header_end`] for the `Application` impl. The header's start
-//! region (the File menu) is built in `app.rs` on the header's own
-//! action type. (The left pane's mode tabs sit at the top of the left
-//! pane, task 069; the search's result indicator floats on the main pane
-//! while the search is open, task 067.)
+//! region (the File and View menus, task 134) is built in `app.rs` on
+//! the header's own action type. (The left pane's mode tabs sit at the
+//! top of the left pane, task 069; the search's result indicator floats
+//! on the main pane while the search is open, task 067.)
 
 use std::path::Path;
 
@@ -45,8 +45,8 @@ pub fn magnifier_button_id() -> cosmic::iced::widget::Id {
 /// at the header's right end (task 100's convention; the header packs
 /// its `end` elements right, so the open field sits in place of the
 /// closed magnifier and grows left from it, the header's own spacing
-/// between the elements). The File menu's zoom rows are in the header's
-/// start region (task 099). `on_toggle` reports the search open and
+/// between the elements). The zoom rows are in the header's View menu
+/// (task 134). `on_toggle` reports the search open and
 /// close buttons; `on_input` reports the field's text on every change;
 /// `on_step` reports the next/previous result buttons;
 /// `on_case_sensitive` reports the "Aa" match-case toggle's new state
@@ -326,19 +326,25 @@ pub(crate) fn file_name(path: &Path) -> String {
 /// menu's root button styles it (the `MenuRoot` class), so it needs no
 /// ink nudge or tooltip of its own.
 pub const FILE_MENU_LABEL: &str = "File";
+/// The header View menu's trigger label (task 134): the "View" text
+/// label — the zoom rows' home, moved out of the File menu. Styled by
+/// the cosmic menu's root button like the File trigger (task 102).
+pub const VIEW_MENU_LABEL: &str = "View";
 /// The "Open file…" entry's text (task 065).
 pub const OPEN_FILE_TEXT: &str = "Open file…";
 /// The "Document properties…" entry's text (task 066).
 pub const PROPERTIES_TEXT: &str = "Document properties…";
-/// The zoom rows' text (task 099): the main pane's zoom controls, in the
-/// menu as flat rows.
+/// The zoom rows' text (task 099; the View menu, task 134): the main
+/// pane's zoom controls, in the menu as flat rows.
 pub const ZOOM_IN_TEXT: &str = "Zoom in";
 pub const ZOOM_OUT_TEXT: &str = "Zoom out";
 pub const ZOOM_RESET_TEXT: &str = "Reset zoom to 100%";
 /// The recents folder's row text (task 093).
 pub const RECENTS_TEXT: &str = "Recents";
-/// The file menu's dropdown width: wide enough for "Reset zoom to 100%"
-/// and the long recent file names the rows middle-ellipsize within.
+/// The header menus' uniform dropdown width (task 134's
+/// `ItemWidth::Uniform`): wide enough for "Reset zoom to 100%" (the
+/// View menu's longest row) and the long recent file names the File
+/// menu's rows middle-ellipsize within.
 pub const FILE_MENU_WIDTH: u16 = 200;
 /// The search's magnifier (task 102): the COSMIC symbolic XDG icon —
 /// the platform's real search icon, resolved against the system's icon

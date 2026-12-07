@@ -140,7 +140,7 @@ standard.
 | `panel_padding()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties panel |
 | `row_spacing()` (task 098) | theme token: `space_xxxs` (4 px at the Standard scale) | Properties rows |
 | `jump_suffix_spacing()` (task 113) | theme token: `space_xxxs` (4 px at the Standard scale) | Header jump input → its `" / total"` suffix |
-| `FILE_MENU_WIDTH` | 200 px | The header File menu's dropdown width (task 102) |
+| `FILE_MENU_WIDTH` | 200 px | The header menus' uniform dropdown width (task 102; task 134) |
 
 The remaining spacing values stay fixed (task 098): the 10 px ones
 (`PANE_ROW_SPACING`, `PAGE_SPACING`,
@@ -149,8 +149,8 @@ The remaining spacing values stay fixed (task 098): the 10 px ones
 tokens are 8 and 12), as does the 2 px `THUMBNAIL_NUMBER_GAP` —
 mapping any of them would drift the app at the Standard scale. The
 hit areas (`PANE_DIVIDER_LEEWAY`) do not follow the density either.
-The File menu's own geometry (its rows, padding, radius) is COSMIC's
-menu widget's (task 102), not ours.
+The header menus' own geometry (their rows, padding, radius) is
+COSMIC's menu widget's (task 102), not ours.
 
 Fixed element widths: search field 200 px, jump-to-page input 40 px
 (task 111's split: just wide enough for a 3-digit page; the static
@@ -177,21 +177,24 @@ and end regions (the in-content 40 px bar of tasks 065–101 is gone; its
 height, padding and colors were the bar's own and are no longer ours).
 The header's own chrome — background, the window's close/maximize
 buttons — is the runtime's; only the start/end content is ours.
-Start region (task 102): the File menu — `File` trigger (the cosmic
-menu's `MenuRoot` button styles it, task 099's convention) via
-`responsive_menu_bar` (`src/app.rs` `header_start`), a 200 px dropdown
-(`FILE_MENU_WIDTH`) with COSMIC's own menu geometry and styling (the
-pinned widget replaces task 087/090/097's hand-built `file_menu_style`:
-its panel, border, 36 px rows, hover/press fills, dividers and radius
-are the theme's): "Open file…", a "Recents" folder — absent while the
-recents list is empty — that opens on hover and lists the recents, up
-to 5, newest first, task 093 (the menu's actions must be `Copy`, so a
-pressed entry carries its index in the list as displayed; the app
-resolves it, `src/app.rs` `HeaderAction`), "Document properties…"
-while a document is open, then — after a divider — the zoom rows
-"Zoom in" / "Zoom out" / "Reset zoom to 100%", task 099: the zoom
-controls live in the menu, and the current scale is not shown in the
-bar (superseding task 083's scale label). The menu's responsive
+Start region (task 102; the View menu, task 134): the File and View
+menus — `File` and `View` triggers (the cosmic menu's `MenuRoot`
+button styles them, task 099's convention) via `responsive_menu_bar`
+(`src/app.rs` `header_start`), 200 px dropdowns each (`FILE_MENU_WIDTH`
+as `ItemWidth::Uniform`) with COSMIC's own menu geometry and styling
+(the pinned widget replaces task 087/090/097's hand-built
+`file_menu_style`: its panel, border, 36 px rows, hover/press fills,
+dividers and radius are the theme's). The File menu lists "Open
+file…", a "Recents" folder — absent while the recents list is empty —
+that opens on hover and lists the recents, up to 5, newest first,
+task 093 (the menu's actions must be `Copy`, so a pressed entry
+carries its index in the list as displayed; the app resolves it,
+`src/app.rs` `HeaderAction`), and "Document properties…" while a
+document is open. The View menu carries the zoom rows "Zoom in" /
+"Zoom out" / "Reset zoom to 100%" moved out of the File menu (task
+134): the zoom controls live in the menu, and the current scale is not
+shown in the bar (superseding task 083's scale label). The menus'
+responsive
 collapse is tracked by the runtime under a stable bar id
 (`menu_bar_id()`, task 102); its state travels the app's
 `Message::Surface` channel, re-emitted as `cosmic::Action::Surface`

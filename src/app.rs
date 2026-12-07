@@ -101,8 +101,8 @@ pub enum Message {
     /// The user pressed Esc while a row was being edited (task 094):
     /// cancel the edit — the title and the store are untouched.
     BookmarkEditCanceled,
-    /// The user zoomed the main pane — the File menu's zoom rows
-    /// (task 099) or Ctrl+wheel over it.
+    /// The user zoomed the main pane — the View menu's zoom rows
+    /// (task 134) or Ctrl+wheel over it.
     Zoom {
         change: ui::Zoom,
     },
@@ -213,7 +213,8 @@ pub(crate) enum HeaderAction {
     Recent(usize),
     /// The "Document properties…" entry: open the properties popup.
     DocumentProperties,
-    /// A zoom row (task 099 moved them into the menu).
+    /// A zoom row (task 099 moved them into the menu; task 134's
+    /// View menu).
     Zoom(ui::Zoom),
 }
 
@@ -242,13 +243,15 @@ pub fn menu_bar_id() -> cosmic::iced::id::Id {
         .clone()
 }
 
-/// The header File menu's items (task 102): "Open file…", the recent
-/// files (newest first) in a "Recents" folder that opens on cursor hover,
-/// — while a document is open — "Document properties…" (task 066), and
-/// the zoom rows (task 099). Task 101's in-content rows, now typed on
-/// the header's [`HeaderAction`]; the widget's own `Item`s give the
-/// rows the menu's geometry, icons, and middle-ellipsis for free.
-fn file_menu_items(
+/// The header menus' items (task 102; the View menu, task 134): the
+/// File menu — "Open file…", the recent files (newest first) in a
+/// "Recents" folder that opens on cursor hover, and — while a document
+/// is open — "Document properties…" (task 066) — then the View menu,
+/// the zoom rows moved out of the File menu (task 099). Task 101's
+/// in-content rows, now typed on the header's [`HeaderAction`]; the
+/// widget's own `Item`s give the rows the menu's geometry, icons, and
+/// middle-ellipsis for free.
+fn header_menu_items(
     app: &ui::App,
 ) -> Vec<(
     String,
@@ -256,16 +259,16 @@ fn file_menu_items(
 )> {
     use cosmic::widget::menu::Item;
 
-    let mut items = vec![Item::Button(
+    let mut file = vec![Item::Button(
         ui::menu_bar::OPEN_FILE_TEXT.into(),
         None,
         HeaderAction::OpenFile,
     )];
     if !app.recents().is_empty() {
-        items.push(Item::Divider);
+        file.push(Item::Divider);
         // The action carries the index, not the path: the app resolves
         // it against the recents list as displayed.
-        items.push(Item::Folder(
+        file.push(Item::Folder(
             ui::menu_bar::RECENTS_TEXT.into(),
             app.recents()
                 .iter()
@@ -282,17 +285,16 @@ fn file_menu_items(
     }
     // Only with a document open: there is nothing to show otherwise.
     if app.document().is_some() {
-        items.push(Item::Divider);
-        items.push(Item::Button(
+        file.push(Item::Divider);
+        file.push(Item::Button(
             ui::menu_bar::PROPERTIES_TEXT.into(),
             None,
             HeaderAction::DocumentProperties,
         ));
     }
-    // The zoom group (task 099): always present and always last, so the
-    // leading divider is unconditional.
-    items.extend([
-        Item::Divider,
+    // The View menu (task 134): the zoom rows, moved out of the File
+    // menu — always present.
+    let view = vec![
         Item::Button(
             ui::menu_bar::ZOOM_IN_TEXT.into(),
             None,
@@ -308,8 +310,11 @@ fn file_menu_items(
             None,
             HeaderAction::Zoom(ui::Zoom::Reset),
         ),
-    ]);
-    vec![(ui::menu_bar::FILE_MENU_LABEL.into(), items)]
+    ];
+    vec![
+        (ui::menu_bar::FILE_MENU_LABEL.into(), file),
+        (ui::menu_bar::VIEW_MENU_LABEL.into(), view),
+    ]
 }
 
 /// The header's left-pane toggle's id (task 128), used to find it in
@@ -340,11 +345,12 @@ fn left_pane_toggle(visible: bool) -> cosmic::Element<'static, Message> {
 }
 
 /// The header's start elements (task 102; task 118): the left-pane
-/// toggle (task 128), then the File menu. The `Application` impl and
-/// the tests' frame compositor (`harness::frame_simulator`) build them
-/// from here, the one place. The tests pass a default core: the menu
-/// bar's responsive state (its collapse) is tracked in the real core by
-/// the runtime and is empty here, so the bar renders expanded.
+/// toggle (task 128), then the File and View menus (task 134). The
+/// `Application` impl and the tests' frame compositor
+/// (`harness::frame_simulator`) build them from here, the one place.
+/// The tests pass a default core: the menu bar's responsive state (its
+/// collapse) is tracked in the real core by the runtime and is empty
+/// here, so the bar renders expanded.
 pub fn header_start<'a>(core: &cosmic::Core, app: &ui::App) -> Vec<cosmic::Element<'a, Message>> {
     use cosmic::widget::menu::ItemWidth;
 
@@ -357,7 +363,7 @@ pub fn header_start<'a>(core: &cosmic::Core, app: &ui::App) -> Vec<cosmic::Eleme
                 &std::collections::HashMap::new(),
                 menu_bar_id(),
                 Message::Surface,
-                file_menu_items(app),
+                header_menu_items(app),
             ),
     ]
 }
@@ -442,10 +448,11 @@ impl cosmic::Application for App {
     }
 
     /// The COSMIC header's start region (task 102; task 118): the
-    /// left-pane toggle (task 128), then the File menu — the in-content
-    /// bar of task 101, now hosted by the real header. The menu
-    /// publishes its [`HeaderAction`]s as app messages directly; the
-    /// `Surface` channel carries only its responsive state.
+    /// left-pane toggle (task 128), then the File and View menus
+    /// (task 134) — the in-content bar of task 101, now hosted by the
+    /// real header. The menus publish their [`HeaderAction`]s as app
+    /// messages directly; the `Surface` channel carries only their
+    /// responsive state.
     fn header_start(&self) -> Vec<cosmic::Element<'_, Message>> {
         header_start(self.core(), &self.inner)
     }
@@ -1848,8 +1855,8 @@ mod tests {
     fn header_action_maps_to_the_app_messages() {
         use cosmic::widget::menu::Action;
 
-        // The File menu's rows publish these actions (task 102): each
-        // must translate to the app message its handler expects.
+        // The header menus' rows publish these actions (task 102):
+        // each must translate to the app message its handler expects.
         assert!(matches!(
             HeaderAction::OpenFile.message(),
             Message::OpenFile
@@ -1882,35 +1889,48 @@ mod tests {
         ));
     }
 
+    /// The View menu's rows (task 134): the zoom rows moved out of the
+    /// File menu — exactly three, in order, each row its action and
+    /// text.
+    fn assert_view_menu(items: &[cosmic::widget::menu::Item<HeaderAction, String>]) {
+        use cosmic::widget::menu::Item;
+
+        match items {
+            [
+                Item::Button(zoom_in, _, HeaderAction::Zoom(ui::Zoom::In)),
+                Item::Button(zoom_out, _, HeaderAction::Zoom(ui::Zoom::Out)),
+                Item::Button(zoom_reset, _, HeaderAction::Zoom(ui::Zoom::Reset)),
+            ] => {
+                assert_eq!(zoom_in, ui::menu_bar::ZOOM_IN_TEXT);
+                assert_eq!(zoom_out, ui::menu_bar::ZOOM_OUT_TEXT);
+                assert_eq!(zoom_reset, ui::menu_bar::ZOOM_RESET_TEXT);
+            }
+            _ => panic!("the View menu: the zoom rows, in order"),
+        }
+    }
+
     /// The File menu without a document and without recents (task
     /// 104's re-scope, the widget test's data-level successor):
-    /// "Open file…", the divider, and the zoom rows — nothing else,
-    /// in that order, each row its action.
+    /// "Open file…" — nothing else; the zoom rows sit in the View
+    /// menu (task 134).
     #[test]
     fn file_menu_without_document_or_recents() {
         use cosmic::widget::menu::Item;
 
         let app = ui::App::new();
-        let menu = file_menu_items(&app);
-        let [(label, items)] = menu.as_slice() else {
-            panic!("the single File menu root");
+        let menu = header_menu_items(&app);
+        let [(file_label, file), (view_label, view)] = menu.as_slice() else {
+            panic!("the File and View menu roots");
         };
-        assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
-        match items.as_slice() {
-            [
-                Item::Button(open, _, HeaderAction::OpenFile),
-                Item::Divider,
-                Item::Button(zoom_in, _, HeaderAction::Zoom(ui::Zoom::In)),
-                Item::Button(zoom_out, _, HeaderAction::Zoom(ui::Zoom::Out)),
-                Item::Button(zoom_reset, _, HeaderAction::Zoom(ui::Zoom::Reset)),
-            ] => {
+        assert_eq!(file_label, ui::menu_bar::FILE_MENU_LABEL);
+        assert_eq!(view_label, ui::menu_bar::VIEW_MENU_LABEL);
+        match file.as_slice() {
+            [Item::Button(open, _, HeaderAction::OpenFile)] => {
                 assert_eq!(open, ui::menu_bar::OPEN_FILE_TEXT);
-                assert_eq!(zoom_in, ui::menu_bar::ZOOM_IN_TEXT);
-                assert_eq!(zoom_out, ui::menu_bar::ZOOM_OUT_TEXT);
-                assert_eq!(zoom_reset, ui::menu_bar::ZOOM_RESET_TEXT);
             }
-            _ => panic!("no document, no recents: the open entry, the divider, the zoom rows"),
+            _ => panic!("no document, no recents: the open entry only"),
         }
+        assert_view_menu(view);
     }
 
     /// The File menu with recents (task 104's re-scope): the
@@ -1934,9 +1954,9 @@ mod tests {
             app.record_recent(&file, Path::new(name));
         }
 
-        let menu = file_menu_items(&app);
-        let [(label, items)] = menu.as_slice() else {
-            panic!("the single File menu root");
+        let menu = header_menu_items(&app);
+        let [(label, items), (_, view)] = menu.as_slice() else {
+            panic!("the File and View menu roots");
         };
         assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
         match items.as_slice() {
@@ -1944,10 +1964,6 @@ mod tests {
                 Item::Button(_, _, HeaderAction::OpenFile),
                 Item::Divider,
                 Item::Folder(recents, children),
-                Item::Divider,
-                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::In)),
-                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::Out)),
-                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::Reset)),
             ] => {
                 assert_eq!(recents, ui::menu_bar::RECENTS_TEXT);
                 match children.as_slice() {
@@ -1971,17 +1987,16 @@ mod tests {
                     }
                 }
             }
-            _ => panic!(
-                "with recents: the open entry, the Recents folder, the divider, the zoom rows"
-            ),
+            _ => panic!("with recents: the open entry, the Recents folder"),
         }
+        assert_view_menu(view);
         let _ = std::fs::remove_file(&file);
     }
 
     /// The File menu with a document open (task 104's re-scope):
-    /// the "Document properties…" row stands between the (absent
-    /// here) recents and the zoom rows — it is the only entry
-    /// conditioned on the document state.
+    /// the "Document properties…" row stands behind the (absent
+    /// here) recents — it is the only entry conditioned on the
+    /// document state; the zoom rows sit in the View menu (task 134).
     #[test]
     fn file_menu_lists_properties_with_a_document() -> Result<(), core::open::OpenError> {
         use cosmic::widget::menu::Item;
@@ -1991,9 +2006,9 @@ mod tests {
         let mut app = ui::App::new();
         app.load(Arc::new(document), &path);
 
-        let menu = file_menu_items(&app);
-        let [(label, items)] = menu.as_slice() else {
-            panic!("the single File menu root");
+        let menu = header_menu_items(&app);
+        let [(label, items), (_, view)] = menu.as_slice() else {
+            panic!("the File and View menu roots");
         };
         assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
         match items.as_slice() {
@@ -2001,17 +2016,12 @@ mod tests {
                 Item::Button(_, _, HeaderAction::OpenFile),
                 Item::Divider,
                 Item::Button(properties, _, HeaderAction::DocumentProperties),
-                Item::Divider,
-                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::In)),
-                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::Out)),
-                Item::Button(_, _, HeaderAction::Zoom(ui::Zoom::Reset)),
             ] => {
                 assert_eq!(properties, ui::menu_bar::PROPERTIES_TEXT);
             }
-            _ => panic!(
-                "with a document: the open entry, the properties row, the divider, the zoom rows"
-            ),
+            _ => panic!("with a document: the open entry, the properties row"),
         }
+        assert_view_menu(view);
         Ok(())
     }
 
