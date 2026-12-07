@@ -267,6 +267,54 @@ pub fn ctrl_wheel(
     sim.into_messages().collect()
 }
 
+/// A key-press event with `modifiers` held (task 130) — the press half
+/// of a tap: the key plumbing reports only presses (the release and the
+/// modifier changes carry no message), so the tests simulate the press
+/// alone. `text` is the press's typed character: a character key
+/// without it types nothing, as a physical key without a layout would.
+pub fn key_press_event(
+    key: impl Into<cosmic::iced::keyboard::Key>,
+    modifiers: cosmic::iced::keyboard::Modifiers,
+    text: Option<cosmic::iced::core::SmolStr>,
+) -> cosmic::iced::Event {
+    let key = key.into();
+    cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: cosmic::iced::keyboard::key::Physical::Unidentified(
+            cosmic::iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: cosmic::iced::keyboard::Location::Standard,
+        modifiers,
+        text,
+        repeat: false,
+    })
+}
+
+/// Feed the app's key subscription (task 130) the interaction a key
+/// press produced — the event with the status the view decided (a
+/// focused field captures its own keys) — and collect the messages it
+/// reports. The runtime feeds the subscription exactly this
+/// interaction: `vendor/libcosmic/iced/winit/src/lib.rs` zips each
+/// window event with its status and broadcasts it.
+pub fn key_subscription_messages(
+    event: &cosmic::iced::Event,
+    status: cosmic::iced::event::Status,
+) -> Vec<Message> {
+    use cosmic::iced::runtime::futures::subscription;
+
+    let mut recipes = subscription::into_recipes(app::key_events());
+    assert_eq!(recipes.len(), 1, "the key subscription is a single recipe");
+    let stream = recipes.pop().expect("the single recipe").stream(Box::pin(
+        cosmic::iced::futures::stream::iter([subscription::Event::Interaction {
+            window: cosmic::iced::window::Id::unique(),
+            event: event.clone(),
+            status,
+        }]),
+    ));
+    cosmic::iced::futures::executor::block_on(cosmic::iced::futures::StreamExt::collect(stream))
+}
+
 /// Wheel `pixels` over `pane`'s center and return the report's
 /// `(offset, viewport_height)`: the wheel event reaches the real view,
 /// which reports its new offset as a single `Scrolled` naming `pane`.

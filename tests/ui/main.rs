@@ -854,6 +854,93 @@ fn ui_search_highlights_clear() {
     }
 }
 
+/// The key plumbing (task 130): the same character press — with no
+/// field focused, the view leaves it unconsumed and the key
+/// subscription reports it as `Message::Key`; with the jump field
+/// focused, the field keeps its key — the view captures the press and
+/// reports the typed character, and the key subscription stays silent.
+#[test]
+fn ui_key_plumbing_suppresses_the_focused_field() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    let typed = cosmic::iced::core::SmolStr::new_inline("5");
+    let event = harness::key_press_event(
+        cosmic::iced::keyboard::Key::Character(typed.clone()),
+        cosmic::iced::keyboard::Modifiers::empty(),
+        Some(typed.clone()),
+    );
+
+    // No field focused: the view leaves the press unconsumed — it
+    // reports nothing — and the key subscription reports the key.
+    {
+        let mut sim = harness::frame_simulator(&harness.app);
+        let status = sim
+            .simulate([event.clone()])
+            .first()
+            .copied()
+            .expect("the simulated press has a status");
+        assert_eq!(
+            status,
+            cosmic::iced::event::Status::Ignored,
+            "with no field focused the view leaves the press unconsumed"
+        );
+        assert!(
+            sim.into_messages().next().is_none(),
+            "the view reports nothing"
+        );
+
+        let reported = harness::key_subscription_messages(&event, status);
+        let [message] = reported.as_slice() else {
+            panic!(
+                "the key subscription reports the press, got {} message(s)",
+                reported.len()
+            )
+        };
+        let Message::Key { key, modifiers } = message else {
+            panic!("the press reports the key message, got {message:?}")
+        };
+        assert_eq!(key, &cosmic::iced::keyboard::Key::Character(typed.clone()));
+        assert!(modifiers.is_empty(), "no modifiers were held");
+    }
+
+    // The jump field focused: the field keeps its key — the view
+    // captures the press and reports the typed character, and the key
+    // subscription stays silent.
+    {
+        let mut sim = harness::frame_simulator(&harness.app);
+        sim.click(jump_field_id()).expect("the jump field");
+        let status = sim
+            .simulate([event.clone()])
+            .first()
+            .copied()
+            .expect("the simulated press has a status");
+        assert_eq!(
+            status,
+            cosmic::iced::event::Status::Captured,
+            "the focused field captures its own key"
+        );
+        assert!(
+            harness::key_subscription_messages(&event, status).is_empty(),
+            "the focused field's key reports no shortcut"
+        );
+
+        let messages: Vec<Message> = sim.into_messages().collect();
+        let [message] = messages.as_slice() else {
+            panic!(
+                "the field reports the typed character, got {} message(s)",
+                messages.len()
+            )
+        };
+        let Message::JumpField { text } = message else {
+            panic!("the field keeps its key, got {message:?}")
+        };
+        // The field mirrored the current page ("1") before the press;
+        // the typed character lands where the click put the cursor.
+        assert_eq!(text, "15");
+    }
+}
+
 /// The "Aa" toggle re-runs the current query with the new case
 /// sensitivity (task 071): an uppercase query goes from "no results" to
 /// two matches, and back.

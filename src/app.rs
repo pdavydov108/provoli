@@ -158,6 +158,15 @@ pub enum Message {
     /// The debounced-save tick fired (task 063): persist the layout state if
     /// it changed.
     SaveDue,
+    /// A shortcut key press the view's widgets left unconsumed (task 130):
+    /// the key with the modifiers held. While a header text field is
+    /// focused, the field keeps its own keys (typing, Enter, arrows) and
+    /// they never arrive here. Auto-repeat arrives as repeated messages.
+    /// The app-level hotkeys (tasks 131–133) match it.
+    Key {
+        key: cosmic::iced::keyboard::Key,
+        modifiers: cosmic::iced::keyboard::Modifiers,
+    },
     /// The cosmic header's surface channel (task 102): the header's menu
     /// bar reports its responsive state through it; the message is
     /// re-emitted as `cosmic::Action::Surface` for the runtime to
@@ -523,8 +532,10 @@ pub fn window_size() -> Size {
 }
 
 /// The app's subscriptions (task 063): the window's resize and move events
-/// update the stored window layout, and a periodic tick drives the debounced
-/// save. The `Application::subscription` impl wires it into the runtime.
+/// update the stored window layout, a periodic tick drives the debounced
+/// save, and the key-capture stream reports the app-level shortcut presses
+/// (task 130). The `Application::subscription` impl wires it into the
+/// runtime.
 pub(crate) fn subscription(_app: &ui::App) -> Subscription<Message> {
     Subscription::batch([
         cosmic::iced::window::events().filter_map(|(_id, event)| match event {
@@ -533,7 +544,31 @@ pub(crate) fn subscription(_app: &ui::App) -> Subscription<Message> {
             _ => None,
         }),
         cosmic::iced::time::every(SAVE_INTERVAL).map(|_| Message::SaveDue),
+        key_events(),
     ])
+}
+
+/// The key-capture stream for the app-level shortcuts (task 130; M13's
+/// hotkeys, tasks 131–133, route through it): the fork's
+/// `keyboard::listen` reports only the key presses the view's widgets
+/// left unconsumed (`Status::Ignored`), so while a header text field is
+/// focused the field keeps its own keys — typing, Enter, arrows — and
+/// they reach no shortcut. The same unconsumed-keys contract the fork's
+/// own `keyboard_nav` subscription (the runner's Ctrl+F, Esc, Tab) runs
+/// on. `tests/ui` feeds its recipe the simulator's statuses directly.
+pub fn key_events() -> Subscription<Message> {
+    cosmic::iced::keyboard::listen().filter_map(key_message)
+}
+
+/// The key press to the app's key message (task 130): only `KeyPressed`
+/// — the key's release and the modifier changes carry no shortcut.
+fn key_message(event: cosmic::iced::keyboard::Event) -> Option<Message> {
+    match event {
+        cosmic::iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            Some(Message::Key { key, modifiers })
+        }
+        _ => None,
+    }
 }
 
 /// Ask the user to pick a file, on a background thread: rfd's picker
@@ -965,8 +1000,11 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 /// through the results, which scrolls both panes), switch the left
 /// pane's mode (re-centering the previews on the current page when
 /// switching to them, restoring the mode's own position otherwise,
-/// task 069), hide or show the left pane (task 128), or open a picked
-/// file (replacing the loaded document).
+/// task 069), hide or show the left pane (task 128), open a picked
+/// file (replacing the loaded document), or acknowledge a shortcut key
+/// press the view's widgets left unconsumed (task 130 — the app-level
+/// hotkeys, tasks 131–133, match it; until they land, the press is
+/// dropped).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => page_rendered(app, index, image),
@@ -1013,6 +1051,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::WindowMoved { position } => window_moved(app, position),
         Message::PaneResized(event) => pane_resized(app, event),
         Message::SaveDue => save_due(app),
+        // The key plumbing (task 130): tasks 131–133 match the press
+        // into their hotkeys; until they land, the press is dropped.
+        Message::Key { .. } => Task::none(),
         // The header's channel is intercepted by the `Application` impl
         // (task 102) before it reaches the app state — unreachable here.
         Message::Surface(_) => Task::none(),
@@ -2626,5 +2667,116 @@ mod tests {
         );
         let _ = std::fs::remove_file(&source);
         let _ = std::fs::remove_file(&target);
+    }
+
+    /// Feed the key subscription (task 130) a single interaction with the
+    /// given status, and collect the messages it reports — the pipeline the
+    /// runtime runs: the view decides the status (a focused field consumes
+    /// its own keys), and the subscription reports the unconsumed events.
+    fn key_subscription_messages(
+        event: cosmic::iced::Event,
+        status: cosmic::iced::event::Status,
+    ) -> Vec<Message> {
+        use cosmic::iced::runtime::futures::subscription;
+
+        let mut recipes = subscription::into_recipes(key_events());
+        assert_eq!(recipes.len(), 1, "the key subscription is a single recipe");
+        let stream = recipes.pop().expect("the single recipe").stream(Box::pin(
+            cosmic::iced::futures::stream::iter([subscription::Event::Interaction {
+                window: cosmic::iced::window::Id::unique(),
+                event,
+                status,
+            }]),
+        ));
+        cosmic::iced::futures::executor::block_on(cosmic::iced::futures::StreamExt::collect(stream))
+    }
+
+    /// A key-press event with `modifiers` held (task 130) — the press half
+    /// of a tap: the key plumbing reports only presses.
+    fn key_press_event(
+        key: cosmic::iced::keyboard::Key,
+        modifiers: cosmic::iced::keyboard::Modifiers,
+    ) -> cosmic::iced::Event {
+        cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: cosmic::iced::keyboard::key::Physical::Unidentified(
+                cosmic::iced::keyboard::key::NativeCode::Unidentified,
+            ),
+            location: cosmic::iced::keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    /// The key subscription (task 130): an unconsumed press reports
+    /// `Message::Key` with the key and the modifiers held.
+    #[test]
+    fn key_subscription_reports_the_unconsumed_press() {
+        let event = key_press_event(
+            cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::PageUp),
+            cosmic::iced::keyboard::Modifiers::CTRL,
+        );
+
+        let messages = key_subscription_messages(event, cosmic::iced::event::Status::Ignored);
+        let [message] = messages.as_slice() else {
+            panic!("the unconsumed press reports exactly one message")
+        };
+        let Message::Key { key, modifiers } = message else {
+            panic!("the press reports the key message, got {message:?}")
+        };
+        assert_eq!(
+            key,
+            &cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::PageUp),
+            "the key reaches the message"
+        );
+        assert!(modifiers.control(), "the modifiers reach the message");
+    }
+
+    /// The key subscription (task 130): the same press the view consumed —
+    /// a focused field kept its key — reports no shortcut.
+    #[test]
+    fn key_subscription_stays_silent_on_a_consumed_press() {
+        let event = key_press_event(
+            cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::PageUp),
+            cosmic::iced::keyboard::Modifiers::CTRL,
+        );
+
+        assert!(
+            key_subscription_messages(event, cosmic::iced::event::Status::Captured).is_empty(),
+            "a consumed press reports no shortcut"
+        );
+    }
+
+    /// The key subscription (task 130): the key's release and the modifier
+    /// changes carry no shortcut, consumed or not.
+    #[test]
+    fn key_subscription_ignores_releases_and_modifier_changes() {
+        let release = cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::KeyReleased {
+            key: cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::PageUp),
+            modified_key: cosmic::iced::keyboard::Key::Named(
+                cosmic::iced::keyboard::key::Named::PageUp,
+            ),
+            physical_key: cosmic::iced::keyboard::key::Physical::Unidentified(
+                cosmic::iced::keyboard::key::NativeCode::Unidentified,
+            ),
+            location: cosmic::iced::keyboard::Location::Standard,
+            modifiers: cosmic::iced::keyboard::Modifiers::CTRL,
+        });
+        let modifiers_changed =
+            cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::ModifiersChanged(
+                cosmic::iced::keyboard::Modifiers::CTRL,
+            ));
+
+        assert!(
+            key_subscription_messages(release, cosmic::iced::event::Status::Ignored).is_empty(),
+            "the release reports no shortcut"
+        );
+        assert!(
+            key_subscription_messages(modifiers_changed, cosmic::iced::event::Status::Ignored)
+                .is_empty(),
+            "the modifier change reports no shortcut"
+        );
     }
 }
