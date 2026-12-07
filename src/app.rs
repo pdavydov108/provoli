@@ -205,7 +205,7 @@ pub struct Flags {
 /// that list in `update`. The action's message is the app's `Message`
 /// itself, so the menu publishes it directly; only the header's responsive
 /// state travels the `Surface` channel.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HeaderAction {
     /// The "Open file…" entry: pick a file.
     OpenFile,
@@ -317,6 +317,40 @@ fn header_menu_items(
     ]
 }
 
+/// The header menus' key bindings (task 135): the hotkeys that have a
+/// menu row, mapped to their row's action — the widget renders each
+/// row's binding (its `KeyBind`'s display, "Ctrl + O" et al)
+/// right-aligned, the identical path COSMIC Files' menus use. The
+/// hotkeys are `key_pressed`' (tasks 131–133) as the user presses them
+/// (`Character` keys, exactly Ctrl); the ones without a menu row
+/// (Ctrl+F / Ctrl+L / F9) have no entry.
+fn header_key_binds() -> std::collections::HashMap<cosmic::widget::menu::KeyBind, HeaderAction> {
+    use cosmic::iced::keyboard::Key;
+    use cosmic::widget::menu::key_bind::Modifier;
+
+    let ctrl = |key: Key| cosmic::widget::menu::KeyBind {
+        modifiers: vec![Modifier::Ctrl],
+        key,
+    };
+    [
+        (ctrl(Key::Character("o".into())), HeaderAction::OpenFile),
+        (
+            ctrl(Key::Character("=".into())),
+            HeaderAction::Zoom(ui::Zoom::In),
+        ),
+        (
+            ctrl(Key::Character("-".into())),
+            HeaderAction::Zoom(ui::Zoom::Out),
+        ),
+        (
+            ctrl(Key::Character("0".into())),
+            HeaderAction::Zoom(ui::Zoom::Reset),
+        ),
+    ]
+    .into_iter()
+    .collect()
+}
+
 /// The header's left-pane toggle's id (task 128), used to find it in
 /// the tests: the icon itself reports no candidate to the simulator,
 /// but the button's does — carrying this id (task 118's convention).
@@ -345,7 +379,8 @@ fn left_pane_toggle(visible: bool) -> cosmic::Element<'static, Message> {
 }
 
 /// The header's start elements (task 102; task 118): the left-pane
-/// toggle (task 128), then the File and View menus (task 134). The
+/// toggle (task 128), then the File and View menus (task 134), with
+/// their rows' hotkeys shown right-aligned (task 135). The
 /// `Application` impl and the tests' frame compositor
 /// (`harness::frame_simulator`) build them from here, the one place.
 /// The tests pass a default core: the menu bar's responsive state (its
@@ -354,13 +389,14 @@ fn left_pane_toggle(visible: bool) -> cosmic::Element<'static, Message> {
 pub fn header_start<'a>(core: &cosmic::Core, app: &ui::App) -> Vec<cosmic::Element<'a, Message>> {
     use cosmic::widget::menu::ItemWidth;
 
+    let key_binds = header_key_binds();
     vec![
         left_pane_toggle(app.left_visible()),
         cosmic::widget::responsive_menu_bar()
             .item_width(ItemWidth::Uniform(ui::menu_bar::FILE_MENU_WIDTH))
             .into_element(
                 core,
-                &std::collections::HashMap::new(),
+                &key_binds,
                 menu_bar_id(),
                 Message::Surface,
                 header_menu_items(app),
@@ -449,7 +485,8 @@ impl cosmic::Application for App {
 
     /// The COSMIC header's start region (task 102; task 118): the
     /// left-pane toggle (task 128), then the File and View menus
-    /// (task 134) — the in-content bar of task 101, now hosted by the
+    /// (task 134), with their rows' hotkeys shown right-aligned
+    /// (task 135) — the in-content bar of task 101, now hosted by the
     /// real header. The menus publish their [`HeaderAction`]s as app
     /// messages directly; the `Surface` channel carries only their
     /// responsive state.
@@ -2023,6 +2060,40 @@ mod tests {
         }
         assert_view_menu(view);
         Ok(())
+    }
+
+    /// The header menus' key bindings (task 135): exactly the four
+    /// hotkeys with a menu row — Ctrl+O, Ctrl+=, Ctrl+-, Ctrl+0 — each
+    /// mapping to its row's action (the row's own action equality is
+    /// what the widget matches on). Ctrl+F / Ctrl+L / F9 have no menu
+    /// row, so no entry.
+    #[test]
+    fn header_key_binds_maps_the_menu_hotkeys() {
+        use cosmic::iced::keyboard::Key;
+        use cosmic::widget::menu::key_bind::Modifier;
+
+        let ctrl = |key: Key| cosmic::widget::menu::KeyBind {
+            modifiers: vec![Modifier::Ctrl],
+            key,
+        };
+        let binds = header_key_binds();
+        assert_eq!(binds.len(), 4);
+        assert_eq!(
+            binds.get(&ctrl(Key::Character("o".into()))),
+            Some(&HeaderAction::OpenFile)
+        );
+        assert_eq!(
+            binds.get(&ctrl(Key::Character("=".into()))),
+            Some(&HeaderAction::Zoom(ui::Zoom::In))
+        );
+        assert_eq!(
+            binds.get(&ctrl(Key::Character("-".into()))),
+            Some(&HeaderAction::Zoom(ui::Zoom::Out))
+        );
+        assert_eq!(
+            binds.get(&ctrl(Key::Character("0".into()))),
+            Some(&HeaderAction::Zoom(ui::Zoom::Reset))
+        );
     }
 
     #[test]

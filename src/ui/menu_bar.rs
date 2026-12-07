@@ -342,10 +342,11 @@ pub const ZOOM_RESET_TEXT: &str = "Reset zoom to 100%";
 /// The recents folder's row text (task 093).
 pub const RECENTS_TEXT: &str = "Recents";
 /// The header menus' uniform dropdown width (task 134's
-/// `ItemWidth::Uniform`): wide enough for "Reset zoom to 100%" (the
-/// View menu's longest row) and the long recent file names the File
-/// menu's rows middle-ellipsize within.
-pub const FILE_MENU_WIDTH: u16 = 200;
+/// `ItemWidth::Uniform`; widened for the rows' key columns, task
+/// 135): wide enough for "Reset zoom to 100%" with its "Ctrl + 0" key
+/// (now the View menu's longest row) and the long recent file names
+/// the File menu's rows middle-ellipsize within.
+pub const FILE_MENU_WIDTH: u16 = 224;
 /// The search's magnifier (task 102): the COSMIC symbolic XDG icon —
 /// the platform's real search icon, resolved against the system's icon
 /// theme and following its color (task 100's U+1F50D stand-in is gone:
