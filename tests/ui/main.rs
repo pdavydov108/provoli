@@ -168,7 +168,6 @@ fn ui_scroll_sync() {
     let task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: left_offset,
             viewport_height: left_viewport,
@@ -188,7 +187,6 @@ fn ui_scroll_sync() {
     let sync = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Main,
             offset,
             viewport_height,
@@ -211,7 +209,6 @@ fn ui_scroll_sync() {
     let confirmation = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: confirmation_offset,
             viewport_height: left_viewport,
@@ -228,7 +225,6 @@ fn ui_scroll_sync() {
     let resync = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: 0.0,
             viewport_height: left_viewport,
@@ -291,7 +287,6 @@ fn scroll_requests_the_new_viewport() {
     let task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Main,
             offset,
             viewport_height,
@@ -332,7 +327,6 @@ fn duplicate_request_is_ignored() {
     // reaching page five.
     fn report() -> Message {
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Main,
             offset: 3.0 * 1594.0,
             viewport_height: 400.0,
@@ -368,7 +362,6 @@ fn descend_to_bottom(app: &mut App) -> f32 {
         let task = app::update(
             app,
             Message::Scrolled {
-                window: app::MAIN_WINDOW,
                 pane: Pane::Main,
                 offset,
                 viewport_height,
@@ -423,7 +416,6 @@ fn return_scroll_bounds_rendered() {
     let task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Main,
             offset,
             viewport_height,
@@ -525,7 +517,6 @@ fn pending_page_shows_its_number() {
     let task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Main,
             offset,
             viewport_height,
@@ -566,7 +557,6 @@ fn pending_page_shows_its_number() {
     let task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset,
             viewport_height,
@@ -613,12 +603,7 @@ fn ui_search_navigate() {
     // Open the field: it appears in the menu bar with no results yet, and
     // the magnifier that opened it moves into the field's left end — it is
     // no longer a bar control (task 100).
-    let _task = app::update(
-        &mut harness.app,
-        Message::SearchToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::SearchToggled);
     assert_eq!(harness.app.search().current_position(), None);
     {
         let mut sim = harness::frame_simulator(&harness.app);
@@ -641,7 +626,6 @@ fn ui_search_navigate() {
     let _task = app::update(
         &mut harness.app,
         Message::QueryChanged {
-            window: app::MAIN_WINDOW,
             query: "Provoli fixture".to_string(),
         },
     );
@@ -656,7 +640,6 @@ fn ui_search_navigate() {
     let step = app::update(
         &mut harness.app,
         Message::SearchStep {
-            window: app::MAIN_WINDOW,
             step: SearchStep::Next,
         },
     );
@@ -672,7 +655,6 @@ fn ui_search_navigate() {
     let _step = app::update(
         &mut harness.app,
         Message::SearchStep {
-            window: app::MAIN_WINDOW,
             step: SearchStep::Next,
         },
     );
@@ -681,7 +663,6 @@ fn ui_search_navigate() {
     let _step = app::update(
         &mut harness.app,
         Message::SearchStep {
-            window: app::MAIN_WINDOW,
             step: SearchStep::Previous,
         },
     );
@@ -749,18 +730,13 @@ fn ui_search_magnifier_opens_and_closes() {
         sim.click(magnifier_button_id()).expect("the magnifier");
         sim.into_messages().collect::<Vec<_>>()
     };
-    let [Message::SearchToggled { .. }] = open.as_slice() else {
+    let [Message::SearchToggled] = open.as_slice() else {
         panic!(
             "the magnifier's press reports the toggle, got {} message(s)",
             open.len()
         )
     };
-    let open_task = app::update(
-        &mut harness.app,
-        Message::SearchToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let open_task = app::update(&mut harness.app, Message::SearchToggled);
     assert!(
         runtime::task::into_stream(open_task).is_some(),
         "opening the search focuses the field"
@@ -801,18 +777,13 @@ fn ui_search_magnifier_opens_and_closes() {
             .expect("the close button");
         sim.into_messages().collect::<Vec<_>>()
     };
-    let [Message::SearchToggled { .. }] = close.as_slice() else {
+    let [Message::SearchToggled] = close.as_slice() else {
         panic!(
             "the close button's press reports the toggle, got {} message(s)",
             close.len()
         )
     };
-    let close_task = app::update(
-        &mut harness.app,
-        Message::SearchToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let close_task = app::update(&mut harness.app, Message::SearchToggled);
     assert!(!harness.app.search().is_open(), "the search is closed");
     assert!(
         runtime::task::into_stream(close_task).is_none(),
@@ -840,16 +811,10 @@ fn ui_search_highlights_clear() {
     // An active search: the field is open, the query has two matches, and
     // those matches are the rectangles the main view highlights on pages 0
     // and 1.
-    let _task = app::update(
-        &mut harness.app,
-        Message::SearchToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::SearchToggled);
     let _task = app::update(
         &mut harness.app,
         Message::QueryChanged {
-            window: app::MAIN_WINDOW,
             query: "Provoli fixture".to_string(),
         },
     );
@@ -873,12 +838,7 @@ fn ui_search_highlights_clear() {
     // Closing the search removes every match (the main view draws no
     // highlights) and the field — the menu bar is back to its closed
     // layout.
-    let _task = app::update(
-        &mut harness.app,
-        Message::SearchToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::SearchToggled);
     assert!(!harness.app.search().is_open(), "the search is closed");
     assert!(
         harness.app.search().matches().is_empty(),
@@ -937,7 +897,7 @@ fn ui_key_plumbing_suppresses_the_focused_field() {
                 reported.len()
             )
         };
-        let Message::Key { key, modifiers, .. } = message else {
+        let Message::Key { key, modifiers } = message else {
             panic!("the press reports the key message, got {message:?}")
         };
         assert_eq!(key, &cosmic::iced::keyboard::Key::Character(typed.clone()));
@@ -972,7 +932,7 @@ fn ui_key_plumbing_suppresses_the_focused_field() {
                 messages.len()
             )
         };
-        let Message::JumpField { text, .. } = message else {
+        let Message::JumpField { text } = message else {
             panic!("the field keeps its key, got {message:?}")
         };
         // The field mirrored the current page ("1") before the press;
@@ -1009,13 +969,12 @@ fn key_press_message(app: &App, event: &cosmic::iced::Event) -> Message {
             reported.len()
         )
     };
-    let Message::Key { key, modifiers, .. } = message else {
+    let Message::Key { key, modifiers } = message else {
         panic!("the press reports the key message, got {message:?}")
     };
     // The slice borrow leaves `key` as a reference; the clone owns it
     // for the message.
     Message::Key {
-        window: app::MAIN_WINDOW,
         key: key.clone(),
         modifiers: *modifiers,
     }
@@ -1138,7 +1097,7 @@ fn ui_ctrl_o_is_reported_to_the_open_arm() {
         None,
     );
     let message = key_press_message(&harness.app, &ctrl_o);
-    let Message::Key { key, modifiers, .. } = message else {
+    let Message::Key { key, modifiers } = message else {
         panic!("the press reports the key message");
     };
     assert_eq!(
@@ -1269,7 +1228,7 @@ fn ui_action_hotkeys_fire_even_with_a_focused_field() {
 
     // Ctrl+O is reported to the open arm as exactly the message it
     // binds (the arm itself opens the native picker — not run here).
-    let Message::Key { key, modifiers, .. } = key_report(&ctrl_o, ctrl_o_status) else {
+    let Message::Key { key, modifiers } = key_report(&ctrl_o, ctrl_o_status) else {
         panic!("the press reports the key message");
     };
     assert_eq!(
@@ -1299,16 +1258,10 @@ fn ui_search_case_toggle() {
 
     // Open the field and type a query that only matches case-insensitively:
     // the default search holds no results.
-    let _task = app::update(
-        &mut harness.app,
-        Message::SearchToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::SearchToggled);
     let _task = app::update(
         &mut harness.app,
         Message::QueryChanged {
-            window: app::MAIN_WINDOW,
             query: "PROVOLI".to_string(),
         },
     );
@@ -1365,7 +1318,7 @@ fn press_case_toggle(app: &mut App, expected: bool) -> cosmic::iced::Task<Messag
     sim.click(harness::text_match("Aa"))
         .expect("the match-case toggle");
     let messages = sim.into_messages().collect::<Vec<_>>();
-    let [Message::SearchCaseToggled { case_sensitive, .. }] = messages.as_slice() else {
+    let [Message::SearchCaseToggled { case_sensitive }] = messages.as_slice() else {
         panic!(
             "the press emits exactly the toggle message, got {} message(s)",
             messages.len()
@@ -1378,7 +1331,6 @@ fn press_case_toggle(app: &mut App, expected: bool) -> cosmic::iced::Task<Messag
     app::update(
         app,
         Message::SearchCaseToggled {
-            window: app::MAIN_WINDOW,
             case_sensitive: *case_sensitive,
         },
     )
@@ -1393,16 +1345,10 @@ fn ui_search_empty() {
     assert_eq!(harness.app.pages_rendered(), 2);
 
     // Open the field and type a query the fixture has no match for.
-    let _task = app::update(
-        &mut harness.app,
-        Message::SearchToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::SearchToggled);
     let _task = app::update(
         &mut harness.app,
         Message::QueryChanged {
-            window: app::MAIN_WINDOW,
             query: "no such string".to_string(),
         },
     );
@@ -1416,7 +1362,6 @@ fn ui_search_empty() {
     let step = app::update(
         &mut harness.app,
         Message::SearchStep {
-            window: app::MAIN_WINDOW,
             step: SearchStep::Next,
         },
     );
@@ -1477,7 +1422,6 @@ fn ui_outline_navigate() {
     let task = app::update(
         &mut harness.app,
         Message::LeftModeChanged {
-            window: app::MAIN_WINDOW,
             mode: LeftMode::Outline,
         },
     );
@@ -1509,20 +1453,14 @@ fn ui_outline_navigate() {
     sim.click("Provoli bookmark: two")
         .expect("the bookmark entry");
     let messages = sim.into_messages().collect::<Vec<_>>();
-    let [Message::ThumbnailClicked { page, .. }] = messages.as_slice() else {
+    let [Message::ThumbnailClicked { page }] = messages.as_slice() else {
         panic!(
             "the press emits the entry's page, got {} message(s)",
             messages.len()
         );
     };
     assert_eq!(*page, 1, "the entry points at page two");
-    let navigate = app::update(
-        &mut harness.app,
-        Message::ThumbnailClicked {
-            window: app::MAIN_WINDOW,
-            page: *page,
-        },
-    );
+    let navigate = app::update(&mut harness.app, Message::ThumbnailClicked { page: *page });
     assert!(
         runtime::task::into_stream(navigate).is_some(),
         "the main pane is commanded to the page"
@@ -1536,18 +1474,13 @@ fn press_add_bookmark(app: &mut App) {
     let mut sim = harness::view_simulator(app);
     sim.click("+ Add current page").expect("the add button");
     let messages = sim.into_messages().collect::<Vec<_>>();
-    let [Message::BookmarkAdded { .. }] = messages.as_slice() else {
+    let [Message::BookmarkAdded] = messages.as_slice() else {
         panic!(
             "the press emits exactly the add message, got {} message(s)",
             messages.len()
         );
     };
-    let _task = app::update(
-        app,
-        Message::BookmarkAdded {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let _task = app::update(app, Message::BookmarkAdded);
 }
 
 /// Press the Bookmarks mode's tab and run the real `update` (task
@@ -1556,7 +1489,7 @@ fn press_bookmarks_tab(app: &mut App) {
     let mut sim = harness::view_simulator(app);
     sim.click("★").expect("the bookmarks tab");
     let messages = sim.into_messages().collect::<Vec<_>>();
-    let [Message::LeftModeChanged { mode, .. }] = messages.as_slice() else {
+    let [Message::LeftModeChanged { mode }] = messages.as_slice() else {
         panic!(
             "the press emits exactly the mode message, got {} message(s)",
             messages.len()
@@ -1566,7 +1499,6 @@ fn press_bookmarks_tab(app: &mut App) {
     let _task = app::update(
         app,
         Message::LeftModeChanged {
-            window: app::MAIN_WINDOW,
             mode: LeftMode::Bookmarks,
         },
     );
@@ -1642,7 +1574,7 @@ fn ui_bookmark_remove() {
         let mut sim = harness::view_simulator(&harness.app);
         sim.click("×").expect("the row's remove button");
         let messages = sim.into_messages().collect::<Vec<_>>();
-        let [Message::BookmarkRemoved { index: pressed, .. }] = messages.as_slice() else {
+        let [Message::BookmarkRemoved { index: pressed }] = messages.as_slice() else {
             panic!(
                 "the press emits exactly the removal message, got {} message(s)",
                 messages.len()
@@ -1651,13 +1583,7 @@ fn ui_bookmark_remove() {
         assert_eq!(*pressed, 0, "the only row is the storage's entry 0");
         index = *pressed;
     }
-    let _task = app::update(
-        &mut harness.app,
-        Message::BookmarkRemoved {
-            window: app::MAIN_WINDOW,
-            index,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::BookmarkRemoved { index });
 
     assert!(
         harness.app.user_bookmarks().is_empty(),
@@ -1695,7 +1621,6 @@ fn ui_bookmark_navigate() {
     let _task = app::update(
         &mut harness.app,
         Message::JumpSubmitted {
-            window: app::MAIN_WINDOW,
             text: "2".to_string(),
         },
     );
@@ -1710,7 +1635,7 @@ fn ui_bookmark_navigate() {
         let mut sim = harness::view_simulator(&harness.app);
         sim.click("Page 2").expect("the bookmark row");
         let messages = sim.into_messages().collect::<Vec<_>>();
-        let [Message::BookmarkClicked { index, .. }] = messages.as_slice() else {
+        let [Message::BookmarkClicked { index }] = messages.as_slice() else {
             panic!(
                 "the press emits exactly the row's index, got {} message(s)",
                 messages.len()
@@ -1718,13 +1643,7 @@ fn ui_bookmark_navigate() {
         };
         assert_eq!(*index, 0, "the row is the only bookmark");
     }
-    let navigate = app::update(
-        &mut harness.app,
-        Message::BookmarkClicked {
-            window: app::MAIN_WINDOW,
-            index: 0,
-        },
-    );
+    let navigate = app::update(&mut harness.app, Message::BookmarkClicked { index: 0 });
     assert!(
         runtime::task::into_stream(navigate).is_some(),
         "the main pane is commanded to the row's page"
@@ -1746,7 +1665,7 @@ fn double_press_bookmark_row(app: &mut App, title: &str) {
     sim.click(title).expect("the bookmark row");
     let messages = sim.into_messages().collect::<Vec<_>>();
     let [
-        Message::BookmarkClicked { index, .. },
+        Message::BookmarkClicked { index },
         Message::BookmarkDoubleClicked { .. },
     ] = messages.as_slice()
     else {
@@ -1755,20 +1674,8 @@ fn double_press_bookmark_row(app: &mut App, title: &str) {
             messages.len()
         );
     };
-    let _task = app::update(
-        app,
-        Message::BookmarkClicked {
-            window: app::MAIN_WINDOW,
-            index: *index,
-        },
-    );
-    let _task = app::update(
-        app,
-        Message::BookmarkDoubleClicked {
-            window: app::MAIN_WINDOW,
-            index: *index,
-        },
-    );
+    let _task = app::update(app, Message::BookmarkClicked { index: *index });
+    let _task = app::update(app, Message::BookmarkDoubleClicked { index: *index });
 }
 
 /// The editing row's title field in `sim`, as its text input's content
@@ -1837,7 +1744,7 @@ fn ui_bookmark_rename() {
     };
     for message in messages {
         match message {
-            Message::BookmarkEditInput { .. } | Message::BookmarkEditSubmitted { .. } => {
+            Message::BookmarkEditInput { .. } | Message::BookmarkEditSubmitted => {
                 let _task = app::update(&mut harness.app, message);
             }
             _ => panic!("the field reports only its inputs"),
@@ -1899,19 +1806,14 @@ fn ui_bookmark_rename_esc_cancels() {
         let _ = sim.simulate(iced_test::simulator::click());
         sim.tap_key(cosmic::iced::keyboard::key::Named::Escape);
         let messages = sim.into_messages().collect::<Vec<_>>();
-        let [Message::BookmarkEditCanceled { .. }] = messages.as_slice() else {
+        let [Message::BookmarkEditCanceled] = messages.as_slice() else {
             panic!(
                 "Esc reports exactly the cancel, got {} message(s)",
                 messages.len()
             );
         };
     }
-    let _task = app::update(
-        &mut harness.app,
-        Message::BookmarkEditCanceled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::BookmarkEditCanceled);
 
     // The edit ended; the title and the file are exactly what they
     // were before the edit started.
@@ -1951,7 +1853,6 @@ fn ui_bookmarks_restore_on_reopen() {
     let _task = app::update(
         &mut harness.app,
         Message::FileChosen {
-            window: app::MAIN_WINDOW,
             path: bad_outline.clone(),
         },
     );
@@ -1961,13 +1862,7 @@ fn ui_bookmarks_restore_on_reopen() {
     );
 
     // ...and reopening the first restores its list from the file.
-    let _task = app::update(
-        &mut harness.app,
-        Message::FileChosen {
-            window: app::MAIN_WINDOW,
-            path: with_info,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::FileChosen { path: with_info });
     assert_eq!(harness.app.user_bookmarks().len(), 1);
     assert_eq!(harness.app.user_bookmarks()[0].title, "Page 1");
     press_bookmarks_tab(&mut harness.app);
@@ -1993,7 +1888,6 @@ fn ui_preview_recenter() {
     let task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: left_offset,
             viewport_height: left_viewport,
@@ -2010,7 +1904,6 @@ fn ui_preview_recenter() {
     let sync = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Main,
             offset,
             viewport_height,
@@ -2027,7 +1920,6 @@ fn ui_preview_recenter() {
     let to_outline = app::update(
         &mut harness.app,
         Message::LeftModeChanged {
-            window: app::MAIN_WINDOW,
             mode: LeftMode::Outline,
         },
     );
@@ -2046,7 +1938,6 @@ fn ui_preview_recenter() {
     let report = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: 0.0,
             viewport_height: left_viewport,
@@ -2062,7 +1953,6 @@ fn ui_preview_recenter() {
     let recenter = app::update(
         &mut harness.app,
         Message::LeftModeChanged {
-            window: app::MAIN_WINDOW,
             mode: LeftMode::Pages,
         },
     );
@@ -2094,7 +1984,6 @@ fn ui_preview_recenter() {
     let confirmation = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: confirmation_offset,
             viewport_height: left_viewport,
@@ -2120,7 +2009,6 @@ fn outline_mode_shows_outline() {
         let task = app::update(
             &mut harness.app,
             Message::LeftModeChanged {
-                window: app::MAIN_WINDOW,
                 mode: LeftMode::Outline,
             },
         );
@@ -2151,7 +2039,6 @@ fn outline_mode_shows_outline() {
     let task = app::update(
         &mut harness.app,
         Message::LeftModeChanged {
-            window: app::MAIN_WINDOW,
             mode: LeftMode::Outline,
         },
     );
@@ -2179,7 +2066,6 @@ fn modes_keep_their_scroll() {
     let task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: pages_offset,
             viewport_height: viewport,
@@ -2192,7 +2078,6 @@ fn modes_keep_their_scroll() {
     let task = app::update(
         &mut harness.app,
         Message::LeftModeChanged {
-            window: app::MAIN_WINDOW,
             mode: LeftMode::Outline,
         },
     );
@@ -2200,7 +2085,6 @@ fn modes_keep_their_scroll() {
     let report = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: 40.0,
             viewport_height: viewport,
@@ -2219,7 +2103,6 @@ fn modes_keep_their_scroll() {
     let task = app::update(
         &mut harness.app,
         Message::LeftModeChanged {
-            window: app::MAIN_WINDOW,
             mode: LeftMode::Pages,
         },
     );
@@ -2232,7 +2115,6 @@ fn modes_keep_their_scroll() {
     let task = app::update(
         &mut harness.app,
         Message::LeftModeChanged {
-            window: app::MAIN_WINDOW,
             mode: LeftMode::Outline,
         },
     );
@@ -2259,7 +2141,7 @@ fn ui_mode_tabs_switch_modes() {
         let mut sim = harness::view_simulator(&harness.app);
         sim.click(glyph).expect("the mode tab");
         let messages = sim.into_messages().collect::<Vec<_>>();
-        let [Message::LeftModeChanged { mode: pressed, .. }] = messages.as_slice() else {
+        let [Message::LeftModeChanged { mode: pressed }] = messages.as_slice() else {
             panic!(
                 "the press emits the tab's mode, got {} message(s)",
                 messages.len()
@@ -2269,10 +2151,7 @@ fn ui_mode_tabs_switch_modes() {
         // The real `update` switches the mode.
         let _task = app::update(
             &mut harness.app,
-            Message::LeftModeChanged {
-                window: app::MAIN_WINDOW,
-                mode: *pressed,
-            },
+            Message::LeftModeChanged { mode: *pressed },
         );
         assert_eq!(harness.app.left_mode(), mode);
     }
@@ -2295,25 +2174,12 @@ fn zoom_reset() {
     harness::feed_task(&mut harness.app, harness.boot_task);
 
     // Two zoom-ins, then the reset.
-    let _task = app::update(
-        &mut harness.app,
-        Message::Zoom {
-            window: app::MAIN_WINDOW,
-            change: Zoom::In,
-        },
-    );
-    let _task = app::update(
-        &mut harness.app,
-        Message::Zoom {
-            window: app::MAIN_WINDOW,
-            change: Zoom::In,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
+    let _task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
     assert_eq!(harness.app.zoom(), 2.5);
     let task = app::update(
         &mut harness.app,
         Message::Zoom {
-            window: app::MAIN_WINDOW,
             change: Zoom::Reset,
         },
     );
@@ -2336,20 +2202,14 @@ fn ctrl_wheel_zooms_instead_of_scrolling() {
     // Ctrl + wheel up zooms in: exactly one message, the zoom — the
     // wheel never reaches the scrollable, so there is no scroll report.
     let messages = harness::ctrl_wheel(harness::view_simulator(&harness.app), Pane::Main, 100.0);
-    let [Message::Zoom { change, .. }] = messages.as_slice() else {
+    let [Message::Zoom { change }] = messages.as_slice() else {
         panic!(
             "Ctrl + wheel produces exactly the zoom, got {} message(s)",
             messages.len()
         )
     };
     assert_eq!(*change, Zoom::In, "wheel up zooms in");
-    let task = app::update(
-        &mut harness.app,
-        Message::Zoom {
-            window: app::MAIN_WINDOW,
-            change: Zoom::In,
-        },
-    );
+    let task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
     harness::feed_task(&mut harness.app, task);
     assert_eq!(harness.app.zoom(), 2.25);
 
@@ -2359,20 +2219,14 @@ fn ctrl_wheel_zooms_instead_of_scrolling() {
 
     // Ctrl + wheel down zooms out, back to the default.
     let messages = harness::ctrl_wheel(harness::view_simulator(&harness.app), Pane::Main, -100.0);
-    let [Message::Zoom { change, .. }] = messages.as_slice() else {
+    let [Message::Zoom { change }] = messages.as_slice() else {
         panic!(
             "Ctrl + wheel produces exactly the zoom, got {} message(s)",
             messages.len()
         )
     };
     assert_eq!(*change, Zoom::Out, "wheel down zooms out");
-    let task = app::update(
-        &mut harness.app,
-        Message::Zoom {
-            window: app::MAIN_WINDOW,
-            change: Zoom::Out,
-        },
-    );
+    let task = app::update(&mut harness.app, Message::Zoom { change: Zoom::Out });
     harness::feed_task(&mut harness.app, task);
     assert_eq!(harness.app.zoom(), 2.0);
 }
@@ -2391,7 +2245,6 @@ fn zoom_keeps_current_page() {
     let task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Main,
             offset,
             viewport_height,
@@ -2402,13 +2255,7 @@ fn zoom_keeps_current_page() {
 
     // The zoom keeps the panes synced on page 3 and re-renders that
     // page's viewport range at the new scale.
-    let task = app::update(
-        &mut harness.app,
-        Message::Zoom {
-            window: app::MAIN_WINDOW,
-            change: Zoom::In,
-        },
-    );
+    let task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
     let rendered = harness::feed_task(&mut harness.app, task);
     assert_eq!(
         harness.app.current_page(),
@@ -2441,13 +2288,7 @@ fn zoom_ignores_left_view() {
     };
     assert_eq!(before, 10.0 * (396.0 + 2.0 + 14.0) + 9.0 * 10.0);
 
-    let task = app::update(
-        &mut harness.app,
-        Message::Zoom {
-            window: app::MAIN_WINDOW,
-            change: Zoom::In,
-        },
-    );
+    let task = app::update(&mut harness.app, Message::Zoom { change: Zoom::In });
     let rendered = harness::feed_task(&mut harness.app, task);
     assert_eq!(harness.app.zoom(), 2.25);
 
@@ -2488,13 +2329,7 @@ fn ui_jump_field_shows_the_page_indicator() {
     );
 
     // Typed text overrides the mirror — the suffix is untouched...
-    let _task = app::update(
-        &mut harness.app,
-        Message::JumpField {
-            window: app::MAIN_WINDOW,
-            text: "3".into(),
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::JumpField { text: "3".into() });
     assert_eq!(jump_field_content(&harness.app), "3");
     assert_eq!(
         jump_field_suffix(&harness.app),
@@ -2506,10 +2341,7 @@ fn ui_jump_field_shows_the_page_indicator() {
     // moves to it — the suffix is still " / 10".
     let task = app::update(
         &mut harness.app,
-        Message::JumpSubmitted {
-            window: app::MAIN_WINDOW,
-            text: "3".into(),
-        },
+        Message::JumpSubmitted { text: "3".into() },
     );
     assert!(
         runtime::task::into_stream(task).is_some(),
@@ -2540,10 +2372,7 @@ fn ui_jump_submit_scrolls_both_panes() {
     // deduped search-step pattern), and the panes sync on it.
     let task = app::update(
         &mut harness.app,
-        Message::JumpSubmitted {
-            window: app::MAIN_WINDOW,
-            text: "7".into(),
-        },
+        Message::JumpSubmitted { text: "7".into() },
     );
     assert!(
         runtime::task::into_stream(task).is_some(),
@@ -2554,10 +2383,7 @@ fn ui_jump_submit_scrolls_both_panes() {
     // Above the total clamps to the last page.
     let task = app::update(
         &mut harness.app,
-        Message::JumpSubmitted {
-            window: app::MAIN_WINDOW,
-            text: "99".into(),
-        },
+        Message::JumpSubmitted { text: "99".into() },
     );
     assert!(
         runtime::task::into_stream(task).is_some(),
@@ -2573,7 +2399,6 @@ fn ui_jump_submit_scrolls_both_panes() {
     let task = app::update(
         &mut harness.app,
         Message::JumpSubmitted {
-            window: app::MAIN_WINDOW,
             text: "no digits".into(),
         },
     );
@@ -2664,13 +2489,7 @@ fn current_page_thumbnail_highlighted() {
 
     // Clicking page 2's thumbnail makes it current, and the highlight
     // moves with it.
-    let task = app::update(
-        &mut harness.app,
-        Message::ThumbnailClicked {
-            window: app::MAIN_WINDOW,
-            page: 1,
-        },
-    );
+    let task = app::update(&mut harness.app, Message::ThumbnailClicked { page: 1 });
     assert!(
         runtime::task::into_stream(task).is_some(),
         "the click commands the panes"
@@ -2741,7 +2560,7 @@ fn divider_drag_resizes_the_left_pane() {
     };
 
     // The drag reported exactly the resize — no click, no scroll.
-    let [Message::PaneResized { event, .. }] = messages.as_slice() else {
+    let [Message::PaneResized(event)] = messages.as_slice() else {
         panic!(
             "the drag reports the split's new ratio, got {} message(s)",
             messages.len()
@@ -2750,13 +2569,7 @@ fn divider_drag_resizes_the_left_pane() {
 
     // The real `update` moved the split to the ratio: the left pane is
     // wider, as the grid reported.
-    let _task = app::update(
-        &mut harness.app,
-        Message::PaneResized {
-            window: app::MAIN_WINDOW,
-            event: *event,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::PaneResized(*event));
     assert!(
         harness.app.left_width() > before,
         "the drag widened the left pane: {before} -> {}",
@@ -2810,7 +2623,6 @@ fn ui_header_toggle_hides_and_shows_the_left_pane() {
     let _task = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Left,
             offset: left_offset,
             viewport_height: left_viewport,
@@ -2824,7 +2636,6 @@ fn ui_header_toggle_hides_and_shows_the_left_pane() {
     let sync = app::update(
         &mut harness.app,
         Message::Scrolled {
-            window: app::MAIN_WINDOW,
             pane: Pane::Main,
             offset: main_offset,
             viewport_height: main_viewport,
@@ -2854,18 +2665,13 @@ fn ui_header_toggle_hides_and_shows_the_left_pane() {
         sim.click(left_pane_toggle_id()).expect("the toggle");
         sim.into_messages().collect::<Vec<_>>()
     };
-    let [Message::LeftPaneToggled { .. }] = hide.as_slice() else {
+    let [Message::LeftPaneToggled] = hide.as_slice() else {
         panic!(
             "the toggle's press reports the toggle, got {} message(s)",
             hide.len()
         )
     };
-    let hide_task = app::update(
-        &mut harness.app,
-        Message::LeftPaneToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let hide_task = app::update(&mut harness.app, Message::LeftPaneToggled);
     assert!(
         runtime::task::into_stream(hide_task).is_none(),
         "a hide issues no command: the main pane's state survives"
@@ -2921,18 +2727,13 @@ fn ui_header_toggle_hides_and_shows_the_left_pane() {
         sim.click(left_pane_toggle_id()).expect("the toggle");
         sim.into_messages().collect::<Vec<_>>()
     };
-    let [Message::LeftPaneToggled { .. }] = show.as_slice() else {
+    let [Message::LeftPaneToggled] = show.as_slice() else {
         panic!(
             "the toggle's press reports the toggle, got {} message(s)",
             show.len()
         )
     };
-    let show_task = app::update(
-        &mut harness.app,
-        Message::LeftPaneToggled {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let show_task = app::update(&mut harness.app, Message::LeftPaneToggled);
     assert!(
         runtime::task::into_stream(show_task).is_some(),
         "the show commands the panes back"
@@ -3114,12 +2915,7 @@ fn icon_controls_stay_findable_through_their_tooltips() {
         assert!(sim.find("×").is_ok(), "the × stays findable");
     }
 
-    let _task = app::update(
-        &mut harness.app,
-        Message::DocumentProperties {
-            window: app::MAIN_WINDOW,
-        },
-    );
+    let _task = app::update(&mut harness.app, Message::DocumentProperties);
     {
         let mut sim = harness::view_simulator(&harness.app);
         hover_over(&mut sim, "×", LEAVE_AT);
@@ -3182,7 +2978,6 @@ fn jump_field_is_absent_without_a_document() {
     let _task = app::update(
         &mut harness.app,
         Message::JumpField {
-            window: app::MAIN_WINDOW,
             text: String::new(),
         },
     );

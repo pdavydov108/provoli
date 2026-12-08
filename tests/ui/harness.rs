@@ -114,7 +114,7 @@ impl Harness {
         // records between this clear and the boot's own record.
         let _ = std::fs::remove_file(recents_file());
         let _ = std::fs::remove_file(bookmarks_file());
-        let (app, boot_task) = app::boot_with(&fixtures_dir().join(fixture), app::MAIN_WINDOW);
+        let (app, boot_task) = app::boot_with(&fixtures_dir().join(fixture));
         Self {
             app,
             boot_task,
@@ -126,7 +126,7 @@ impl Harness {
 /// A headless simulator over the app's current view, at the default
 /// 1024x768.
 pub fn view_simulator(app: &App) -> Simulator<'_, Message, cosmic::Theme, cosmic::Renderer> {
-    simulator(app::view(app, app::MAIN_WINDOW))
+    simulator(app::view(app))
 }
 
 /// A headless simulator over the app's frame — the runtime's header
@@ -146,15 +146,15 @@ pub fn frame_simulator(app: &App) -> Simulator<'_, Message, cosmic::Theme, cosmi
     // a `Cow`, and the simulator outlives the `window_title()`
     // temporary.
     let mut header = cosmic::widget::header_bar().title(app.window_title());
-    for element in app::header_start(&cosmic::Core::default(), app, app::MAIN_WINDOW) {
+    for element in app::header_start(&cosmic::Core::default(), app) {
         header = header.start(element);
     }
-    for element in app::header_end(app, app::MAIN_WINDOW) {
+    for element in app::header_end(app) {
         header = header.end(element);
     }
     let frame = cosmic::widget::column::with_capacity(2)
         .push(header)
-        .push(app::view(app, app::MAIN_WINDOW))
+        .push(app::view(app))
         .width(cosmic::iced::Length::Fill)
         .height(cosmic::iced::Length::Fill);
     simulator(frame)
@@ -325,7 +325,6 @@ pub fn wheel_scrolled(app: &App, pane: Pane, pixels: f32) -> (f32, f32) {
             pane: reported,
             offset,
             viewport_height,
-            ..
         },
     ] = messages.as_slice()
     else {

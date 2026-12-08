@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-08 — task 143: Remove the in-process multi-window plumbing (task 136)
+- Reverted task 136's code (`git revert --no-commit e3d7b92`, code hunks only): `src/app.rs` + `tests/ui/*` byte-equivalent to pre-136 — the per-window state map (`windows: BTreeMap<window::Id, ui::App>`), `view_window`, the `WindowOpened`/`WindowClosed`/`WindowCloseRequested` messages + `window_lifecycle_events()`, the window-id threading through the `Message`s/`HeaderAction`s/header builders/free functions, `new_window_settings`/`WINDOW_CASCADE_STEP`, and `STATE_FILE_LOCK` (its other user was 136's settings test) are all gone. The non-code hunks were dropped: 136 stays in `tasks/done/`, backlog 138 (filed by 136's commit) stays, the progress log untouched.
+- Why: "New window" spawns an independent process (task 137 amendment, owner decision — `memory/decisions.md` "process model"); no UI will ever call `window::open` again.
+- Round-1 BLOCKING (bookkeeping): plan step 2's `git checkout HEAD -- tasks/` (dropping the revert's task-file hunks) resurrected `tasks/backlog/143.md` after `task-start`'s `git mv` — fixed with `git rm`.
+- Verified: `git diff e3d7b92^ -- src/app.rs tests/ui` empty; `just check` green (273 lib = 277 − 136's four / 45 ui, fmt + clippy).
+- Review: round 1 — CHANGES_REQUIRED (the backlog-file duplicate above; everything else verified in full, incl. a semantic spot-check against `e3d7b92^` and the STATE_FILE_LOCK verdict); round 2 — APPROVE (the NIT was the wrap-up re-add, applied).
+
 ## 2026-12-08 — task 139: Debian package for provoli
 - **Hand-rolled** (the task's smallest-diff option): `just deb` = `cargo build --release` + `scripts/make-deb.sh` — stages the tree under a mktemp root, runs `dpkg-shlibdeps` from there (it needs `debian/` relative to the CWD → subshell; its parser requires a `Source` stanza → the script wraps the binary template with one), fills `packaging/control` (`${version}` from Cargo.toml, `${size}` per policy, `${shlibs:Depends}`; comment lines stripped — dpkg-deb rejects them), generates the native-package changelog (`changelog.gz`), builds with `dpkg-deb --build --root-owner-group`. Output `dist/provoli_<ver>_amd64.deb` (path printed; `/dist` gitignored).
 - `packaging/`: `control` (binary template + the dlopen'd deps), `copyright` (common-license reference per lintian; the full GPL text also ships as `usr/share/doc/provoli/license`), `dev.pablo.provoli.desktop` (desktop-file-validate clean; hint only: add `Graphics` to Categories).
