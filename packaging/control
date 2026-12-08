@@ -1,0 +1,20 @@
+# The .deb's control template (task 139). `just deb`
+# (scripts/make-deb.sh) substitutes ${version}, ${size}, and
+# ${shlibs:Depends}. The latter comes from dpkg-shlibdeps run on the
+# release binary — its NEEDED libraries (libc6, libgcc-s1,
+# libxkbcommon0), pinned from the system's shlibs files. The four
+# libraries after it are dlopen'd at runtime by the wayland/wgpu
+# stack, which dpkg-shlibdeps cannot see; their pins were copied from
+# this system's shlibs on 2026-12-08.
+Package: provoli
+Version: ${version}
+Architecture: amd64
+Maintainer: Pablo <pdavydov108@gmail.com>
+Installed-Size: ${size}
+Section: utils
+Priority: optional
+Depends: ${shlibs:Depends}, libwayland-client0 (>= 1.24.0), libwayland-egl1 (>= 1.24.0), libegl1 (>= 1.7.0), libvulkan1 (>= 1.4.341.0)
+Description: PDF viewer for the Linux desktop: pure Rust, single binary, COSMIC UI
+ Provoli is a PDF viewer for the Linux desktop, built for the COSMIC
+ desktop: pure Rust, a single binary, on the iced UI toolkit
+ (libcosmic).

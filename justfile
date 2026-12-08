@@ -34,6 +34,17 @@ task-block reason:
 	echo "\n## Blocked\n{{reason}}" >> tasks/doing/*.md
 	git mv tasks/doing/*.md tasks/blocked/
 
+# Build the .deb (task 139) and print its path. The staging and
+# metadata live in scripts/make-deb.sh, the package files in
+# packaging/; the version comes from Cargo.toml.
+deb:
+	@cargo build --release
+	@sh scripts/make-deb.sh
+
+# Install the built .deb (task 139); needs root.
+deb-install:
+	@sudo dpkg -i dist/provoli_*.deb
+
 # Capture the screen via the xdg portal (cosmic-screenshot names the file
 # itself); report exactly the png this invocation created, never a
 # concurrently written one. Falls back: `grim /tmp/opencode/shots/x.png`

@@ -1,0 +1,19 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: provoli
+Source: no public repository yet (see the project's task list)
+
+Files: *
+Copyright: 2026 Pablo
+License: GPL-3.0-only
+
+Files: LICENSE
+Copyright: 2007 Free Software Foundation, Inc.
+License: GPL-3.0-only
+
+License: GPL-3.0-only
+ On Debian, the complete text of the GNU General Public License
+ version 3 is available in the file
+ /usr/share/common-licenses/GPL-3.
+ .
+ The full text is also shipped with the package in
+ /usr/share/doc/provoli/license.

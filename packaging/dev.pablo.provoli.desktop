@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Provoli
+GenericName=PDF Viewer
+Comment=View PDF documents
+Exec=provoli
+Icon=dev.pablo.provoli
+Terminal=false
+Categories=Utility;Viewer;
+Keywords=pdf;document;viewer;
