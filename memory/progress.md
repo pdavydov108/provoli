@@ -9,7 +9,7 @@
 - **System install verified** (owner ran `just deb-install`): installed cleanly, the app runs, the icon shows in the COSMIC shell.
 - Maintainer: the owner set the real address `Pablo <pdavydov108@gmail.com>` in `packaging/control` while verifying the install (supersedes the placeholder plan — see task 139 Notes).
 - Review round 2 (re-review after the owner's post-round-1 control edit): CHANGES_REQUIRED, 1 BLOCKING — the maintainer address disagreed with the two placeholder occurrences in `make-deb.sh` (changelog uploader, shlibdeps wrapper) inside the same package. Fixed per the owner's decision: both lines aligned to the real address, `just deb` re-run, `dpkg-deb -I` + changelog content verified to match the source, `lintian` still 0 errors / 1 `no-manual-page`. 3 further NITs filed in backlog 142.
-- Review round 3 (focused re-review of the fix): Reviewer APPROVE (0 BLOCKING; the 3 NITs are round 2's, already filed in backlog 142; all three address occurrences verified to agree, the re-verification evidence on record).
+- Review round 3 (focused re-review of the fix): Reviewer APPROVE (0 BLOCKING; the 3 NITs are round 2's, already filed in backlog 142; all three address occurrences verified to agree, the re-verification evidence on record). **Task done** (`6acee80`).
 
 ## 2026-12-08 — task 140: Package descriptions: metadata and README
 - `Cargo.toml` `[package]`: added `description` ("PDF viewer for the Linux desktop: pure Rust, single binary, COSMIC UI", 69 chars ≤ the deb's 100-char control limit) and `license = "GPL-3.0-only"`. `repository`/`homepage` deliberately omitted — owner decision, no public URL yet; a comment in Cargo.toml records this and points back to task 140.
