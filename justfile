@@ -24,15 +24,27 @@ task-start id:
 	@test -f tasks/backlog/{{id}}.md || (echo "task {{id}}.md does not exist"; exit 1)
 	git mv tasks/backlog/{{id}}.md tasks/doing/
 
+# Closing a task: green check, move the task file to tasks/done/,
+# then bump the patch version — the .deb's version rides on
+# Cargo.toml (task 146), so each done task yields a uniquely
+# versioned .deb. Commit the bumped line with the task (rules.md,
+# step 7).
 task-done:
 	@n=$(ls tasks/doing/*.md 2>/dev/null | wc -l); [ "$n" -eq 1 ] || { echo "expected exactly one task in tasks/doing/ (found $n)"; exit 1; }
 	just check
 	git mv tasks/doing/*.md tasks/done/
+	@sh scripts/bump-version.sh patch
 
 task-block reason:
 	@n=$(ls tasks/doing/*.md 2>/dev/null | wc -l); [ "$n" -eq 1 ] || { echo "expected exactly one task in tasks/doing/ (found $n)"; exit 1; }
 	echo "\n## Blocked\n{{reason}}" >> tasks/doing/*.md
 	git mv tasks/doing/*.md tasks/blocked/
+
+# Close a milestone once all its tasks are done (task 146): record
+# it in tasks/ROADMAP.md's "Closed milestones" and bump the minor
+# version (the major stays manual). Commit the result as a chore.
+milestone-done n:
+	@sh scripts/close-milestone.sh {{n}}
 
 # Build the .deb (task 139) and print its path. The staging and
 # metadata live in scripts/make-deb.sh, the package files in
