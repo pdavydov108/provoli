@@ -529,9 +529,10 @@ impl App {
     /// The persisted layout spans document swaps (task 063): the window
     /// layout and the per-document layouts survive the reset, the outgoing
     /// document's live layout is recorded under its path, and the incoming
-    /// document's stored zoom and left-width (task 064) are restored before
-    /// the panes are prepared — the pane split is rebuilt to the restored
-    /// width, so each document opens with its own left-pane width.
+    /// document's stored zoom, left-width, and left-pane visibility
+    /// (tasks 064, 128) are restored before the panes are prepared — the
+    /// pane split is rebuilt to the restored width and visibility, so
+    /// each document opens with its own left pane.
     pub fn load(&mut self, document: Arc<crate::core::open::Document>, path: &Path) {
         // The persisted layout must survive the reset below (task 063);
         // `dirty` need not — a new document is always recorded, so it is set

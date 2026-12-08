@@ -1965,6 +1965,24 @@ mod tests {
     }
 
     #[test]
+    fn left_pane_toggle_id_is_stable() {
+        // The tests find the toggle button by this exact id (task
+        // 128, task 118's convention): repeated calls must return
+        // the same id (the ui module's id-stability tests' shape,
+        // task 129).
+        assert_eq!(left_pane_toggle_id(), left_pane_toggle_id());
+    }
+
+    #[test]
+    fn menu_bar_id_is_stable() {
+        // The tests' frame compositor (task 118) finds the menu
+        // bar's container by this exact id: repeated calls must
+        // return the same id (the ui module's id-stability tests'
+        // shape, task 129).
+        assert_eq!(menu_bar_id(), menu_bar_id());
+    }
+
+    #[test]
     fn header_action_maps_to_the_app_messages() {
         use cosmic::widget::menu::Action;
 
