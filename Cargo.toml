@@ -2,7 +2,7 @@
 name = "provoli"
 version = "0.1.0"
 edition = "2024"
-# One line, under 100 chars: the .deb's `Description:` control field
+# One line, ≤ 100 chars: the .deb's `Description:` control field
 # (task 139) is derived from it. `repository`/`homepage` are left
 # out until the project has a public URL (task 140 decision).
 description = "PDF viewer for the Linux desktop: pure Rust, single binary, COSMIC UI"

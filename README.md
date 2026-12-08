@@ -1,7 +1,8 @@
 # Provoli
 
-A PDF viewer for the Linux desktop, built for the COSMIC desktop.
-Pure Rust, a single binary, on the iced UI toolkit (libcosmic).
+A PDF viewer for the Linux desktop, built for the COSMIC desktop
+(wayland-first). Pure Rust, a single binary, on the iced UI toolkit
+(the libcosmic fork).
 
 ## Build
 
@@ -14,8 +15,8 @@ beyond the system's standard Wayland/Vulkan libraries.
 
 ## Install
 
-A Debian package is in the works (see the project's task list, task
-139); until then, install the binary directly:
+A Debian package is planned; until then, install the binary
+directly:
 
 ```sh
 install -Dm755 target/release/provoli "$HOME/.local/bin/provoli"
