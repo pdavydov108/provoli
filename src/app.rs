@@ -255,8 +255,8 @@ pub fn menu_bar_id() -> cosmic::iced::id::Id {
 }
 
 /// The header menus' items (task 102; the View menu, task 134): the
-/// File menu — "New window" (task 137, the GNOME "New before Open"
-/// order), "Open file…", the recent files (newest first) in a
+/// File menu — "Open file…", "New window" (task 137; behind "Open
+/// file…" since task 144), the recent files (newest first) in a
 /// "Recents" folder that opens on cursor hover, and — while a document
 /// is open — "Document properties…" (task 066) — then the View menu,
 /// the zoom rows moved out of the File menu (task 099). Task 101's
@@ -272,17 +272,18 @@ fn header_menu_items(
     use cosmic::widget::menu::Item;
 
     let mut file = vec![
-        // The New window row (task 137): always present — spawning an
-        // empty window needs no document and no state.
-        Item::Button(
-            ui::menu_bar::NEW_WINDOW_TEXT.into(),
-            None,
-            HeaderAction::NewWindow,
-        ),
         Item::Button(
             ui::menu_bar::OPEN_FILE_TEXT.into(),
             None,
             HeaderAction::OpenFile,
+        ),
+        // The New window row (task 137; behind "Open file…" since
+        // task 144): always present — spawning an empty window needs
+        // no document and no state.
+        Item::Button(
+            ui::menu_bar::NEW_WINDOW_TEXT.into(),
+            None,
+            HeaderAction::NewWindow,
         ),
     ];
     if !app.recents().is_empty() {
@@ -2046,8 +2047,8 @@ mod tests {
 
     /// The File menu without a document and without recents (task
     /// 104's re-scope, the widget test's data-level successor):
-    /// "New window", "Open file…" — nothing else; the zoom rows sit
-    /// in the View menu (task 134).
+    /// "Open file…", "New window" (task 144's order) — nothing else;
+    /// the zoom rows sit in the View menu (task 134).
     #[test]
     fn file_menu_without_document_or_recents() {
         use cosmic::widget::menu::Item;
@@ -2061,13 +2062,13 @@ mod tests {
         assert_eq!(view_label, ui::menu_bar::VIEW_MENU_LABEL);
         match file.as_slice() {
             [
-                Item::Button(new, _, HeaderAction::NewWindow),
                 Item::Button(open, _, HeaderAction::OpenFile),
+                Item::Button(new, _, HeaderAction::NewWindow),
             ] => {
-                assert_eq!(new, ui::menu_bar::NEW_WINDOW_TEXT);
                 assert_eq!(open, ui::menu_bar::OPEN_FILE_TEXT);
+                assert_eq!(new, ui::menu_bar::NEW_WINDOW_TEXT);
             }
-            _ => panic!("no document, no recents: the new-window and open entries"),
+            _ => panic!("no document, no recents: the open and new-window entries"),
         }
         assert_view_menu(view);
     }
@@ -2100,8 +2101,8 @@ mod tests {
         assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
         match items.as_slice() {
             [
-                Item::Button(_, _, HeaderAction::NewWindow),
                 Item::Button(_, _, HeaderAction::OpenFile),
+                Item::Button(_, _, HeaderAction::NewWindow),
                 Item::Divider,
                 Item::Folder(recents, children),
             ] => {
@@ -2127,7 +2128,7 @@ mod tests {
                     }
                 }
             }
-            _ => panic!("with recents: the new-window and open entries, the Recents folder"),
+            _ => panic!("with recents: the open and new-window entries, the Recents folder"),
         }
         assert_view_menu(view);
         let _ = std::fs::remove_file(&file);
@@ -2153,14 +2154,14 @@ mod tests {
         assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
         match items.as_slice() {
             [
-                Item::Button(_, _, HeaderAction::NewWindow),
                 Item::Button(_, _, HeaderAction::OpenFile),
+                Item::Button(_, _, HeaderAction::NewWindow),
                 Item::Divider,
                 Item::Button(properties, _, HeaderAction::DocumentProperties),
             ] => {
                 assert_eq!(properties, ui::menu_bar::PROPERTIES_TEXT);
             }
-            _ => panic!("with a document: the new-window and open entries, the properties row"),
+            _ => panic!("with a document: the open and new-window entries, the properties row"),
         }
         assert_view_menu(view);
         Ok(())

@@ -186,8 +186,11 @@ task 135 for the rows' key columns) with COSMIC's own menu geometry
 and styling (the pinned widget replaces task 087/090/097's hand-built
 `file_menu_style`: its panel, border, 36 px rows, hover/press fills,
 dividers and radius are the theme's). The File menu lists "Open
-file…" (its "Ctrl + O" hotkey right-aligned, task 135), a "Recents"
-folder — absent while the recents list is empty —
+file…" first (its "Ctrl + O" hotkey right-aligned, task 135), then a
+"New window" row (its "Ctrl + Shift + N" hotkey, task 137 — task 144
+put it behind "Open file…"; pressing it spawns an independent
+`provoli` process, the process model, `memory/decisions.md`), then a
+"Recents" folder — absent while the recents list is empty —
 that opens on hover and lists the recents, up to 5, newest first,
 task 093 (the menu's actions must be `Copy`, so a pressed entry
 carries its index in the list as displayed; the app resolves it,

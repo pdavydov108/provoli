@@ -330,9 +330,9 @@ pub const FILE_MENU_LABEL: &str = "File";
 /// label — the zoom rows' home, moved out of the File menu. Styled by
 /// the cosmic menu's root button like the File trigger (task 102).
 pub const VIEW_MENU_LABEL: &str = "View";
-/// The "New window" entry's text (task 137) — the File menu's first
-/// row, the GNOME "New before Open" convention. No ellipsis: the
-/// action completes immediately (unlike "Open file…", which opens a
+/// The "New window" entry's text (task 137) — the File menu's second
+/// row, behind "Open file…" (task 144). No ellipsis: the action
+/// completes immediately (unlike "Open file…", which opens a
 /// picker).
 pub const NEW_WINDOW_TEXT: &str = "New window";
 /// The "Open file…" entry's text (task 065).
