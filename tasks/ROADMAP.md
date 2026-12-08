@@ -45,6 +45,7 @@ means the user's own list.
 - **M12 — Left pane toggle** (branch `cosmic-native`): a button in the header bar hides and shows the left pane — hidden, the main pane takes the full width; the left mode and position survive the hide and are re-commanded on show. (tasks 128–129)
 - **M13 — Hotkeys** (branch `cosmic-native`): evince-style keyboard shortcuts on top of one app-level key-capture mechanism (130) that stays silent while a header text field is focused: page navigation (Page Up/Down, Ctrl+Home/End — 131), zoom (Ctrl+= / Ctrl+- / Ctrl+0 — 132), and the actions (Ctrl+F search, Ctrl+L jump-to-page, Ctrl+O open, F9 left-pane toggle — 133). (tasks 130–133)
 - **M14 — Menu and windows** (branch `cosmic-native`): a "View" dropdown next to "File" carrying the zoom rows moved out of the File menu (134); the dropdown rows show their hotkeys right-aligned, COSMIC Files' way, via the menu bar's own `key_binds` map (135); multi-window support — each window owns its app state, a new empty window can open, closing a window frees its state, closing the main window exits (136) — and the File menu's "New window" row (Ctrl+Shift+N, evince's binding) opens one (137). (tasks 134–137)
+- **M15 — Desktop integration** (branch `cosmic-native`): the desktop entry declares `application/pdf` (`MimeType`), so provoli appears in the file manager's "Open with" for PDFs — COSMIC Files reads the field directly, no install-time hook. (tasks 148)
 
 ## Closed milestones
 - M14 — closed 2026-12-08, version 0.1.4 -> 0.2.0
