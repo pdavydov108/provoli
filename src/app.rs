@@ -118,6 +118,11 @@ pub enum Message {
     JumpSubmitted {
         text: String,
     },
+    /// The user pressed the File menu's "New window" row (task 137) or
+    /// the Ctrl+Shift+N hotkey: spawn the independent `provoli`
+    /// process that will own the new window — its own state, its own
+    /// exit.
+    NewWindowRequested,
     /// The user pressed the file menu's "Open file…" entry (task 065):
     /// pick a file.
     OpenFile,
@@ -168,7 +173,8 @@ pub enum Message {
     /// its typed text, which the widget filters, and F9 delivers no text
     /// at all — evince's accelerator semantics. Auto-repeat arrives as
     /// repeated messages. The app-level hotkeys (task 131's page
-    /// navigation, task 132's zoom, task 133's actions) match it.
+    /// navigation, task 132's zoom, task 133's actions, task 137's
+    /// new window) match it.
     Key {
         key: cosmic::iced::keyboard::Key,
         modifiers: cosmic::iced::keyboard::Modifiers,
@@ -207,6 +213,10 @@ pub struct Flags {
 /// state travels the `Surface` channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HeaderAction {
+    /// The "New window" entry (task 137): spawn the independent
+    /// process for the new window. No payload — spawning a process
+    /// targets no window.
+    NewWindow,
     /// The "Open file…" entry: pick a file.
     OpenFile,
     /// The `index`-th recent entry: open it (its path, as displayed).
@@ -223,6 +233,7 @@ impl cosmic::widget::menu::Action for HeaderAction {
 
     fn message(&self) -> Message {
         match self {
+            HeaderAction::NewWindow => Message::NewWindowRequested,
             HeaderAction::OpenFile => Message::OpenFile,
             HeaderAction::Recent(index) => Message::RecentOpened { index: *index },
             HeaderAction::DocumentProperties => Message::DocumentProperties,
@@ -244,7 +255,8 @@ pub fn menu_bar_id() -> cosmic::iced::id::Id {
 }
 
 /// The header menus' items (task 102; the View menu, task 134): the
-/// File menu — "Open file…", the recent files (newest first) in a
+/// File menu — "New window" (task 137, the GNOME "New before Open"
+/// order), "Open file…", the recent files (newest first) in a
 /// "Recents" folder that opens on cursor hover, and — while a document
 /// is open — "Document properties…" (task 066) — then the View menu,
 /// the zoom rows moved out of the File menu (task 099). Task 101's
@@ -259,11 +271,20 @@ fn header_menu_items(
 )> {
     use cosmic::widget::menu::Item;
 
-    let mut file = vec![Item::Button(
-        ui::menu_bar::OPEN_FILE_TEXT.into(),
-        None,
-        HeaderAction::OpenFile,
-    )];
+    let mut file = vec![
+        // The New window row (task 137): always present — spawning an
+        // empty window needs no document and no state.
+        Item::Button(
+            ui::menu_bar::NEW_WINDOW_TEXT.into(),
+            None,
+            HeaderAction::NewWindow,
+        ),
+        Item::Button(
+            ui::menu_bar::OPEN_FILE_TEXT.into(),
+            None,
+            HeaderAction::OpenFile,
+        ),
+    ];
     if !app.recents().is_empty() {
         file.push(Item::Divider);
         // The action carries the index, not the path: the app resolves
@@ -322,8 +343,9 @@ fn header_menu_items(
 /// row's binding (its `KeyBind`'s display, "Ctrl + O" et al)
 /// right-aligned, the identical path COSMIC Files' menus use. The
 /// hotkeys are `key_pressed`' (tasks 131–133) as the user presses them
-/// (`Character` keys, exactly Ctrl); the ones without a menu row
-/// (Ctrl+F / Ctrl+L / F9) have no entry.
+/// (`Character` keys, exactly Ctrl — the New window binding, task
+/// 137, exactly Ctrl+Shift); the ones without a menu row (Ctrl+F /
+/// Ctrl+L / F9) have no entry.
 fn header_key_binds() -> std::collections::HashMap<cosmic::widget::menu::KeyBind, HeaderAction> {
     use cosmic::iced::keyboard::Key;
     use cosmic::widget::menu::key_bind::Modifier;
@@ -333,6 +355,14 @@ fn header_key_binds() -> std::collections::HashMap<cosmic::widget::menu::KeyBind
         key,
     };
     [
+        // The vec's order is the label's (task 135): "Ctrl + Shift + N".
+        (
+            cosmic::widget::menu::KeyBind {
+                modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+                key: Key::Character("n".into()),
+            },
+            HeaderAction::NewWindow,
+        ),
         (ctrl(Key::Character("o".into())), HeaderAction::OpenFile),
         (
             ctrl(Key::Character("=".into())),
@@ -598,8 +628,9 @@ pub(crate) fn subscription(_app: &ui::App) -> Subscription<Message> {
     ])
 }
 
-/// The key-capture stream for the app-level shortcuts (task 130; M13's
-/// hotkeys, tasks 131–133, route through it): the fork's
+/// The key-capture stream for the app-level shortcuts (task 130;
+/// M13's hotkeys, tasks 131–133, and task 137's new-window key route
+/// through it): the fork's
 /// `keyboard::listen` reports only the key presses the view's widgets
 /// left unconsumed (`Status::Ignored`), so while a header text field is
 /// focused the field keeps its own keys — typing, Enter, arrows — and
@@ -637,6 +668,37 @@ fn open_file_picker() -> Task<Message> {
         // to open.
         Ok(None) | Err(_) => Message::FilePickerCancelled,
     })
+}
+
+/// The "New window" action (task 137): spawn the independent
+/// `provoli` process that will own the new window — its own state, its
+/// own exit (the process model, `memory/decisions.md`). One crash
+/// never takes the other windows down.
+fn new_window_requested() -> Task<Message> {
+    spawn_new_window(new_window_command())
+}
+
+/// Attempt to spawn the given command (the new window's process — or a
+/// test's stand-in): a spawn failure, the binary gone, is logged and
+/// nothing more — a failed "New window" press never takes the app
+/// down.
+fn spawn_new_window(mut command: std::process::Command) -> Task<Message> {
+    match command.spawn() {
+        Ok(_) => Task::none(),
+        Err(error) => {
+            tracing::error!(%error, "failed to spawn the new window's process");
+            Task::none()
+        }
+    }
+}
+
+/// The new window's process command (task 137): the current
+/// executable, no arguments — the child boots exactly as a shell
+/// launch does (task 101): empty, the same recents and state file,
+/// the stored window size. Total by construction: an empty program
+/// fails the spawn, which is logged — this function never panics.
+fn new_window_command() -> std::process::Command {
+    std::process::Command::new(std::env::args().next().unwrap_or_default())
 }
 
 /// Open the file `path` the picker returned, replacing the loaded
@@ -861,16 +923,19 @@ fn jump_submitted(app: &mut ui::App, text: String) -> Task<Message> {
 }
 
 /// The `Key` arm (task 130's plumbing; the app-level hotkeys, tasks
-/// 131–133): route the unconsumed key press to its hotkey. Task 131
-/// binds the page-navigation keys — Page Up / Page Down with no other
-/// modifiers, Home / End with exactly Ctrl (evince's bindings); plain
-/// Home/End and the modified Page presses stay unbound. Task 132
-/// binds the zoom keys — Ctrl+= / Ctrl+- / Ctrl+0, the header's zoom
-/// buttons' operations on the main view (the left view never zooms).
-/// Task 133 binds the action keys — Ctrl+F / Ctrl+L / Ctrl+O with
-/// exactly Ctrl, and the unmodified F9; the modified letter presses
-/// and the modifier-held F9 stay unbound. An unbound press does
-/// nothing.
+/// 131–133, the new-window key task 137): route the unconsumed key
+/// press to its hotkey. Task 131 binds the page-navigation keys —
+/// Page Up / Page Down with no other modifiers, Home / End with
+/// exactly Ctrl (evince's bindings); plain Home/End and the modified
+/// Page presses stay unbound. Task 132 binds the zoom keys — Ctrl+= /
+/// Ctrl+- / Ctrl+0, the header's zoom buttons' operations on the main
+/// view (the left view never zooms). Task 133 binds the action keys —
+/// Ctrl+F / Ctrl+L / Ctrl+O with exactly Ctrl, and the unmodified F9;
+/// the modified letter presses and the modifier-held F9 stay unbound.
+/// Task 137 binds the new-window key — evince's Ctrl+Shift+N, exactly
+/// Ctrl+Shift (the letter's other modified presses stay unbound); the
+/// press dispatches the `NewWindowRequested` message, the menu row's
+/// own — the spawn is that arm's work. An unbound press does nothing.
 fn key_pressed(
     app: &mut ui::App,
     key: cosmic::iced::keyboard::Key,
@@ -908,6 +973,15 @@ fn key_pressed(
         (Key::Character("l"), Modifiers::CTRL) => focus(ui::jump_field_id()),
         (Key::Character("o"), Modifiers::CTRL) => open_file_picker(),
         (Key::Named(Named::F9), modifiers) if modifiers.is_empty() => left_pane_toggled(app),
+        // The new-window hotkey (task 137): evince's Ctrl+Shift+N,
+        // exactly Ctrl+Shift — the letter's other modified presses
+        // stay unbound. The comparison is a guard expression, not a
+        // pattern: `|` in pattern position is alternation, not the
+        // bitflag's union. The dispatch is the menu row's own message:
+        // the spawn has one owner, the message's arm.
+        (Key::Character("n"), modifiers) if modifiers == (Modifiers::CTRL | Modifiers::SHIFT) => {
+            Task::done(Message::NewWindowRequested)
+        }
         _ => Task::none(),
     }
 }
@@ -1143,7 +1217,8 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 /// task 069), hide or show the left pane (task 128), open a picked
 /// file (replacing the loaded document), or act on a shortcut key press
 /// the view's widgets left unconsumed (task 130's plumbing — tasks
-/// 131–133's hotkeys match it; any other press is dropped).
+/// 131–133's hotkeys and task 137's new-window key match it; any other
+/// press is dropped).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => page_rendered(app, index, image),
@@ -1170,6 +1245,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::BookmarkEditInput { title } => bookmark_edit_input(app, title),
         Message::BookmarkEditSubmitted => bookmark_edit_submitted(app),
         Message::BookmarkEditCanceled => bookmark_edit_canceled(app),
+        Message::NewWindowRequested => new_window_requested(),
         Message::OpenFile => {
             // The picker blocks its own thread, not iced's event loop.
             open_file_picker()
@@ -1895,6 +1971,10 @@ mod tests {
         // The header menus' rows publish these actions (task 102):
         // each must translate to the app message its handler expects.
         assert!(matches!(
+            HeaderAction::NewWindow.message(),
+            Message::NewWindowRequested
+        ));
+        assert!(matches!(
             HeaderAction::OpenFile.message(),
             Message::OpenFile
         ));
@@ -1948,8 +2028,8 @@ mod tests {
 
     /// The File menu without a document and without recents (task
     /// 104's re-scope, the widget test's data-level successor):
-    /// "Open file…" — nothing else; the zoom rows sit in the View
-    /// menu (task 134).
+    /// "New window", "Open file…" — nothing else; the zoom rows sit
+    /// in the View menu (task 134).
     #[test]
     fn file_menu_without_document_or_recents() {
         use cosmic::widget::menu::Item;
@@ -1962,10 +2042,14 @@ mod tests {
         assert_eq!(file_label, ui::menu_bar::FILE_MENU_LABEL);
         assert_eq!(view_label, ui::menu_bar::VIEW_MENU_LABEL);
         match file.as_slice() {
-            [Item::Button(open, _, HeaderAction::OpenFile)] => {
+            [
+                Item::Button(new, _, HeaderAction::NewWindow),
+                Item::Button(open, _, HeaderAction::OpenFile),
+            ] => {
+                assert_eq!(new, ui::menu_bar::NEW_WINDOW_TEXT);
                 assert_eq!(open, ui::menu_bar::OPEN_FILE_TEXT);
             }
-            _ => panic!("no document, no recents: the open entry only"),
+            _ => panic!("no document, no recents: the new-window and open entries"),
         }
         assert_view_menu(view);
     }
@@ -1998,6 +2082,7 @@ mod tests {
         assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
         match items.as_slice() {
             [
+                Item::Button(_, _, HeaderAction::NewWindow),
                 Item::Button(_, _, HeaderAction::OpenFile),
                 Item::Divider,
                 Item::Folder(recents, children),
@@ -2024,7 +2109,7 @@ mod tests {
                     }
                 }
             }
-            _ => panic!("with recents: the open entry, the Recents folder"),
+            _ => panic!("with recents: the new-window and open entries, the Recents folder"),
         }
         assert_view_menu(view);
         let _ = std::fs::remove_file(&file);
@@ -2050,23 +2135,25 @@ mod tests {
         assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
         match items.as_slice() {
             [
+                Item::Button(_, _, HeaderAction::NewWindow),
                 Item::Button(_, _, HeaderAction::OpenFile),
                 Item::Divider,
                 Item::Button(properties, _, HeaderAction::DocumentProperties),
             ] => {
                 assert_eq!(properties, ui::menu_bar::PROPERTIES_TEXT);
             }
-            _ => panic!("with a document: the open entry, the properties row"),
+            _ => panic!("with a document: the new-window and open entries, the properties row"),
         }
         assert_view_menu(view);
         Ok(())
     }
 
-    /// The header menus' key bindings (task 135): exactly the four
-    /// hotkeys with a menu row — Ctrl+O, Ctrl+=, Ctrl+-, Ctrl+0 — each
-    /// mapping to its row's action (the row's own action equality is
-    /// what the widget matches on). Ctrl+F / Ctrl+L / F9 have no menu
-    /// row, so no entry.
+    /// The header menus' key bindings (task 135): exactly the five
+    /// hotkeys with a menu row — Ctrl+Shift+N (the New window row,
+    /// task 137), Ctrl+O, Ctrl+=, Ctrl+-, Ctrl+0 — each mapping to its
+    /// row's action (the row's own action equality is what the widget
+    /// matches on). Ctrl+F / Ctrl+L / F9 have no menu row, so no
+    /// entry.
     #[test]
     fn header_key_binds_maps_the_menu_hotkeys() {
         use cosmic::iced::keyboard::Key;
@@ -2077,7 +2164,15 @@ mod tests {
             key,
         };
         let binds = header_key_binds();
-        assert_eq!(binds.len(), 4);
+        assert_eq!(binds.len(), 5);
+        assert_eq!(
+            binds.get(&cosmic::widget::menu::KeyBind {
+                modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+                key: Key::Character("n".into()),
+            }),
+            Some(&HeaderAction::NewWindow),
+            "the New window row's binding is exactly Ctrl+Shift+N"
+        );
         assert_eq!(
             binds.get(&ctrl(Key::Character("o".into()))),
             Some(&HeaderAction::OpenFile)
@@ -3065,6 +3160,16 @@ mod tests {
         }
     }
 
+    /// A Ctrl+Shift+character key message (task 137's tests): the new
+    /// window hotkey's press.
+    fn ctrl_shift_char(c: char) -> Message {
+        Message::Key {
+            key: cosmic::iced::keyboard::Key::Character(c.into()),
+            modifiers: cosmic::iced::keyboard::Modifiers::CTRL
+                | cosmic::iced::keyboard::Modifiers::SHIFT,
+        }
+    }
+
     /// The Ctrl+= hotkey (task 132): one step in from the default zoom,
     /// the header's zoom-in button's operation — the viewport
     /// re-renders at the new scale.
@@ -3286,20 +3391,99 @@ mod tests {
         Ok(())
     }
 
-    /// The action hotkeys' exact modifiers (task 133): the letters
-    /// without Ctrl and F9 with a modifier held are unbound — they do
-    /// nothing.
+    /// The Ctrl+Shift+N hotkey (task 137): dispatches the menu row's
+    /// own `NewWindowRequested` message — the spawn is that message's
+    /// arm's work, and never runs in this test (the test binary is
+    /// the would-be child; a real spawn here would run the suite
+    /// again).
+    #[test]
+    fn update_key_ctrl_shift_n_requests_the_new_window() {
+        let mut app = ui::App::new();
+
+        let task = update(&mut app, ctrl_shift_char('n'));
+        let messages = task_messages(task);
+        assert_eq!(messages.len(), 1, "the dispatch produces one message");
+        assert!(
+            matches!(messages[0], Message::NewWindowRequested),
+            "the dispatched message is the new-window request"
+        );
+        assert_eq!(
+            app.page_tops(ui::Pane::Main).len(),
+            0,
+            "the press itself changed nothing in this window"
+        );
+    }
+
+    /// The new window's process command (task 137): the current
+    /// executable, no arguments — the child boots exactly as a shell
+    /// launch does.
+    #[test]
+    fn new_window_command_targets_the_current_executable_with_no_arguments() {
+        let command = new_window_command();
+        assert_eq!(
+            command.get_program().to_string_lossy().as_ref(),
+            std::env::args().next().as_deref().unwrap_or_default(),
+            "the child is the current executable"
+        );
+        assert_eq!(
+            command.get_args().next(),
+            None,
+            "no arguments — the child boots empty"
+        );
+    }
+
+    /// The new window spawn (task 137): a missing binary fails the
+    /// spawn, which is logged — the press never panics, the app
+    /// commands nothing.
+    #[test]
+    fn new_window_spawn_failure_is_never_fatal() {
+        let command = std::process::Command::new("/nonexistent/provoli-new-window-test");
+        let task = spawn_new_window(command);
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the failed press does nothing to the app"
+        );
+    }
+
+    /// The action hotkeys' exact modifiers (tasks 133, 137): the
+    /// letters without Ctrl, the 'n' without either of the binding's
+    /// two modifiers (task 137's exactly-Ctrl+Shift), and F9 with a
+    /// modifier held are unbound — they do nothing.
     #[test]
     fn update_key_unbound_action_presses_do_nothing() {
         let mut app = ui::App::new();
 
-        for message in [plain_char('f'), plain_char('l'), plain_char('o')] {
+        for message in [
+            plain_char('f'),
+            plain_char('l'),
+            plain_char('o'),
+            plain_char('n'),
+        ] {
             let task = update(&mut app, message);
             assert!(
                 iced_test::runtime::task::into_stream(task).is_none(),
                 "the unmodified letter is unbound"
             );
         }
+        // The 'n' with exactly one of the binding's two modifiers:
+        // the binding is exactly Ctrl+Shift (task 137) — the
+        // alternation bug the first version of the arm had.
+        let task = update(&mut app, ctrl_char('n'));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the unshifted Ctrl+N is unbound"
+        );
+        let task = update(
+            &mut app,
+            Message::Key {
+                key: cosmic::iced::keyboard::Key::Character("n".into()),
+                modifiers: cosmic::iced::keyboard::Modifiers::SHIFT,
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the uncontrolled Shift+N is unbound"
+        );
         assert!(!app.search().is_open(), "the search never opened");
         let task = update(
             &mut app,

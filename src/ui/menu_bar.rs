@@ -330,6 +330,11 @@ pub const FILE_MENU_LABEL: &str = "File";
 /// label — the zoom rows' home, moved out of the File menu. Styled by
 /// the cosmic menu's root button like the File trigger (task 102).
 pub const VIEW_MENU_LABEL: &str = "View";
+/// The "New window" entry's text (task 137) — the File menu's first
+/// row, the GNOME "New before Open" convention. No ellipsis: the
+/// action completes immediately (unlike "Open file…", which opens a
+/// picker).
+pub const NEW_WINDOW_TEXT: &str = "New window";
 /// The "Open file…" entry's text (task 065).
 pub const OPEN_FILE_TEXT: &str = "Open file…";
 /// The "Document properties…" entry's text (task 066).
@@ -343,9 +348,12 @@ pub const ZOOM_RESET_TEXT: &str = "Reset zoom to 100%";
 pub const RECENTS_TEXT: &str = "Recents";
 /// The header menus' uniform dropdown width (task 134's
 /// `ItemWidth::Uniform`; widened for the rows' key columns, task
-/// 135): wide enough for "Reset zoom to 100%" with its "Ctrl + 0" key
-/// (now the View menu's longest row) and the long recent file names
-/// the File menu's rows middle-ellipsize within.
+/// 135): wide enough for the widest rows — the View menu's
+/// "Reset zoom to 100%" with its "Ctrl + 0" key and the File menu's
+/// "New window" with its "Ctrl + Shift + N" key (task 137; the two
+/// totals are near-equal, the keys measured against the system
+/// font) — and the long recent file names the File menu's rows
+/// middle-ellipsize within.
 pub const FILE_MENU_WIDTH: u16 = 224;
 /// The search's magnifier (task 102): the COSMIC symbolic XDG icon —
 /// the platform's real search icon, resolved against the system's icon
