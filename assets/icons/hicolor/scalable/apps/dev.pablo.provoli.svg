@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Provoli app icon (task 139): dark gray tile, orange "προ". -->
+  <rect width="512" height="512" rx="112" fill="#2e2e2e"/>
+  <text x="260" y="293" font-family="Fira Sans, DejaVu Sans, sans-serif"
+        font-weight="bold" font-size="224" fill="#f97316"
+        text-anchor="middle">προ</text>
+</svg>

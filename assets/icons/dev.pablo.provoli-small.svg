@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Provoli app icon, small-size variant (task 139): the larger
+       relative font keeps the "προ" legible at 16-48 px. -->
+  <rect width="512" height="512" rx="112" fill="#2e2e2e"/>
+  <text x="260" y="298" font-family="Fira Sans, DejaVu Sans, sans-serif"
+        font-weight="bold" font-size="252" fill="#f97316"
+        text-anchor="middle">προ</text>
+</svg>
