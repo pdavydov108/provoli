@@ -864,3 +864,10 @@ Closed all four items the 057 review deferred:
 - Stopped at the review gate — ready for review (round 1).
 - Screenshots (in task Notes): headless 2× tiny-skia `task135-file-menu-tiny-skia.png` (File open, "Ctrl + O" right-aligned) and `task135-view-menu-tiny-skia.png` (View open, "Ctrl + =" / "Ctrl + -" / "Ctrl + 0", no elision); the triggers clicked by coordinates (0.25 / 0.75 × the bar's width, task 134's technique). No `just visual` shot — the acceptance is "and/or" and the live closed header is unchanged by this task.
 - Review round 1: Reviewer APPROVE (0 BLOCKING; NITs noted, one action — the ≈ 210 / ≈ 207 px estimate inconsistency aligned in the In-scope bullet; the 3-line `ctrl(key)` helper duplication between `header_key_binds` and the test is deliberate and left). UIReviewer APPROVE (0 BLOCKING, 0 NITs — shortcuts right-aligned with identical inset, dim key styling is the pinned widget's own `key_style`, no elision at 224 px, panels proportional, contrast ≈ 5:1). **Task done** (`031b8bd`).
+
+## 2026-12-08 — task 140: Package descriptions: metadata and README
+- `Cargo.toml` `[package]`: added `description` ("PDF viewer for the Linux desktop: pure Rust, single binary, COSMIC UI", 69 chars ≤ the deb's 100-char control limit) and `license = "GPL-3.0-only"`. `repository`/`homepage` deliberately omitted — owner decision, no public URL yet; a comment in Cargo.toml records this and points back to task 140.
+- `LICENSE` (new): canonical GPL-3 text copied from `/usr/share/common-licenses/GPL-3`.
+- `README.md` (new, short): what the app is (COSMIC PDF viewer, pure Rust single binary on libcosmic/iced), build (`cargo build --release` → `target/release/provoli`, no runtime deps beyond standard Wayland/Vulkan libs), install (forward reference to the in-work .deb from task 139 + a direct `install -Dm755` fallback), license.
+- Owner decisions captured in the task file before implementing: license = GPL-3.0 (matches libcosmic/COSMIC), repository/homepage omitted.
+- Verified: `cargo metadata --no-deps` shows description/license, repository/homepage null; `just check` green (277 lib / 45 ui, fmt, clippy).
