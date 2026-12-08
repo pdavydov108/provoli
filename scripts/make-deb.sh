@@ -6,6 +6,9 @@
 # it with the version (from Cargo.toml, so the package cannot drift
 # from the source) and the installed size into packaging/control, and
 # builds with dpkg-deb. Prints the resulting .deb's path.
+# Prerequisites beyond the build toolchain: jq (reads the version from
+# cargo metadata) and the Debian packaging tools (dpkg-shlibdeps,
+# dpkg-deb).
 set -eu
 
 # Standard package permissions: directories 755, files 644.
@@ -34,8 +37,9 @@ cp -r assets/icons/hicolor/. "$stage/usr/share/icons/hicolor/"
 install -m644 packaging/copyright "$stage/usr/share/doc/provoli/copyright"
 install -m644 LICENSE "$stage/usr/share/doc/provoli/license"
 
-# The changelog dpkg records for this install, generated so it cannot
-# drift from the version (-n: no name/timestamp, reproducible).
+# The changelog dpkg records for this install. `-n` keeps the gzip
+# header reproducible (no name/timestamp); the body's date line is the
+# build's, so the file is not byte-identical across days.
 # A native package (no -revision in the version) names its changelog
 # changelog.gz, not changelog.Debian.gz.
 printf 'provoli (%s) unstable; urgency=low\n\n  * Release build.\n\n -- Pablo <pdavydov108@gmail.com>  %s\n' \
@@ -62,7 +66,8 @@ size=$(find "$stage" -type f -printf '%s\n' \
     | awk '{ s += int(($1 + 1023) / 1024) } END { print s }')
 
 # The binary's control: the template with its three fields filled.
-# dpkg-deb does not accept the template's comment lines, so drop them.
+# The template's comment lines are developer notes about the template,
+# not control metadata, so the installed control carries fields only.
 sed -e "s/\${version}/$version/" \
     -e "s/\${size}/$size/" \
     -e "s/\${shlibs:Depends}/$shlibs/" \

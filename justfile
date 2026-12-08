@@ -41,9 +41,14 @@ deb:
 	@cargo build --release
 	@sh scripts/make-deb.sh
 
+# The .deb's version: Cargo.toml is the single source of truth (task
+# 139), so deb-install targets exactly the .deb `just deb` built —
+# never a stale one from an earlier version.
+deb_version := `grep -m1 '^version' Cargo.toml | cut -d'"' -f2`
+
 # Install the built .deb (task 139); needs root.
 deb-install:
-	@sudo dpkg -i dist/provoli_*.deb
+	@sudo dpkg -i dist/provoli_{{deb_version}}_amd64.deb
 
 # Capture the screen via the xdg portal (cosmic-screenshot names the file
 # itself); report exactly the png this invocation created, never a
