@@ -17,4 +17,4 @@ Depends: ${shlibs:Depends}, libwayland-client0 (>= 1.24.0), libwayland-egl1 (>= 
 Description: PDF viewer for the Linux desktop: pure Rust, single binary, COSMIC UI
  Provoli is a PDF viewer for the Linux desktop, built for the COSMIC
  desktop: pure Rust, a single binary, on the iced UI toolkit
- (libcosmic).
+ (the libcosmic fork).
