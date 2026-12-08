@@ -48,7 +48,7 @@ Read this before writing or changing code. If a rule conflicts with the task fil
 4. If it fails: read the first error only, fix it, rerun. Max 5 attempts, then stop and write what you tried in the task "Notes".
 5. For tasks that change the UI: after just check is green, run just visual, read the printed screenshot, verify the Acceptance UI items against it, and record the file name in the task's Notes. Screenshots supplement tests — they never replace just check.
 6. When green: update task status, append to `memory/progress.md`. The task's "Done summary" is written after the review (`/wrap`) approves, not before it.
-7. After the review approves and `just task-done` moves the task to `tasks/done/`, commit it: `git add` only the task's files — plus the `Cargo.toml` version line that `just task-done` bumped (see Versioning) — then `git commit -m "NNN: <title>"` — one commit per task, `NNN` the task number, title lowercase to match history. Leave unrelated working-tree changes out: they belong to their own task or a separate `chore:` commit.
+7. After the review approves and `just task-done` moves the task to `tasks/done/`, commit it: `git add` only the task's files — plus the `Cargo.toml` version line and the `Cargo.lock` version entry that `just task-done` bumped and re-synced (see Versioning) — then `git commit -m "NNN: <title>"` — one commit per task, `NNN` the task number, title lowercase to match history. Leave unrelated working-tree changes out: they belong to their own task or a separate `chore:` commit.
 
 ## Versioning (task 146)
 
@@ -58,6 +58,10 @@ upgrades always monotonic:
 
 - `just task-done` bumps the **patch** (0.1.0 → 0.1.1); the bumped
   `Cargo.toml` line is committed with the task (step 7).
+- Every bump re-syncs `Cargo.lock`'s copy of the version (task 147),
+  so the committed tree is never manifest/lock-inconsistent; the
+  synced entry is committed with the bump — the task's commit (step
+  7) or the milestone's `chore:`.
 - `just milestone-done N` bumps the **minor** (0.1.1 → 0.2.0) and
   records the close in `tasks/ROADMAP.md`'s "Closed milestones";
   commit it as a `chore:`.
