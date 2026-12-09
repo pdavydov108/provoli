@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-09 — filed task 153: "About provoli…" in a new Help menu (M17)
+- Owner request (2026-12-09): an About menu item carrying the app's build info — version, branch, commit, etc. Placement is the owner's: a new "Help" menu root (chosen over the File/View-menu tails). Filed as `tasks/backlog/153.md` with milestone M17 — every task carries a milestone, none were open; the single-task M15 is the precedent.
+- Grounding checked while filing: `responsive_menu_bar` takes an arbitrary menu list (`trees: Vec<(S, Vec<Item<A, S>>)>`), so the third root is structural; four menu tests destructure exactly two roots and must be updated; no hotkey (the key_binds test untouched); the panel follows the properties-popup overlay pattern (its gotchas are in decisions.md); libcosmic's about widget (pure-cfg feature) rejected — it models app identity, has no build-info field, and its example needs a URL opener provoli lacks. Branch/commit via a new `build.rs`: std-only git at compile time, "unknown" fallback outside a repo, covers both `cargo run` and `just deb`.
+- No code touched. `just check` re-verified green on the docs-only tree.
+
 ## 2026-12-09 — task 152: read-only accessors replace the nine widened App fields (owner veto on 150)
 - The nine task-150 `pub(in crate::ui)` `App` fields are private again; `panes_row` reads the view data through accessors — the three new ones (`pages()`, `thumbnails()`, `pane_state()`; `pub(in crate::ui)`, not the siblings' `pub`: no external consumer, and `pub` would trip `private_interfaces` on the `pub(crate)` `PageState`/`ThumbnailState`) plus the six that already existed. "Views read, App methods write" is type-enforced, not conventional. One new test (`the_panes_row_accessors_borrow_their_own_fields`, pointer identity); the six existing accessors and the pre-150 `pub(in crate::ui)` items untouched.
 - `just check` green: 285 lib (284 + 1) + 45 ui, fmt + clippy clean. Pure refactor — identical element tree, no `just visual`. Review: round 1 APPROVE (0 blocking, 1 nit — the acceptance wording, fixed inline); the verdict is recorded in the task file.
