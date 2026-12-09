@@ -1,11 +1,11 @@
 //! The app's layout state, persisted as yaml (task 062): the global
 //! window layout plus a per-document layout (left-pane width, zoom),
-//! stored beside the recents.
+//! stored beside the recents, on the shared store mechanics (task 149).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use noyalib::compat::serde_yaml;
+use super::store;
 
 /// The global window layout: its pixel size and its top-left position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -73,35 +73,20 @@ impl Default for DocLayout {
 /// The default state file: `$HOME/.config/provoli/state.yaml`. With
 /// `HOME` unset (never, on a Linux desktop) the path is CWD-relative.
 pub fn default_file() -> PathBuf {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".config/provoli/state.yaml")
+    store::default_file("state.yaml")
 }
 
 /// The layout state in `file`. A missing file or directory returns the
 /// default state; a corrupt or unreadable file is logged and returns the
 /// default state, too.
 pub fn load(file: &Path) -> WindowState {
-    match std::fs::read_to_string(file) {
-        Ok(text) => parse(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => WindowState::default(),
-        Err(e) => {
-            tracing::error!(%e, path = %file.display(), "failed to read state file");
-            WindowState::default()
-        }
-    }
+    store::read_yaml(file, "state")
 }
 
 /// Write `state` to `file`, creating the parent directory if needed. A
 /// serialization or write error is logged; `file` is left as it was.
 pub fn save(file: &Path, state: &WindowState) {
-    let text = match serde_yaml::to_string(state) {
-        Ok(text) => text,
-        Err(e) => {
-            tracing::error!(%e, "failed to serialize state file");
-            return;
-        }
-    };
-    write(file, &text);
+    store::write_yaml(file, "state", state);
 }
 
 /// Record `layout` for the document at `path` in `file`: the state is
@@ -110,51 +95,12 @@ pub fn save(file: &Path, state: &WindowState) {
 /// yaml key: it is skipped with a logged error, `file` left untouched.
 #[cfg(test)]
 pub(crate) fn set_document(file: &Path, path: &Path, layout: DocLayout) {
-    let Some(key) = path.to_str() else {
-        tracing::error!(path = %path.display(), "state document path is not valid UTF-8; not recorded");
+    let Some(key) = store::store_key(path, "state document", "recorded") else {
         return;
     };
     let mut state = load(file);
     state.documents.insert(key.to_owned(), layout);
     save(file, &state);
-}
-
-/// The state of a state file: the window layout and the per-document
-/// entries. An empty file holds the default state; a parse error is
-/// logged and yields the default state.
-fn parse(text: &str) -> WindowState {
-    let text = text.trim();
-    if text.is_empty() {
-        return WindowState::default();
-    }
-    match serde_yaml::from_str::<WindowState>(text) {
-        Ok(state) => state,
-        Err(e) => {
-            tracing::error!(%e, "failed to parse state file");
-            WindowState::default()
-        }
-    }
-}
-
-/// Write `text` to `file`, creating the parent directory if needed. A
-/// write error is logged.
-fn write(file: &Path, text: &str) {
-    let Some(parent) = file
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    else {
-        if let Err(e) = std::fs::write(file, text) {
-            tracing::error!(%e, path = %file.display(), "failed to write state file");
-        }
-        return;
-    };
-    if let Err(e) = std::fs::create_dir_all(parent) {
-        tracing::error!(%e, path = %file.display(), "failed to create state directory");
-        return;
-    }
-    if let Err(e) = std::fs::write(file, text) {
-        tracing::error!(%e, path = %file.display(), "failed to write state file");
-    }
 }
 
 #[cfg(test)]

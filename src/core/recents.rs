@@ -1,8 +1,9 @@
-//! The recent-files list, persisted as yaml (task 021).
+//! The recent-files list, persisted as yaml (task 021), on the
+//! shared store mechanics (task 149).
 
 use std::path::{Path, PathBuf};
 
-use noyalib::compat::serde_yaml;
+use super::store;
 
 /// The maximum number of recent files kept.
 const MAX_RECENTS: usize = 5;
@@ -10,22 +11,14 @@ const MAX_RECENTS: usize = 5;
 /// The default recents file: `$HOME/.config/provoli/recents.yaml`. With
 /// `HOME` unset (never, on a Linux desktop) the path is CWD-relative.
 pub fn default_file() -> PathBuf {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".config/provoli/recents.yaml")
+    store::default_file("recents.yaml")
 }
 
 /// The recent files in `file`, newest first. A missing file or
 /// directory returns an empty list; a corrupt or unreadable file is
 /// logged and returns an empty list, too.
 pub fn load(file: &Path) -> Vec<PathBuf> {
-    match std::fs::read_to_string(file) {
-        Ok(text) => parse(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => {
-            tracing::error!(%e, path = %file.display(), "failed to read recents file");
-            Vec::new()
-        }
-    }
+    store::read_yaml(file, "recents")
 }
 
 /// Record `path` as the most recent file in `file`: it moves to the
@@ -33,60 +26,14 @@ pub fn load(file: &Path) -> Vec<PathBuf> {
 /// entries are kept. A path that is not valid UTF-8 cannot be stored in
 /// yaml: it is skipped with a logged error, `file` left untouched.
 pub fn add(file: &Path, path: &Path) {
-    if path.to_str().is_none() {
-        tracing::error!(path = %path.display(), "recents path is not valid UTF-8; not recorded");
+    if store::store_key(path, "recents", "recorded").is_none() {
         return;
     }
     let mut entries = load(file);
     entries.retain(|entry| entry != path);
     entries.insert(0, path.to_path_buf());
     entries.truncate(MAX_RECENTS);
-    let text = match serde_yaml::to_string(&entries) {
-        Ok(text) => text,
-        Err(e) => {
-            tracing::error!(%e, "failed to serialize recents file");
-            return;
-        }
-    };
-    write(file, &text);
-}
-
-/// The entries of a recents file: a yaml sequence of file paths, newest
-/// first. An empty file holds no entries; a parse error is logged and
-/// yields an empty list.
-fn parse(text: &str) -> Vec<PathBuf> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Vec::new();
-    }
-    match serde_yaml::from_str::<Vec<PathBuf>>(text) {
-        Ok(entries) => entries,
-        Err(e) => {
-            tracing::error!(%e, "failed to parse recents file");
-            Vec::new()
-        }
-    }
-}
-
-/// Write `text` to `file`, creating the parent directory if needed. A
-/// write error is logged.
-fn write(file: &Path, text: &str) {
-    let Some(parent) = file
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    else {
-        if let Err(e) = std::fs::write(file, text) {
-            tracing::error!(%e, path = %file.display(), "failed to write recents file");
-        }
-        return;
-    };
-    if let Err(e) = std::fs::create_dir_all(parent) {
-        tracing::error!(%e, path = %file.display(), "failed to create recents directory");
-        return;
-    }
-    if let Err(e) = std::fs::write(file, text) {
-        tracing::error!(%e, path = %file.display(), "failed to write recents file");
-    }
+    store::write_yaml(file, "recents", &entries);
 }
 
 #[cfg(test)]

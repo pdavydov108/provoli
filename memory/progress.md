@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-09 — task 149: unify the three YAML persistence stores behind core::store
+- New `src/core/store.rs` (private `mod store`): the yaml file mechanics the three stores carried in copy — `default_file(name)` (the one `$HOME/.config/provoli` join), `read_yaml` (missing → silent default; unreadable/corrupt → log + default; empty → default), `write_yaml` + the private parent-dir write recipe, `store_key` (the UTF-8 guard, log + `None`). Log wording byte-preserved via positional args (store name / subject / action).
+- `recents.rs` / `state.rs` / `user_bookmarks.rs` rebuilt on it (+31/−211 with `mod.rs`; the new `store.rs` adds 199 lines incl. its 6 tests): per-store `parse`/`write`/`default_file` bodies gone; public APIs, yaml formats, and the stores' test modules byte-untouched (reviewer verified every diff hunk ends at `#[cfg(test)]`). architecture.md's core bullet names the shared mechanics.
+- Surprise: noyalib's `from_str` needs `T: 'static` beyond `DeserializeOwned` (E0310) — bound on `read_yaml`.
+- `just check` green: 284 lib (278 + 6 new store tests) + 45 ui, fmt + clippy clean. No UI change → no `just visual`.
+
 ## 2026-12-08 — task 148: desktop entry declares application/pdf so provoli appears in Open with
 - Bug (owner, 2026-12-08): provoli absent from COSMIC Files' "Open with" for PDFs. Root cause: packaging/dev.pablo.provoli.desktop declared no `MimeType=` (the field a file manager reads to learn which MIME types an app handles). Diagnosis: cosmic-files 1.12.0 builds "Open with" by parsing .desktop files directly (freedesktop-desktop-entry crate) — no mimeinfo.cache / update-desktop-database — so no install-time script is needed; the system mimeinfo.cache (application/pdf → Chrome, Papers, no provoli) confirmed the missing field.
 - Fix (two lines in the desktop entry): `MimeType=application/pdf;` (registers provoli for PDFs) and `Exec=/usr/bin/provoli %f` (the file manager substitutes the chosen PDF into `%f`; provoli reads `args().nth(1)` as a PathBuf — task 101 — so it actually opens the file, not an empty window). `%f` was required: a MimeType-only build triggered lintian's desktop-mime-but-no-exec-code and would launch empty; `%f` (one local filename) is the right placeholder over `%u`/`%U` (URI) and `%F` (whole selection). No Rust change.

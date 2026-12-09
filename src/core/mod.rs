@@ -13,6 +13,10 @@ pub mod search;
 pub mod state;
 pub mod user_bookmarks;
 
+// The yaml file mechanics the persistence stores share (task 149):
+// private to the core — the stores are its only consumers.
+mod store;
+
 /// The test fixtures directory, resolved against the crate's manifest dir.
 /// Defined once so the test modules don't each carry a copy of the path
 /// string.

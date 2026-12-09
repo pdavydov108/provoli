@@ -1,12 +1,13 @@
 //! The user's own bookmarks, persisted per document as yaml (task 068):
 //! a map from file path to a list of `{ title, page }`. The PDF file
 //! itself is never modified — the /Outlines tree is embedded read-only
-//! metadata (see decisions.md).
+//! metadata (see decisions.md). The file handling is the shared store
+//! mechanics (task 149).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use noyalib::compat::serde_yaml;
+use super::store;
 
 /// A user bookmark: its title and the page it points to.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -21,22 +22,14 @@ pub struct UserBookmark {
 /// With `HOME` unset (never, on a Linux desktop) the path is
 /// CWD-relative.
 pub fn default_file() -> PathBuf {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".config/provoli/bookmarks.yaml")
+    store::default_file("bookmarks.yaml")
 }
 
 /// The user bookmarks in `file`, keyed by the document's file path. A
 /// missing file or directory returns an empty map; a corrupt or
 /// unreadable file is logged and returns an empty map, too.
 pub fn load(file: &Path) -> BTreeMap<String, Vec<UserBookmark>> {
-    match std::fs::read_to_string(file) {
-        Ok(text) => parse(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => {
-            tracing::error!(%e, path = %file.display(), "failed to read bookmarks file");
-            BTreeMap::new()
-        }
-    }
+    store::read_yaml(file, "bookmarks")
 }
 
 /// Add a bookmark to `path`'s list in `file`, in insertion order. A
@@ -44,12 +37,11 @@ pub fn load(file: &Path) -> BTreeMap<String, Vec<UserBookmark>> {
 /// that is not valid UTF-8 cannot be stored as a yaml key: it is
 /// skipped with a logged error, `file` left untouched.
 pub fn add(file: &Path, path: &Path, title: Option<&str>, page: usize) {
-    let Some(key) = path.to_str() else {
-        tracing::error!(path = %path.display(), "bookmarks path is not valid UTF-8; not recorded");
+    let Some(key) = store::store_key(path, "bookmarks", "recorded") else {
         return;
     };
     let mut map = load(file);
-    map.entry(key.to_string()).or_default().push(UserBookmark {
+    map.entry(key.to_owned()).or_default().push(UserBookmark {
         // `page` is the 0-based index; the default title is the
         // 1-based page number.
         title: title
@@ -57,14 +49,7 @@ pub fn add(file: &Path, path: &Path, title: Option<&str>, page: usize) {
             .unwrap_or_else(|| format!("Page {}", page + 1)),
         page,
     });
-    let text = match serde_yaml::to_string(&map) {
-        Ok(text) => text,
-        Err(e) => {
-            tracing::error!(%e, "failed to serialize bookmarks file");
-            return;
-        }
-    };
-    write(file, &text);
+    store::write_yaml(file, "bookmarks", &map);
 }
 
 /// Remove the bookmark at `index` from `path`'s list in `file`. An out
@@ -73,8 +58,7 @@ pub fn add(file: &Path, path: &Path, title: Option<&str>, page: usize) {
 /// documents with bookmarks. A path that is not valid UTF-8 is skipped
 /// with a logged error, `file` left untouched.
 pub fn remove(file: &Path, path: &Path, index: usize) {
-    let Some(key) = path.to_str() else {
-        tracing::error!(path = %path.display(), "bookmarks path is not valid UTF-8; not removed");
+    let Some(key) = store::store_key(path, "bookmarks", "removed") else {
         return;
     };
     let mut map = load(file);
@@ -88,14 +72,7 @@ pub fn remove(file: &Path, path: &Path, index: usize) {
     if list.is_empty() {
         map.remove(key);
     }
-    let text = match serde_yaml::to_string(&map) {
-        Ok(text) => text,
-        Err(e) => {
-            tracing::error!(%e, "failed to serialize bookmarks file");
-            return;
-        }
-    };
-    write(file, &text);
+    store::write_yaml(file, "bookmarks", &map);
 }
 
 /// Change the title of the bookmark at `index` in `path`'s list in
@@ -104,8 +81,7 @@ pub fn remove(file: &Path, path: &Path, index: usize) {
 /// untouched. A path that is not valid UTF-8 is skipped with a logged
 /// error, `file` left untouched.
 pub fn rename(file: &Path, path: &Path, index: usize, title: &str) {
-    let Some(key) = path.to_str() else {
-        tracing::error!(path = %path.display(), "bookmarks path is not valid UTF-8; not renamed");
+    let Some(key) = store::store_key(path, "bookmarks", "renamed") else {
         return;
     };
     let mut map = load(file);
@@ -116,14 +92,7 @@ pub fn rename(file: &Path, path: &Path, index: usize, title: &str) {
         return;
     }
     list[index].title = title.to_string();
-    let text = match serde_yaml::to_string(&map) {
-        Ok(text) => text,
-        Err(e) => {
-            tracing::error!(%e, "failed to serialize bookmarks file");
-            return;
-        }
-    };
-    write(file, &text);
+    store::write_yaml(file, "bookmarks", &map);
 }
 
 /// Remove all of `path`'s bookmarks from `file`, dropping the
@@ -132,60 +101,14 @@ pub fn rename(file: &Path, path: &Path, index: usize, title: &str) {
 /// skipped with a logged error, `file` left untouched.
 #[cfg(test)]
 pub(crate) fn clear(file: &Path, path: &Path) {
-    let Some(key) = path.to_str() else {
-        tracing::error!(path = %path.display(), "bookmarks path is not valid UTF-8; not cleared");
+    let Some(key) = store::store_key(path, "bookmarks", "cleared") else {
         return;
     };
     let mut map = load(file);
     if map.remove(key).is_none() {
         return;
     }
-    let text = match serde_yaml::to_string(&map) {
-        Ok(text) => text,
-        Err(e) => {
-            tracing::error!(%e, "failed to serialize bookmarks file");
-            return;
-        }
-    };
-    write(file, &text);
-}
-
-/// The entries of a bookmarks file: a yaml map from document path to a
-/// list of bookmarks. An empty file holds no entries; a parse error is
-/// logged and yields an empty map.
-fn parse(text: &str) -> BTreeMap<String, Vec<UserBookmark>> {
-    let text = text.trim();
-    if text.is_empty() {
-        return BTreeMap::new();
-    }
-    match serde_yaml::from_str::<BTreeMap<String, Vec<UserBookmark>>>(text) {
-        Ok(map) => map,
-        Err(e) => {
-            tracing::error!(%e, "failed to parse bookmarks file");
-            BTreeMap::new()
-        }
-    }
-}
-
-/// Write `text` to `file`, creating the parent directory if needed. A
-/// write error is logged.
-fn write(file: &Path, text: &str) {
-    let Some(parent) = file
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    else {
-        if let Err(e) = std::fs::write(file, text) {
-            tracing::error!(%e, path = %file.display(), "failed to write bookmarks file");
-        }
-        return;
-    };
-    if let Err(e) = std::fs::create_dir_all(parent) {
-        tracing::error!(%e, path = %file.display(), "failed to create bookmarks directory");
-        return;
-    }
-    if let Err(e) = std::fs::write(file, text) {
-        tracing::error!(%e, path = %file.display(), "failed to write bookmarks file");
-    }
+    store::write_yaml(file, "bookmarks", &map);
 }
 
 #[cfg(test)]
