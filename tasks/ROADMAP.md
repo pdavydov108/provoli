@@ -48,6 +48,7 @@ means the user's own list.
 - **M15 — Desktop integration** (branch `cosmic-native`): the desktop entry declares `application/pdf` (`MimeType`), so provoli appears in the file manager's "Open with" for PDFs — COSMIC Files reads the field directly, no install-time hook. (tasks 148)
 - **M16 — Architecture grooming** (branch `cosmic-native`): the follow-up to M10's grooming pass, filed from the 2026-12-09 architecture analysis: the three YAML persistence stores share one core mechanism (149), the pass-through `ui::App::view` layer folds into `panes_row` (150), and a cleanup batch — the store-path helper, the properties popup's `unwrap`, the `ui` re-export visibility audit, the `tests/ui` split, and the architecture.md drift (151). (tasks 149–151)
 - **M17 — About** (branch `cosmic-native`): the header's menus gain a third root — Help — carrying "About provoli…": an overlay panel (the properties-popup pattern) listing the app's build facts — version, git branch, commit, build profile — captured at compile time by a new `build.rs`. (task 153)
+- **M18 — README** (branch `cosmic-native`): the repo's front door: a rewritten README.md — what provoli is, a window-only screenshot of the app with a document open, build/run/install incl. the .deb, the shortcuts, the development recipes. (task 154)
 
 ## Closed milestones
 - M14 — closed 2026-12-08, version 0.1.4 -> 0.2.0

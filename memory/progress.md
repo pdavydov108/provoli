@@ -1,9 +1,14 @@
 # Progress
 
+## 2026-12-09 — filed task 154: README.md, the repo's front door (M18)
+- Owner request (2026-12-09): a good-looking README. The existing README is task 140's stub, and its "Install" section is stale (`just deb` has been real since task 139). Filed as `tasks/backlog/154.md` with milestone M18 — every task carries a milestone, none were open.
+- Grounding checked while filing: `packaging/control`'s `Description` is independent of the README (no derivation coupling — make-deb.sh never reads it), so the rewrite is safe; the icon exists (`assets/icons/dev.pablo.provoli.svg`); a clean window-only screenshot is feasible — iced_winit logs the window's position and size ("Window attributes", `vendor/libcosmic/iced/winit/src/lib.rs`), so `grim -g WxH+X+Y` after a fixture launch captures the app alone (no portal, no crop guesswork).
+- No code touched. `just check` re-verified green on the docs-only tree.
+
 ## 2026-12-09 — task 153: "About provoli…" in a new Help menu (M17)
 - Implemented: a third header menu root — Help — carrying "About provoli…", which opens an overlay panel (the properties-popup pattern) listing the build facts: version, git branch, commit, build profile. New `build.rs` (std-only git at compile time, "unknown" fallback, dirty suffix) feeds `src/ui/about.rs`, which builds through the properties popup's now-`pub(super)` wrapper (`Popup`, `popup_backdrop`, `panel_chrome`) — generalized, not duplicated (the task's Context fork; properties' behavior and tests untouched, `field` takes an owned label). State: `about_open` flag + accessor + open/close (task 152's invariant). Menu tests: three-root destructurings, `assert_help_menu`, the About action-mapping case.
 - `just check` green: 288 lib (285 + 3 about tests) + 45 ui, fmt + clippy clean. Screenshot `/tmp/opencode/shots/task153-about-panel.png` (temporary boot open, 066's pattern, reverted): 0.4.0 / cosmic-native / 6c43d13-dirty / debug; Help root visible in the header.
-- Review: APPROVE (round 1) — 0 blocking, 1 nit (stale `header_start` doc; fixed inline, re-green). Done summary written; `just task-done` next.
+- Review: APPROVE (round 1) — 0 blocking, 1 nit (stale `header_start` doc; fixed inline, re-green). Done summary written; `just task-done` (0.4.0 → 0.4.1) and the commit followed; M17 closed as `b2cdf2e` (0.4.1 → 0.5.0).
 
 ## 2026-12-09 — filed task 153: "About provoli…" in a new Help menu (M17)
 - Owner request (2026-12-09): an About menu item carrying the app's build info — version, branch, commit, etc. Placement is the owner's: a new "Help" menu root (chosen over the File/View-menu tails). Filed as `tasks/backlog/153.md` with milestone M17 — every task carries a milestone, none were open; the single-task M15 is the precedent.
