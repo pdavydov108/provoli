@@ -9,6 +9,7 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
 
 ## Module layout
 - library (`src/lib.rs`) — the app as a library; the binary (`src/main.rs`) is a thin entry point that runs it. Task 023 introduced the split so the UI integration tests (`tests/ui/`) can drive the app headlessly.
+- `build.rs` — the build script (task 153): captures the About panel's build facts at compile time — the git branch, commit, and dirty flag via std-only git calls, the profile from cargo — and passes them to the code as environment variables (`PROVOLI_GIT_BRANCH` et al). Any git failure degrades to "unknown" and never fails the build, so a build from a source outside a repo still compiles.
 - `src/app.rs` — the cosmic application glue (task 101): the `cosmic::Application` impl (`init`/`update`/`view`, the header's `header_start` File menu + `header_end` search/jump, task 102; the menu's `HeaderAction` publishing app messages, its responsive state on the `Message::Surface` channel), the `Message` type, the free `update`/`view` the UI integration tests drive, and the background render task; wires `src/ui` state to `src/core` results. The persistent stores (recents, state, user bookmarks) are read and written by the `ui::App` methods this module calls; bookmarks and recents are keyed by the document's canonical path — absolute, symlink-resolved (`document_key`, task 096) — so the same physical file opened via different path strings maps to one entry, while `document_path` stays the raw open path for display
 - `src/core` — pdf processing (open, render, search, bookmarks,
   properties) plus app persistence (recents, state, user bookmarks,
@@ -16,7 +17,7 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
 - `src/ui` — the app state (`state`) and the window's layout
   (`view`, whose `panes_row` reads an `App` and builds the whole
   body — task 150), plus the ui-internal split task 124 introduced:
-  `left_view`, `main_view`, `menu_bar`, `properties`; calls core
+  `left_view`, `main_view`, `menu_bar`, `properties`, `about`; calls core
 
 ## Libraries
 - libcosmic (the cosmic iced fork) for user interface

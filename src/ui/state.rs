@@ -52,6 +52,10 @@ pub struct App {
     /// open (task 066); `None` while the popup is closed. `load` wipes
     /// it with the rest of the state.
     properties: Option<crate::core::properties::Properties>,
+    /// The About panel's open flag (task 153): `true` while the
+    /// build-info panel is shown. `load` wipes it with the rest of the
+    /// state.
+    about_open: bool,
     /// The document's bookmarks, sorted by page; empty while no document
     /// is loaded or extraction failed.
     bookmarks: Vec<crate::core::bookmarks::Bookmark>,
@@ -477,6 +481,7 @@ impl App {
             left_viewport: None,
             document: None,
             properties: None,
+            about_open: false,
             bookmarks: Vec::new(),
             user_bookmarks: Vec::new(),
             editing_bookmark: None,
@@ -631,6 +636,22 @@ impl App {
     /// Close the properties popup (task 066).
     pub fn close_properties(&mut self) {
         self.properties = None;
+    }
+
+    /// The About panel's open flag (task 153): whether the build-info
+    /// panel is shown.
+    pub fn about_open(&self) -> bool {
+        self.about_open
+    }
+
+    /// Open the About panel (task 153).
+    pub fn open_about(&mut self) {
+        self.about_open = true;
+    }
+
+    /// Close the About panel (task 153).
+    pub fn close_about(&mut self) {
+        self.about_open = false;
     }
 
     /// Open or close the search field.

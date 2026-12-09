@@ -132,6 +132,12 @@ pub enum Message {
     /// The user pressed anywhere while the properties popup is open
     /// (task 066) — its backdrop catches the press: close it.
     PropertiesClosed,
+    /// The user pressed the Help menu's "About provoli…" entry (task
+    /// 153): open the About panel.
+    About,
+    /// The user pressed anywhere while the About panel is open (task
+    /// 153) — its backdrop catches the press: close it.
+    AboutClosed,
     /// The user chose a file to open — the picker returned `path`, or they
     /// pressed a recent-files entry: open it, replacing the loaded document.
     FileChosen {
@@ -223,6 +229,9 @@ pub(crate) enum HeaderAction {
     Recent(usize),
     /// The "Document properties…" entry: open the properties popup.
     DocumentProperties,
+    /// The Help menu's "About provoli…" entry (task 153): open the
+    /// build-info panel.
+    About,
     /// A zoom row (task 099 moved them into the menu; task 134's
     /// View menu).
     Zoom(ui::Zoom),
@@ -237,6 +246,7 @@ impl cosmic::widget::menu::Action for HeaderAction {
             HeaderAction::OpenFile => Message::OpenFile,
             HeaderAction::Recent(index) => Message::RecentOpened { index: *index },
             HeaderAction::DocumentProperties => Message::DocumentProperties,
+            HeaderAction::About => Message::About,
             HeaderAction::Zoom(change) => Message::Zoom { change: *change },
         }
     }
@@ -254,15 +264,16 @@ pub fn menu_bar_id() -> cosmic::iced::id::Id {
         .clone()
 }
 
-/// The header menus' items (task 102; the View menu, task 134): the
-/// File menu — "Open file…", "New window" (task 137; behind "Open
-/// file…" since task 144), the recent files (newest first) in a
-/// "Recents" folder that opens on cursor hover, and — while a document
-/// is open — "Document properties…" (task 066) — then the View menu,
-/// the zoom rows moved out of the File menu (task 099). Task 101's
-/// in-content rows, now typed on the header's [`HeaderAction`]; the
-/// widget's own `Item`s give the rows the menu's geometry, icons, and
-/// middle-ellipsis for free.
+/// The header menus' items (task 102; the View menu, task 134; the
+/// Help menu, task 153): the File menu — "Open file…", "New window"
+/// (task 137; behind "Open file…" since task 144), the recent files
+/// (newest first) in a "Recents" folder that opens on cursor hover,
+/// and — while a document is open — "Document properties…" (task
+/// 066) — then the View menu, the zoom rows moved out of the File
+/// menu (task 099) — then the Help menu, the "About provoli…" row
+/// (task 153). Task 101's in-content rows, now typed on the header's
+/// [`HeaderAction`]; the widget's own `Item`s give the rows the menu's
+/// geometry, icons, and middle-ellipsis for free.
 fn header_menu_items(
     app: &ui::App,
 ) -> Vec<(
@@ -333,9 +344,17 @@ fn header_menu_items(
             HeaderAction::Zoom(ui::Zoom::Reset),
         ),
     ];
+    // The Help menu (task 153): the About row — always present; the
+    // build facts need no document and no state.
+    let help = vec![Item::Button(
+        ui::menu_bar::ABOUT_TEXT.into(),
+        None,
+        HeaderAction::About,
+    )];
     vec![
         (ui::menu_bar::FILE_MENU_LABEL.into(), file),
         (ui::menu_bar::VIEW_MENU_LABEL.into(), view),
+        (ui::menu_bar::HELP_MENU_LABEL.into(), help),
     ]
 }
 
@@ -410,8 +429,8 @@ fn left_pane_toggle(visible: bool) -> cosmic::Element<'static, Message> {
 }
 
 /// The header's start elements (task 102; task 118): the left-pane
-/// toggle (task 128), then the File and View menus (task 134), with
-/// their rows' hotkeys shown right-aligned (task 135). The
+/// toggle (task 128), then the File, View and Help menus (tasks 134,
+/// 153), with their rows' hotkeys shown right-aligned (task 135). The
 /// `Application` impl and the tests' frame compositor
 /// (`harness::frame_simulator`) build them from here, the one place.
 /// The tests pass a default core: the menu bar's responsive state (its
@@ -515,8 +534,8 @@ impl cosmic::Application for App {
     }
 
     /// The COSMIC header's start region (task 102; task 118): the
-    /// left-pane toggle (task 128), then the File and View menus
-    /// (task 134), with their rows' hotkeys shown right-aligned
+    /// left-pane toggle (task 128), then the File, View and Help menus
+    /// (tasks 134, 153), with their rows' hotkeys shown right-aligned
     /// (task 135) — the in-content bar of task 101, now hosted by the
     /// real header. The menus publish their [`HeaderAction`]s as app
     /// messages directly; the `Surface` channel carries only their
@@ -1163,6 +1182,19 @@ fn properties_closed(app: &mut ui::App) -> Task<Message> {
     Task::none()
 }
 
+/// The `About` arm: open the About panel (task 153). The entry is
+/// always present, so there is always something to show.
+fn about_opened(app: &mut ui::App) -> Task<Message> {
+    app.open_about();
+    Task::none()
+}
+
+/// The `AboutClosed` arm: close the About panel (task 153).
+fn about_closed(app: &mut ui::App) -> Task<Message> {
+    app.close_about();
+    Task::none()
+}
+
 /// The `WindowResized` arm: the window's real size is the stored
 /// truth.
 fn window_resized(app: &mut ui::App, size: Size) -> Task<Message> {
@@ -1251,6 +1283,8 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         }
         Message::DocumentProperties => document_properties(app),
         Message::PropertiesClosed => properties_closed(app),
+        Message::About => about_opened(app),
+        Message::AboutClosed => about_closed(app),
         Message::FileChosen { path } => open_chosen(app, path),
         Message::RecentOpened { index } => {
             // The menu's action carried the index, not the path (task
@@ -1282,36 +1316,41 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// double the app times into the row's rename, task 094), and the editing
 /// row's field — its typed title, Enter (save) and Esc (cancel) (task
 /// 094) — the left pane's mode tabs (task 069), and the main pane's
-/// zoom; the properties popup's backdrop (task 066) reports its close;
+/// zoom; the properties popup's backdrop (task 066) and the About
+/// panel's backdrop (task 153) report their closes;
 /// all other messages come from the background render task or the header
 /// (its menu's [`HeaderAction`]s, its search and jump fields).
 pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
     ui::properties::popup(
-        ui::panes_row(
-            app,
-            |offset, viewport_height| Message::Scrolled {
-                pane: ui::Pane::Left,
-                offset,
-                viewport_height,
-            },
-            |page| Message::ThumbnailClicked { page },
-            |mode| Message::LeftModeChanged { mode },
-            || Message::BookmarkAdded,
-            |index| Message::BookmarkRemoved { index },
-            |index| Message::BookmarkClicked { index },
-            |index| Message::BookmarkDoubleClicked { index },
-            |title| Message::BookmarkEditInput { title },
-            || Message::BookmarkEditSubmitted,
-            || Message::BookmarkEditCanceled,
-            |offset, viewport_height| Message::Scrolled {
-                pane: ui::Pane::Main,
-                offset,
-                viewport_height,
-            },
-            |change| Message::Zoom { change },
-            Message::PaneResized,
-        )
-        .into(),
+        ui::about::popup(
+            ui::panes_row(
+                app,
+                |offset, viewport_height| Message::Scrolled {
+                    pane: ui::Pane::Left,
+                    offset,
+                    viewport_height,
+                },
+                |page| Message::ThumbnailClicked { page },
+                |mode| Message::LeftModeChanged { mode },
+                || Message::BookmarkAdded,
+                |index| Message::BookmarkRemoved { index },
+                |index| Message::BookmarkClicked { index },
+                |index| Message::BookmarkDoubleClicked { index },
+                |title| Message::BookmarkEditInput { title },
+                || Message::BookmarkEditSubmitted,
+                || Message::BookmarkEditCanceled,
+                |offset, viewport_height| Message::Scrolled {
+                    pane: ui::Pane::Main,
+                    offset,
+                    viewport_height,
+                },
+                |change| Message::Zoom { change },
+                Message::PaneResized,
+            )
+            .into(),
+            app.about_open(),
+            || Message::AboutClosed,
+        ),
         app.properties(),
         || Message::PropertiesClosed,
     )
@@ -2009,6 +2048,7 @@ mod tests {
             HeaderAction::DocumentProperties.message(),
             Message::DocumentProperties
         ));
+        assert!(matches!(HeaderAction::About.message(), Message::About));
         assert!(matches!(
             HeaderAction::Zoom(ui::Zoom::In).message(),
             Message::Zoom {
@@ -2049,6 +2089,19 @@ mod tests {
         }
     }
 
+    /// The Help menu's row (task 153): exactly one — "About provoli…"
+    /// — publishing the About action.
+    fn assert_help_menu(items: &[cosmic::widget::menu::Item<HeaderAction, String>]) {
+        use cosmic::widget::menu::Item;
+
+        match items {
+            [Item::Button(about, _, HeaderAction::About)] => {
+                assert_eq!(about, ui::menu_bar::ABOUT_TEXT);
+            }
+            _ => panic!("the Help menu: the About row"),
+        }
+    }
+
     /// The File menu without a document and without recents (task
     /// 104's re-scope, the widget test's data-level successor):
     /// "Open file…", "New window" (task 144's order) — nothing else;
@@ -2059,11 +2112,12 @@ mod tests {
 
         let app = ui::App::new();
         let menu = header_menu_items(&app);
-        let [(file_label, file), (view_label, view)] = menu.as_slice() else {
-            panic!("the File and View menu roots");
+        let [(file_label, file), (view_label, view), (help_label, help)] = menu.as_slice() else {
+            panic!("the File, View and Help menu roots");
         };
         assert_eq!(file_label, ui::menu_bar::FILE_MENU_LABEL);
         assert_eq!(view_label, ui::menu_bar::VIEW_MENU_LABEL);
+        assert_eq!(help_label, ui::menu_bar::HELP_MENU_LABEL);
         match file.as_slice() {
             [
                 Item::Button(open, _, HeaderAction::OpenFile),
@@ -2075,6 +2129,7 @@ mod tests {
             _ => panic!("no document, no recents: the open and new-window entries"),
         }
         assert_view_menu(view);
+        assert_help_menu(help);
     }
 
     /// The File menu with recents (task 104's re-scope): the
@@ -2099,8 +2154,8 @@ mod tests {
         }
 
         let menu = header_menu_items(&app);
-        let [(label, items), (_, view)] = menu.as_slice() else {
-            panic!("the File and View menu roots");
+        let [(label, items), (_, view), (_, help)] = menu.as_slice() else {
+            panic!("the File, View and Help menu roots");
         };
         assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
         match items.as_slice() {
@@ -2135,6 +2190,7 @@ mod tests {
             _ => panic!("with recents: the open and new-window entries, the Recents folder"),
         }
         assert_view_menu(view);
+        assert_help_menu(help);
         let _ = std::fs::remove_file(&file);
     }
 
@@ -2152,8 +2208,8 @@ mod tests {
         app.load(Arc::new(document), &path);
 
         let menu = header_menu_items(&app);
-        let [(label, items), (_, view)] = menu.as_slice() else {
-            panic!("the File and View menu roots");
+        let [(label, items), (_, view), (_, help)] = menu.as_slice() else {
+            panic!("the File, View and Help menu roots");
         };
         assert_eq!(label, ui::menu_bar::FILE_MENU_LABEL);
         match items.as_slice() {
@@ -2168,6 +2224,7 @@ mod tests {
             _ => panic!("with a document: the open and new-window entries, the properties row"),
         }
         assert_view_menu(view);
+        assert_help_menu(help);
         Ok(())
     }
 

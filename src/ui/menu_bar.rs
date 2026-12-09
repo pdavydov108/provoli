@@ -330,6 +330,11 @@ pub const FILE_MENU_LABEL: &str = "File";
 /// label — the zoom rows' home, moved out of the File menu. Styled by
 /// the cosmic menu's root button like the File trigger (task 102).
 pub const VIEW_MENU_LABEL: &str = "View";
+/// The header Help menu's trigger label (task 153): the "Help" text
+/// label — the About row's home, a third root beside File and View.
+/// Styled by the cosmic menu's root button like the other two
+/// triggers (task 102).
+pub const HELP_MENU_LABEL: &str = "Help";
 /// The "New window" entry's text (task 137) — the File menu's second
 /// row, behind "Open file…" (task 144). No ellipsis: the action
 /// completes immediately (unlike "Open file…", which opens a
@@ -339,6 +344,11 @@ pub const NEW_WINDOW_TEXT: &str = "New window";
 pub const OPEN_FILE_TEXT: &str = "Open file…";
 /// The "Document properties…" entry's text (task 066).
 pub const PROPERTIES_TEXT: &str = "Document properties…";
+/// The "About provoli…" entry's text (task 153), the Help menu's row.
+/// The ellipsis: the action opens a panel — like "Open file…" and
+/// "Document properties…", unlike the immediately-completing
+/// "New window" (task 137).
+pub const ABOUT_TEXT: &str = "About provoli…";
 /// The zoom rows' text (task 099; the View menu, task 134): the main
 /// pane's zoom controls, in the menu as flat rows.
 pub const ZOOM_IN_TEXT: &str = "Zoom in";

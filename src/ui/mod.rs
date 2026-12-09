@@ -2,6 +2,7 @@
 //! window's layout helpers (`view`), re-exported here so
 //! every consumer imports from `ui` as before (task 124).
 
+pub(crate) mod about;
 mod left_view;
 mod main_view;
 pub(crate) mod menu_bar;

@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb's `Description:` control field
 # (task 139) is derived from it. `repository`/`homepage` are left

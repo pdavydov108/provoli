@@ -13,6 +13,11 @@
 //! close button (task 082); both report the same close message — a
 //! button press captures its event in iced, so the backdrop does not
 //! report it a second time.
+//!
+//! The overlay wrapper ([`Popup`]), the backdrop ([`popup_backdrop`]),
+//! and the panel chrome ([`panel_chrome`]) are `pub(super)`: the About
+//! panel (task 153, `super::about`) builds through the same three, so
+//! the two popups share the close paths and read alike.
 
 use cosmic::Element;
 use cosmic::iced::advanced::widget::Operation;
@@ -39,27 +44,56 @@ pub fn popup<'a, M: 'a + Clone>(
         // One close message for both close paths: the backdrop's press
         // and the panel's `×` button (task 082). `on_close` builds a
         // fresh message per call, so each gets its own.
-        MouseArea::new(backdrop(properties, on_close()))
-            .on_press(on_close())
-            .into()
+        popup_backdrop(panel(properties, on_close()), on_close)
     });
     let children = match panel {
         Some(panel) => vec![content, panel],
         None => vec![content],
     };
-    Element::new(PropertiesPopup { children })
+    Element::new(Popup::new(children))
 }
 
-/// The wrapper: the view behind the panel, plus the panel's backdrop
-/// while the popup is open. The children are held as owned elements,
-/// in tree order (the view first, the backdrop second while the popup
-/// is open), the way the iced fork's containers hold theirs — its
-/// `diff_children` takes them by mutable reference.
-struct PropertiesPopup<'a, M> {
+/// The popup's backdrop, shared (task 153): the panel anchored at the
+/// content's top — directly under the COSMIC header, which carries the
+/// top row (task 102) — over a full-viewport mouse area, so any press
+/// reports the close. `on_close` builds the backdrop's own copy of the
+/// message; the panel's `×` reports its own (task 082's two-close-path
+/// pattern). The About panel builds through it too, so both popups
+/// share the anchoring and the close paths.
+pub(super) fn popup_backdrop<'a, M: 'a + Clone>(
+    panel: Container<'a, M, cosmic::Theme, cosmic::Renderer>,
+    on_close: impl Fn() -> M + 'a,
+) -> cosmic::Element<'a, M> {
+    MouseArea::new(
+        Column::new()
+            .push(panel.align_x(Alignment::Start))
+            .push(Space::new().height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_press(on_close())
+    .into()
+}
+
+/// The wrapper, shared (task 153): the view behind the panel, plus the
+/// panel's backdrop while the popup is open. The children are held as
+/// owned elements, in tree order (the view first, the backdrop second
+/// while the popup is open), the way the iced fork's containers hold
+/// theirs — its `diff_children` takes them by mutable reference.
+pub(super) struct Popup<'a, M> {
     children: Vec<cosmic::Element<'a, M>>,
 }
 
-impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for PropertiesPopup<'_, M> {
+impl<'a, M> Popup<'a, M> {
+    /// The wrapper's children, in tree order: the view first, the
+    /// backdrop second while the popup is open (the callers' invariant,
+    /// [`popup`] and [`super::about::popup`]).
+    pub(super) fn new(children: Vec<cosmic::Element<'a, M>>) -> Self {
+        Self { children }
+    }
+}
+
+impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for Popup<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<()>()
     }
@@ -313,31 +347,17 @@ impl<'a, 'b, M> overlay::Overlay<M, cosmic::Theme, cosmic::Renderer> for PanelOv
     }
 }
 
-/// The overlay's content: a full-viewport backdrop, so any press reports
-/// the close, with the panel anchored at the content's top — directly
-/// under the COSMIC header, which now carries the top row (task 102; the
-/// in-content bar it used to anchor below is gone). `close` is the
-/// message the panel's `×` button reports (task 082) — the backdrop's
-/// own press reports its own copy, built in [`popup`].
-fn backdrop<'a, M: 'a + Clone>(
-    properties: &Properties,
+/// The panel chrome, shared (task 153): a title and a `×` close button
+/// (task 082) over label/value rows, in the dark floating container.
+/// The document-properties panel and the About panel both build
+/// through it, so the two popups read alike. `close` is the message
+/// the `×` reports (task 082) — the backdrop's own press reports its
+/// own copy, built in [`popup_backdrop`].
+pub(super) fn panel_chrome<'a, M: 'a + Clone>(
+    title: &'a str,
+    close_tooltip: &'a str,
     close: M,
-) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
-    Column::new()
-        .push(panel(properties, close).align_x(Alignment::Start))
-        .push(Space::new().height(Length::Fill))
-        .width(Length::Fill)
-        .height(Length::Fill)
-}
-
-/// The panel itself: a title and a `×` close button (task 082) over the
-/// document's properties, which are read-only label/value rows in a dark
-/// container. A missing value shows a dash. The values are owned: the
-/// row's texts hold them, so the panel needs no borrow of the
-/// properties.
-fn panel<'a, M: 'a + Clone>(
-    properties: &Properties,
-    close: M,
+    rows: Vec<(String, String)>,
 ) -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
     // The header: the title on the left, the close button on the right.
     // The button's press is the primary close; the backdrop's press (the
@@ -345,18 +365,41 @@ fn panel<'a, M: 'a + Clone>(
     // The close is a complementary action, so it reads neutral
     // (secondary), not the accent (task 086).
     let header = Row::new()
-        .push(text(PANEL_TITLE).size(PANEL_TITLE_SIZE))
+        .push(text(title).size(PANEL_TITLE_SIZE))
         .push(Space::new().width(Length::Fill))
         .push(tooltip(
             button(text(CLOSE_GLYPH))
                 .on_press(close)
                 .class(cosmic::theme::iced::Button::Secondary),
-            text(CLOSE_TOOLTIP),
+            text(close_tooltip),
             Position::Top,
         ));
-    let mut rows = Column::new().spacing(row_spacing());
+    let mut column = Column::new().spacing(row_spacing());
+    for (label, value) in rows {
+        column = column.push(field(label, value));
+    }
+    // The header, then the rows: the header's own gap separates it from
+    // the first row, the rows keep their `row_spacing()` between them.
+    let content = Column::new()
+        .push(header)
+        .push(Space::new().height(header_spacing()))
+        .push(column);
+    Container::new(content)
+        .padding(panel_padding())
+        .width(Length::Fixed(PANEL_WIDTH))
+        .class(pane_container(PANEL_COLOR))
+}
+
+/// The panel itself: the document's properties as label/value rows —
+/// the chrome shared with the About panel (task 153). A missing value
+/// shows a dash. The values are owned: the row's texts hold them, so
+/// the panel needs no borrow of the properties.
+fn panel<'a, M: 'a + Clone>(
+    properties: &Properties,
+    close: M,
+) -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
     // The /Info fields, in order.
-    for (label, value) in [
+    let mut rows: Vec<(String, String)> = [
         ("Title", properties.title.as_deref()),
         ("Author", properties.author.as_deref()),
         ("Subject", properties.subject.as_deref()),
@@ -365,39 +408,32 @@ fn panel<'a, M: 'a + Clone>(
         ("Producer", properties.producer.as_deref()),
         ("Created", properties.created.as_deref()),
         ("Modified", properties.modified.as_deref()),
-    ] {
-        rows = rows.push(field(label, value.unwrap_or(DASH).to_string()));
-    }
-    rows = rows
-        .push(field("Pages", properties.page_count.to_string()))
-        .push(field(
-            "File size",
-            properties
-                .file_size
-                .map(format_size)
-                .unwrap_or_else(|| DASH.to_string()),
-        ))
-        .push(field(
-            "Page size",
-            properties
-                .page_size
-                .map(|(width, height)| format!("{width:.0} × {height:.0} pt"))
-                .unwrap_or_else(|| DASH.to_string()),
-        ));
-    // The header, then the rows: the header's own gap separates it from
-    // the first row, the rows keep their `row_spacing()` between them.
-    let content = Column::new()
-        .push(header)
-        .push(Space::new().height(header_spacing()))
-        .push(rows);
-    Container::new(content)
-        .padding(panel_padding())
-        .width(Length::Fixed(PANEL_WIDTH))
-        .class(pane_container(PANEL_COLOR))
+    ]
+    .into_iter()
+    .map(|(label, value)| (label.to_string(), value.unwrap_or(DASH).to_string()))
+    .collect();
+    rows.push(("Pages".to_string(), properties.page_count.to_string()));
+    rows.push((
+        "File size".to_string(),
+        properties
+            .file_size
+            .map(format_size)
+            .unwrap_or_else(|| DASH.to_string()),
+    ));
+    rows.push((
+        "Page size".to_string(),
+        properties
+            .page_size
+            .map(|(width, height)| format!("{width:.0} × {height:.0} pt"))
+            .unwrap_or_else(|| DASH.to_string()),
+    ));
+    panel_chrome(PANEL_TITLE, CLOSE_TOOLTIP, close, rows)
 }
 
-/// One label/value row.
-fn field<'a, M: 'a>(label: &'a str, value: String) -> Row<'a, M, cosmic::Theme, cosmic::Renderer> {
+/// One label/value row. The label is owned (task 153): the rows'
+/// labels are built per view, so the row's texts hold them — the row
+/// borrows nothing from the caller.
+fn field<'a, M: 'a>(label: String, value: String) -> Row<'a, M, cosmic::Theme, cosmic::Renderer> {
     Row::new()
         .push(
             text(label)
