@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-09 — task 150: fold the pass-through `App::view` into `panes_row`
+- `ui::App::view` deleted: `panes_row` now takes `&App` + the 13 closures (26 → 14 params), reads the view data off the app inside, and returns the `column![grid].width/height(Fill)` the old method added. The nine fields it reads became `pub(in crate::ui)`; all ten call sites (1 production, 9 unit tests) call `panes_row` directly; `ui/mod.rs` re-exports it. Each callback is now declared once instead of twice.
+- Design correction (filed-task oversight, fixed before coding): the filed "callers pass the 13 data params + no param-list change" is impossible — `App`'s data fields are module-private. `&App` is the forced shape; the no-callbacks-struct trade-off stands. `panes_row` keeps its pane-grouped closure order; the tests' `()` closures were reordered to match. `M: 'static` dropped with the method.
+- `just check` green: 284 lib + 45 ui, counts unchanged; the element tree is identical (Fill wrapper moved, not removed), so no `just visual` — the layout tests simulate the tree and pass unmodified.
+
 ## 2026-12-09 — task 149: unify the three YAML persistence stores behind core::store
 - New `src/core/store.rs` (private `mod store`): the yaml file mechanics the three stores carried in copy — `default_file(name)` (the one `$HOME/.config/provoli` join), `read_yaml` (missing → silent default; unreadable/corrupt → log + default; empty → default), `write_yaml` + the private parent-dir write recipe, `store_key` (the UTF-8 guard, log + `None`). Log wording byte-preserved via positional args (store name / subject / action).
 - `recents.rs` / `state.rs` / `user_bookmarks.rs` rebuilt on it (+31/−211 with `mod.rs`; the new `store.rs` adds 199 lines incl. its 6 tests): per-store `parse`/`write`/`default_file` bodies gone; public APIs, yaml formats, and the stores' test modules byte-untouched (reviewer verified every diff hunk ends at `#[cfg(test)]`). architecture.md's core bullet names the shared mechanics.

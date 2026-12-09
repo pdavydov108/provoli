@@ -1289,19 +1289,14 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// (its menu's [`HeaderAction`]s, its search and jump fields).
 pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
     ui::properties::popup(
-        app.view(
+        ui::panes_row(
+            app,
             |offset, viewport_height| Message::Scrolled {
                 pane: ui::Pane::Left,
                 offset,
                 viewport_height,
             },
             |page| Message::ThumbnailClicked { page },
-            |offset, viewport_height| Message::Scrolled {
-                pane: ui::Pane::Main,
-                offset,
-                viewport_height,
-            },
-            Message::PaneResized,
             |mode| Message::LeftModeChanged { mode },
             || Message::BookmarkAdded,
             |index| Message::BookmarkRemoved { index },
@@ -1310,7 +1305,13 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
             |title| Message::BookmarkEditInput { title },
             || Message::BookmarkEditSubmitted,
             || Message::BookmarkEditCanceled,
+            |offset, viewport_height| Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset,
+                viewport_height,
+            },
             |change| Message::Zoom { change },
+            Message::PaneResized,
         )
         .into(),
         app.properties(),
@@ -1567,19 +1568,20 @@ mod tests {
     fn boot_with_error_keeps_app_usable() {
         let (app, _task) = boot_with(Path::new("/nonexistent/provoli-test-missing.pdf"));
         assert!(!app.has_page());
-        let _element = app.view(
+        let _element = ui::panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
     }
@@ -1593,19 +1595,20 @@ mod tests {
         let document = core::open::open_document(&fixture_path("render-error.pdf"))?;
         let (app, _task) = load_document(Arc::new(document), &fixture_path("render-error.pdf"));
         assert!(!app.has_page());
-        let _element = app.view(
+        let _element = ui::panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
         Ok(())

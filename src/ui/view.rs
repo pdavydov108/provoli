@@ -1,48 +1,62 @@
 //! The window's layout: the free helpers that build the
 //! panes' row (`panes_row`) and the panes' containers,
 //! colors, and spacing. The border with `state` is the app
-//! state and its methods — `state` calls `panes_row` from
-//! `App::view` (task 124).
+//! state: `panes_row` reads an `App`'s view data and builds the
+//! layout, and `state` defines none of these helpers (task 124;
+//! task 150 folded the `App::view` pass-through in here).
 
 use std::clone::Clone;
 use std::rc::Rc;
 
-use cosmic::iced::widget::container;
 use cosmic::iced::widget::pane_grid;
-use cosmic::iced::{Background, Color};
+use cosmic::iced::widget::{Column, column, container};
+use cosmic::iced::{Background, Color, Length};
 
-use super::state::{
-    LeftMode, MIN_LEFT_PANE_WIDTH, PageState, Pane, SearchState, ThumbnailState, Zoom,
-};
+use super::state::{App, LeftMode, MIN_LEFT_PANE_WIDTH, Pane, Zoom};
 use super::{left_view, main_view};
 
-/// Horizontal split: narrow left pane (the previews, the bookmarks, or
-/// the outline, per `mode`), wider main pane, divided by the divider
-/// the user can drag to resize the left pane (task 064): the drag
-/// reports through `on_pane_resize`. `matches` are the active search's
-/// results, highlighted in the main pane, whose top corner floats the
-/// search's result counter while `search` is open (task 067).
-// The pane split plus the panes' state slices, one closure per
-// interactive widget; a parameter struct would hide the wiring this
-// function exists to show.
+/// The window's full layout (task 102): the left and main panes in
+/// their draggable split (task 064) — the whole body below the COSMIC
+/// header (the File menu in its start region, the search and the jump
+/// field in its end region, built by the `Application` impl's
+/// `header_start`/`header_end`, so no top-row closures reach the
+/// body). Horizontal split: narrow left pane (the previews, the
+/// bookmarks, or the outline, per the app's mode), wider main pane,
+/// divided by the divider the user can drag to resize the left pane:
+/// the drag reports through `on_pane_resize`. The app's active
+/// search's matches are highlighted in the main pane, whose top
+/// corner floats the search's result counter while the search is open
+/// (task 067). The returned column fills its container.
+/// `on_left_scroll` and `on_main_scroll` report a pane's scroll
+/// offset in pixels from the top of its content and the pane's
+/// viewport height — a user scroll or the pane's own report when its
+/// content or bounds change;
+/// `on_pane_resize` reports the pane divider's drag — the split's new
+/// ratio, as the grid reports it (task 064);
+/// `on_left_click` reports the page index of a clicked thumbnail, or
+/// the page a clicked outline or user-bookmark row points to;
+/// `on_left_mode_select` reports the left pane's pressed mode tab
+/// (task 069);
+/// `on_bookmark_add` and `on_bookmark_remove` report the Bookmarks
+/// mode's add button, and the index of the pressed row's × (task
+/// 070);
+/// `on_bookmark_click` reports the index of a pressed user-bookmark
+/// row (a single press: navigate to the row's page), and
+/// `on_bookmark_double_click` the row's index double-pressed — the
+/// fork's native double-click (task 122): the row's title starts
+/// editing, focused;
+/// `on_zoom` reports the main pane's zoom changes — Ctrl+wheel over
+/// the main pane (the header menu's zoom rows, task 099, publish the
+/// header's own action instead).
+// The app's view data plus one closure per interactive widget; a
+// parameter struct would hide the wiring this function exists to
+// show.
 #[allow(
     clippy::too_many_arguments,
-    reason = "pane split, pane state slices, one closure per interactive widget"
+    reason = "the app's view data, one closure per interactive widget"
 )]
-pub(in crate::ui) fn panes_row<'a, M: 'a + Clone>(
-    pane_state: &'a pane_grid::State<Pane>,
-    mode: LeftMode,
-    thumbnails: &'a [ThumbnailState],
-    bookmarks: &'a [crate::core::bookmarks::Bookmark],
-    user_bookmarks: &'a [crate::core::user_bookmarks::UserBookmark],
-    user_bookmark_editing: Option<usize>,
-    user_bookmark_draft: &'a str,
-    pages: &'a [PageState],
-    matches: &'a [crate::core::search::Match],
-    search: &'a SearchState,
-    has_document: bool,
-    zoom: f32,
-    current_page: usize,
+pub fn panes_row<'a, M: 'a + Clone>(
+    app: &'a App,
     on_left_scroll: impl Fn(f32, f32) -> M + 'a,
     on_left_click: impl Fn(usize) -> M + 'a,
     on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
@@ -56,7 +70,21 @@ pub(in crate::ui) fn panes_row<'a, M: 'a + Clone>(
     on_main_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
-) -> pane_grid::PaneGrid<'a, M, cosmic::Theme, cosmic::Renderer> {
+) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
+    // The view data, read off the app once (task 150: the old
+    // `App::view` pass-through carried these as parameters).
+    let mode = app.left_mode;
+    let thumbnails = &app.thumbnails;
+    let bookmarks = app.bookmarks();
+    let user_bookmarks = app.user_bookmarks();
+    let user_bookmark_editing = app.editing_bookmark;
+    let user_bookmark_draft = &app.bookmark_draft;
+    let pages = &app.pages;
+    let matches = app.search.matches();
+    let search = &app.search;
+    let has_document = app.document().is_some();
+    let zoom = app.zoom;
+    let current_page = app.current_page;
     // The grid's content builder is `Fn`, called once per pane, so each
     // pane's closures are shared — built again per pane, but the
     // closures themselves are called only to forward.
@@ -73,57 +101,61 @@ pub(in crate::ui) fn panes_row<'a, M: 'a + Clone>(
     let main_scroll = Rc::new(on_main_scroll);
     let zoom_change = Rc::new(on_zoom);
 
-    pane_grid::PaneGrid::new(pane_state, move |_, role, _| match role {
-        Pane::Left => {
-            // Each closure owns its `Rc` (a per-build clone), so it can
-            // outlive this builder's body: the built pane keeps it.
-            let scroll = Rc::clone(&left_scroll);
-            let click = Rc::clone(&left_click);
-            let mode_select = Rc::clone(&left_mode_select);
-            let bookmark_add = Rc::clone(&bookmark_add);
-            let bookmark_remove = Rc::clone(&bookmark_remove);
-            let bookmark_click = Rc::clone(&bookmark_click);
-            let bookmark_double_click = Rc::clone(&bookmark_double_click);
-            let bookmark_edit_input = Rc::clone(&bookmark_edit_input);
-            let bookmark_edit_submit = Rc::clone(&bookmark_edit_submit);
-            let bookmark_edit_cancel = Rc::clone(&bookmark_edit_cancel);
-            pane_grid::Content::new(left_view::left_view(
-                mode,
-                thumbnails,
-                bookmarks,
-                user_bookmarks,
-                user_bookmark_editing,
-                user_bookmark_draft,
-                current_page,
-                move |offset, viewport_height| scroll(offset, viewport_height),
-                move |page| click(page),
-                move |mode| mode_select(mode),
-                move || bookmark_add(),
-                move |index| bookmark_remove(index),
-                move |index| bookmark_click(index),
-                move |index| bookmark_double_click(index),
-                move |title| bookmark_edit_input(title),
-                move || bookmark_edit_submit(),
-                move || bookmark_edit_cancel(),
-            ))
-        }
-        Pane::Main => {
-            let scroll = Rc::clone(&main_scroll);
-            let zoom_change = Rc::clone(&zoom_change);
-            pane_grid::Content::new(main_view::main_view(
-                pages,
-                matches,
-                zoom,
-                search,
-                has_document,
-                move |offset, viewport_height| scroll(offset, viewport_height),
-                move |change| zoom_change(change),
-            ))
-        }
-    })
-    .spacing(PANE_ROW_SPACING)
-    .min_size(MIN_LEFT_PANE_WIDTH)
-    .on_resize(PANE_DIVIDER_LEEWAY, on_pane_resize)
+    column![
+        pane_grid::PaneGrid::new(&app.pane_state, move |_, role, _| match role {
+            Pane::Left => {
+                // Each closure owns its `Rc` (a per-build clone), so it can
+                // outlive this builder's body: the built pane keeps it.
+                let scroll = Rc::clone(&left_scroll);
+                let click = Rc::clone(&left_click);
+                let mode_select = Rc::clone(&left_mode_select);
+                let bookmark_add = Rc::clone(&bookmark_add);
+                let bookmark_remove = Rc::clone(&bookmark_remove);
+                let bookmark_click = Rc::clone(&bookmark_click);
+                let bookmark_double_click = Rc::clone(&bookmark_double_click);
+                let bookmark_edit_input = Rc::clone(&bookmark_edit_input);
+                let bookmark_edit_submit = Rc::clone(&bookmark_edit_submit);
+                let bookmark_edit_cancel = Rc::clone(&bookmark_edit_cancel);
+                pane_grid::Content::new(left_view::left_view(
+                    mode,
+                    thumbnails,
+                    bookmarks,
+                    user_bookmarks,
+                    user_bookmark_editing,
+                    user_bookmark_draft,
+                    current_page,
+                    move |offset, viewport_height| scroll(offset, viewport_height),
+                    move |page| click(page),
+                    move |mode| mode_select(mode),
+                    move || bookmark_add(),
+                    move |index| bookmark_remove(index),
+                    move |index| bookmark_click(index),
+                    move |index| bookmark_double_click(index),
+                    move |title| bookmark_edit_input(title),
+                    move || bookmark_edit_submit(),
+                    move || bookmark_edit_cancel(),
+                ))
+            }
+            Pane::Main => {
+                let scroll = Rc::clone(&main_scroll);
+                let zoom_change = Rc::clone(&zoom_change);
+                pane_grid::Content::new(main_view::main_view(
+                    pages,
+                    matches,
+                    zoom,
+                    search,
+                    has_document,
+                    move |offset, viewport_height| scroll(offset, viewport_height),
+                    move |change| zoom_change(change),
+                ))
+            }
+        })
+        .spacing(PANE_ROW_SPACING)
+        .min_size(MIN_LEFT_PANE_WIDTH)
+        .on_resize(PANE_DIVIDER_LEEWAY, on_pane_resize)
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
 }
 
 pub(crate) fn pane_style(color: Color) -> container::Style {

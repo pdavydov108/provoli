@@ -1,34 +1,32 @@
 //! The application state: `App` and `SearchState` with their
 //! methods, the state's enums and structs, and the constants
 //! and helpers the state reads. The border with `view` is the
-//! layout's free helpers — this half calls `panes_row` from
-//! `App::view` but defines none of them (task 124).
+//! layout's free helpers — `view::panes_row` reads an `App`'s view
+//! data and builds the layout; this half defines none of them (task
+//! 124; task 150 folded the `App::view` pass-through into `view`).
 
 use std::clone::Clone;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cosmic::iced::Length;
 use cosmic::iced::widget::image::Handle;
 use cosmic::iced::widget::pane_grid;
-use cosmic::iced::widget::{Column, column};
 
 use super::menu_bar;
-use super::view::panes_row;
 
 /// Application state.
 pub struct App {
     /// The pages shown in the main pane, in document order.
-    pages: Vec<PageState>,
+    pub(in crate::ui) pages: Vec<PageState>,
     /// The page thumbnails shown in the left pane, in document order.
-    thumbnails: Vec<ThumbnailState>,
+    pub(in crate::ui) thumbnails: Vec<ThumbnailState>,
     /// The page at the top of the panes' viewports. Scrolling either pane
     /// updates it and scrolls the other pane to keep this page in view.
-    current_page: usize,
+    pub(in crate::ui) current_page: usize,
     /// What the left pane shows: page previews, the user's bookmarks
     /// (task 070), or the document's outline.
-    left_mode: LeftMode,
+    pub(in crate::ui) left_mode: LeftMode,
     /// The main pane's scrollable viewport height, from its last
     /// `on_scroll` report; `None` until the main pane reports. The panes'
     /// viewports are no longer equal (task 069): the left pane's tab row
@@ -45,7 +43,7 @@ pub struct App {
     /// pane never zooms — its thumbnails stay at `THUMBNAIL_SCALE`. Reset to
     /// `DEFAULT_ZOOM` by `load`, unless the document has a stored zoom, which
     /// `load` restores first (task 063).
-    zoom: f32,
+    pub(in crate::ui) zoom: f32,
     /// The open document, kept for text search and bookmarks. `None`
     /// while none is loaded; the background render task holds the other
     /// `Arc`.
@@ -67,17 +65,17 @@ pub struct App {
     /// The user bookmark being renamed (task 094): its row's index in
     /// `user_bookmarks` (the storage file's order), while `None` no row
     /// is in edit mode. `load`'s wipe empties it with the rest.
-    editing_bookmark: Option<usize>,
+    pub(in crate::ui) editing_bookmark: Option<usize>,
     /// The title the user is typing into the editing row's field
     /// (task 094): the field renders this value and each keystroke
     /// updates it. Empty while no row is being edited.
-    bookmark_draft: String,
+    pub(in crate::ui) bookmark_draft: String,
     /// The recent files, newest first; the header's File menu lists them
     /// and a press opens one (task 102). Loaded at startup and recorded
     /// on every open (task 022); capped at the core's maximum (5).
     recents: Vec<PathBuf>,
     /// The search field's state.
-    search: SearchState,
+    pub(in crate::ui) search: SearchState,
     /// The text the user is typing into the jump-to-page field (task
     /// 060); `None` while the field mirrors the scroll state
     /// (`"current / total"`). A scroll report and a submit both clear it,
@@ -159,7 +157,7 @@ pub struct App {
     /// vertical split, whose ratio `left_width` is converted to. Owned here
     /// (not rebuilt per frame) so iced keeps its state — the divider drag,
     /// the scrollables' positions — across re-renders.
-    pane_state: pane_grid::State<Pane>,
+    pub(in crate::ui) pane_state: pane_grid::State<Pane>,
 }
 
 /// A change to the main pane's render scale (task 059), from the menu
@@ -1761,87 +1759,6 @@ impl App {
         let pages = self.request_rendering(Pane::Main, offset, self.viewport(Pane::Main));
         Some((pages, offset, document))
     }
-
-    /// Full window layout (task 102): the left and main panes in their
-    /// draggable split (task 064) — the whole body. The top row is the
-    /// COSMIC header now (the File menu in its start region, the search
-    /// and the jump field in its end region), built by the `Application`
-    /// impl's `header_start`/`header_end`, so no top-row closures reach
-    /// the body.
-    /// `on_left_scroll` and `on_main_scroll` report a pane's scroll
-    /// offset in pixels from the top of its content and the pane's
-    /// viewport height — a user scroll or the pane's own report when its
-    /// content or bounds change;
-    /// `on_pane_resize` reports the pane divider's drag — the split's new
-    /// ratio, as the grid reports it (task 064);
-    /// `on_left_click` reports the page index of a clicked thumbnail, or
-    /// the page a clicked outline or user-bookmark row points to;
-    /// `on_left_mode_select` reports the left pane's pressed mode tab
-    /// (task 069);
-    /// `on_bookmark_add` and `on_bookmark_remove` report the Bookmarks
-    /// mode's add button, and the index of the pressed row's × (task
-    /// 070);
-    /// `on_bookmark_click` reports the index of a pressed user-bookmark
-    /// row (a single press: navigate to the row's page), and
-    /// `on_bookmark_double_click` the row's index double-pressed — the
-    /// fork's native double-click (task 122): the row's title starts
-    /// editing, focused;
-    /// `on_zoom` reports the main pane's zoom changes — Ctrl+wheel over
-    /// the main pane (the header menu's zoom rows, task 099, publish the
-    /// header's own action instead).
-    // One closure per interactive widget; bundling them would hide the
-    // wiring behind a struct the rest of the crate would not use.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one closure per interactive widget"
-    )]
-    pub fn view<'a, M: 'a + 'static + Clone>(
-        &'a self,
-        on_left_scroll: impl Fn(f32, f32) -> M + 'a,
-        on_left_click: impl Fn(usize) -> M + 'a,
-        on_main_scroll: impl Fn(f32, f32) -> M + 'a,
-        on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
-        on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
-        on_bookmark_add: impl Fn() -> M + 'a,
-        on_bookmark_remove: impl Fn(usize) -> M + 'a,
-        on_bookmark_click: impl Fn(usize) -> M + 'a,
-        on_bookmark_double_click: impl Fn(usize) -> M + 'a,
-        on_bookmark_edit_input: impl Fn(String) -> M + 'a,
-        on_bookmark_edit_submit: impl Fn() -> M + 'a,
-        on_bookmark_edit_cancel: impl Fn() -> M + 'a,
-        on_zoom: impl Fn(Zoom) -> M + 'a + Clone,
-    ) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
-        column![panes_row(
-            &self.pane_state,
-            self.left_mode,
-            &self.thumbnails,
-            self.bookmarks(),
-            self.user_bookmarks(),
-            self.editing_bookmark,
-            &self.bookmark_draft,
-            &self.pages,
-            self.search.matches(),
-            &self.search,
-            self.document().is_some(),
-            self.zoom,
-            self.current_page,
-            on_left_scroll,
-            on_left_click,
-            on_left_mode_select,
-            on_bookmark_add,
-            on_bookmark_remove,
-            on_bookmark_click,
-            on_bookmark_double_click,
-            on_bookmark_edit_input,
-            on_bookmark_edit_submit,
-            on_bookmark_edit_cancel,
-            on_main_scroll,
-            on_zoom,
-            on_pane_resize
-        )]
-        .width(Length::Fill)
-        .height(Length::Fill)
-    }
 }
 
 /// The pane split's ratio for the left pane's `width` in pixels (task
@@ -1958,6 +1875,7 @@ pub const EVICTION_BUFFER: usize = 5;
 
 #[cfg(test)]
 mod tests {
+    use super::super::view::panes_row;
     use super::{
         App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, PageStep,
         Pane, SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
@@ -2056,19 +1974,20 @@ mod tests {
         use iced_test::simulator;
 
         let app = App::new();
-        let element = app.view(
+        let element = panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2130,19 +2049,20 @@ mod tests {
             "the default is narrower than the old 50/50 share"
         );
 
-        let element = app.view(
+        let element = panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2452,19 +2372,20 @@ mod tests {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
         app.complete_page(0, dummy_page());
-        let _element = app.view(
+        let _element = panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
     }
@@ -2473,19 +2394,20 @@ mod tests {
     fn view_with_pending_pages() {
         let mut app = App::new();
         app.prepare_pages(&[(2, 2), (4, 4)]);
-        let _element = app.view(
+        let _element = panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
     }
@@ -2495,19 +2417,20 @@ mod tests {
         let mut app = search_app()?;
         app.toggle_search();
         app.on_query("Provoli fixture");
-        let _element = app.view(
+        let _element = panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
         Ok(())
@@ -2519,19 +2442,20 @@ mod tests {
         app.prepare_pages(&[(2, 2), (4, 4)]);
         app.prepare_thumbnails(&[(2, 2), (4, 4)]);
         let _ = app.set_left_mode(LeftMode::Bookmarks);
-        let _element = app.view(
+        let _element = panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
     }
@@ -2541,19 +2465,20 @@ mod tests {
     -> Result<(), crate::core::open::OpenError> {
         let mut app = bookmarks_app()?;
         let _ = app.set_left_mode(LeftMode::Outline);
-        let _element = app.view(
+        let _element = panes_row(
+            &app,
             |_, _| (),
             |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
             |_, _| (),
             |_| (),
-            |_| (),
-            || (),
-            |_| (),
-            |_| (),
-            |_| (),
-            |_| (),
-            || (),
-            || (),
             |_| (),
         );
         Ok(())
