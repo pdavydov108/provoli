@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-09 — task 155: move-safe bookmarks (M19)
+- Implemented: bookmark entries carry a content fingerprint — size + first/last 64 KiB + page count, FNV-1a-64, `src/core/fingerprint.rs` — as their identity: an open whose path key is absent falls back to a fingerprint scan and re-keys the entry (`relocate`), so relocating or renaming a document keeps its bookmarks; pre-fingerprint yaml (bare lists) reads through an untagged enum and normalizes on any write. `ui::App` holds the open document's fingerprint; both open sites compute it from the parsed page count.
+- `just check` green: 298 lib (288 + 10 new) + 45 ui, fmt + clippy clean.
+- Review: round 1 APPROVE — 0 blocking, 2 nits, both owner decisions: the architecture.md line for the new module (scope extended, task 149's precedent) and remove/rename normalizing a legacy entry on write. Done summary written; `just task-done` (0.5.1 → 0.5.2) and the commit followed.
+
 ## 2026-12-09 — filed task 155: move-safe bookmarks (M19)
 - Owner request (2026-12-09): relocating a document orphans its bookmarks (the store's key is the path string, `src/core/store.rs`). Identity design discussed; owner chose a content fingerprint — size + first/last 64 KiB + page count — over full SHA-256 (a whole-file read per open; re-saves invalidate) and over the trailer /ID (unreliable across producers). Filed as `tasks/backlog/155.md` under new single-task milestone M19; M18 (task 154) is still open awaiting its close chore and is unrelated in scope.
 - No code touched. `just check` re-verified green on the docs-only tree.

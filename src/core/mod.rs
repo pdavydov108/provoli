@@ -5,6 +5,7 @@
 //! The core never references UI types; the UI calls core functions.
 
 pub mod bookmarks;
+pub mod fingerprint;
 pub mod open;
 pub mod properties;
 pub mod recents;

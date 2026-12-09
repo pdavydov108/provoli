@@ -66,6 +66,12 @@ pub struct App {
     /// `*self = Self::new()` wipe in `load` empties it; the app reloads
     /// the incoming document's list after the load.
     user_bookmarks: Vec<crate::core::user_bookmarks::UserBookmark>,
+    /// The open document's content fingerprint (task 155): the
+    /// bookmark store's identity for it, so a relocated document's
+    /// entries follow the file. `None` while no document is loaded or
+    /// its fingerprint could not be computed; `load`'s wipe empties
+    /// it and every open sets it again.
+    document_fingerprint: Option<String>,
     /// The user bookmark being renamed (task 094): its row's index in
     /// `user_bookmarks` (the storage file's order), while `None` no row
     /// is in edit mode. `load`'s wipe empties it with the rest.
@@ -484,6 +490,7 @@ impl App {
             about_open: false,
             bookmarks: Vec::new(),
             user_bookmarks: Vec::new(),
+            document_fingerprint: None,
             editing_bookmark: None,
             bookmark_draft: String::new(),
             recents: Vec::new(),
@@ -926,19 +933,30 @@ impl App {
 
     /// Load the user bookmarks of the document at `path` from `file`
     /// (task 070): the core's map is keyed by the document's path, so the
-    /// other documents' bookmarks stay out. A missing or corrupt file
+    /// other documents' bookmarks stay out. `fingerprint` is the
+    /// document's content identity (task 155): kept in state for the
+    /// store's writes, and used once here to move a relocated
+    /// document's entry to its current key. A missing or corrupt file
     /// loads an empty list (the core logs the corrupt one; a missing
     /// file is silent). A non-UTF-8 path cannot be the map's key, so
     /// this function returns before reading the file — the list stays
     /// as the open's reset left it (empty), nothing logged. Called on
     /// every open, after the load's reset.
-    pub fn load_user_bookmarks(&mut self, file: &Path, path: &Path) {
+    pub fn load_user_bookmarks(&mut self, file: &Path, path: &Path, fingerprint: Option<&str>) {
         let Some(key) = path.to_str() else {
             return;
         };
+        self.document_fingerprint = fingerprint.map(str::to_owned);
+        crate::core::user_bookmarks::relocate(file, path, fingerprint);
         self.user_bookmarks = crate::core::user_bookmarks::load(file)
             .remove(key)
             .unwrap_or_default();
+    }
+
+    /// The open document's content fingerprint (task 155), for the
+    /// bookmark store's writes; `None` while none is known.
+    pub fn document_fingerprint(&self) -> Option<&str> {
+        self.document_fingerprint.as_deref()
     }
 
     /// Load the persisted layout state from `file` (task 063): the window
@@ -4104,12 +4122,14 @@ mod tests {
         let file = temp_file("bookmarks-load");
         let a = Path::new("/tmp/provoli-bookmarks-a.pdf");
         let b = Path::new("/tmp/provoli-bookmarks-b.pdf");
-        crate::core::user_bookmarks::add(&file, b, None, 0);
-        crate::core::user_bookmarks::add(&file, a, None, 1);
-        crate::core::user_bookmarks::add(&file, a, None, 3);
+        crate::core::user_bookmarks::add(&file, b, Some("fp-b"), None, 0);
+        crate::core::user_bookmarks::add(&file, a, Some("fp-a"), None, 1);
+        crate::core::user_bookmarks::add(&file, a, Some("fp-a"), None, 3);
 
         let mut app = App::new();
-        app.load_user_bookmarks(&file, a);
+        app.load_user_bookmarks(&file, a, Some("fp-a"));
+        // The document's identity stays in state for the writes (155).
+        assert_eq!(app.document_fingerprint(), Some("fp-a"));
         assert_eq!(
             app.user_bookmarks(),
             [
@@ -4130,7 +4150,7 @@ mod tests {
     fn load_user_bookmarks_without_a_file_loads_nothing() {
         let file = temp_file("bookmarks-missing");
         let mut app = App::new();
-        app.load_user_bookmarks(&file, Path::new("/tmp/provoli-missing.pdf"));
+        app.load_user_bookmarks(&file, Path::new("/tmp/provoli-missing.pdf"), None);
         assert!(app.user_bookmarks().is_empty());
     }
 

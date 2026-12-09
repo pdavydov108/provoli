@@ -723,10 +723,15 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // persists it.
             app.record_recent(&store_file("recents", core::recents::default_file()), &key);
             // Load the document's user bookmarks (task 070): the Bookmarks
-            // mode lists them, and its add and × persist here.
+            // mode lists them, and its add and × persist here. The
+            // fingerprint (task 155) is the store's identity for the
+            // document, so a relocated file keeps its entries.
+            let fingerprint =
+                core::fingerprint::fingerprint(&path, document.page_count().unwrap_or(0));
             app.load_user_bookmarks(
                 &store_file("bookmarks", core::user_bookmarks::default_file()),
                 &key,
+                fingerprint.as_deref(),
             );
             // The panes' iced state — their offsets and last-reported
             // viewports — survives the document swap, but `App::load`
@@ -1066,6 +1071,7 @@ fn bookmark_added(app: &mut ui::App) -> Task<Message> {
         core::user_bookmarks::add(
             &store_file("bookmarks", core::user_bookmarks::default_file()),
             &key,
+            app.document_fingerprint(),
             None,
             bookmark.page,
         );
@@ -1373,10 +1379,14 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
     let key = document_key(path);
     app.record_recent(&store_file("recents", core::recents::default_file()), &key);
     // The document's user bookmarks (task 070): the Bookmarks mode lists
-    // them, and its add and × persist here.
+    // them, and its add and × persist here. The fingerprint (task 155)
+    // is the store's identity for the document, so a relocated file
+    // keeps its entries.
+    let fingerprint = core::fingerprint::fingerprint(path, document.page_count().unwrap_or(0));
     app.load_user_bookmarks(
         &store_file("bookmarks", core::user_bookmarks::default_file()),
         &key,
+        fingerprint.as_deref(),
     );
     let render = first_render(&mut app, document);
     (app, render)
