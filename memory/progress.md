@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-09 — filed task 155: move-safe bookmarks (M19)
+- Owner request (2026-12-09): relocating a document orphans its bookmarks (the store's key is the path string, `src/core/store.rs`). Identity design discussed; owner chose a content fingerprint — size + first/last 64 KiB + page count — over full SHA-256 (a whole-file read per open; re-saves invalidate) and over the trailer /ID (unreliable across producers). Filed as `tasks/backlog/155.md` under new single-task milestone M19; M18 (task 154) is still open awaiting its close chore and is unrelated in scope.
+- No code touched. `just check` re-verified green on the docs-only tree.
+
 ## 2026-12-09 — task 154: README.md, the repo's front door (M18)
 - Implemented: README rewritten from task 140's stub — icon header, intro, screenshot, Features, Build, Run, Install (the .deb via `just deb`/`just deb-install`, and the bare binary), the shortcuts table transcribed from `key_pressed` (nine rows / 12 bindings), Development, License; the stale ".deb planned" line gone. New `assets/screenshot.png`: portal full-screen shot cropped border-exact on the active-window border — grim is unsupported by COSMIC (no wlr-screencopy) and iced_winit logs `position: None`, so no `-g` geometry exists (the filing entry's capture plan was wrong on that point; Notes correct it). 1913×1640, window-only, `with-info.pdf` open, thumbnails rendered.
 - Review: round 1 CHANGES_REQUIRED — blocking: a 6px wallpaper band around the crop's border (re-cropped border-exact, edge pixels verified border-orange except the rounded corners); nit: "registers … MIME type" overclaimed what make-deb.sh stages (wording fixed to the desktop entry's `MimeType` field + hicolor icons). Round 2: APPROVE, 1 nit (the Notes' menu-row claim; fixed inline).
