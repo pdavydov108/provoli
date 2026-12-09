@@ -73,18 +73,18 @@ pub fn panes_row<'a, M: 'a + Clone>(
 ) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
     // The view data, read off the app once (task 150: the old
     // `App::view` pass-through carried these as parameters).
-    let mode = app.left_mode;
-    let thumbnails = &app.thumbnails;
+    let mode = app.left_mode();
+    let thumbnails = app.thumbnails();
     let bookmarks = app.bookmarks();
     let user_bookmarks = app.user_bookmarks();
-    let user_bookmark_editing = app.editing_bookmark;
-    let user_bookmark_draft = &app.bookmark_draft;
-    let pages = &app.pages;
-    let matches = app.search.matches();
-    let search = &app.search;
+    let user_bookmark_editing = app.editing_bookmark();
+    let user_bookmark_draft = app.bookmark_draft();
+    let pages = app.pages();
+    let matches = app.search().matches();
+    let search = app.search();
     let has_document = app.document().is_some();
-    let zoom = app.zoom;
-    let current_page = app.current_page;
+    let zoom = app.zoom();
+    let current_page = app.current_page();
     // The grid's content builder is `Fn`, called once per pane, so each
     // pane's closures are shared — built again per pane, but the
     // closures themselves are called only to forward.
@@ -102,7 +102,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let zoom_change = Rc::new(on_zoom);
 
     column![
-        pane_grid::PaneGrid::new(&app.pane_state, move |_, role, _| match role {
+        pane_grid::PaneGrid::new(app.pane_state(), move |_, role, _| match role {
             Pane::Left => {
                 // Each closure owns its `Rc` (a per-build clone), so it can
                 // outlive this builder's body: the built pane keeps it.

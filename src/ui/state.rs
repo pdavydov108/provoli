@@ -18,15 +18,15 @@ use super::menu_bar;
 /// Application state.
 pub struct App {
     /// The pages shown in the main pane, in document order.
-    pub(in crate::ui) pages: Vec<PageState>,
+    pages: Vec<PageState>,
     /// The page thumbnails shown in the left pane, in document order.
-    pub(in crate::ui) thumbnails: Vec<ThumbnailState>,
+    thumbnails: Vec<ThumbnailState>,
     /// The page at the top of the panes' viewports. Scrolling either pane
     /// updates it and scrolls the other pane to keep this page in view.
-    pub(in crate::ui) current_page: usize,
+    current_page: usize,
     /// What the left pane shows: page previews, the user's bookmarks
     /// (task 070), or the document's outline.
-    pub(in crate::ui) left_mode: LeftMode,
+    left_mode: LeftMode,
     /// The main pane's scrollable viewport height, from its last
     /// `on_scroll` report; `None` until the main pane reports. The panes'
     /// viewports are no longer equal (task 069): the left pane's tab row
@@ -43,7 +43,7 @@ pub struct App {
     /// pane never zooms — its thumbnails stay at `THUMBNAIL_SCALE`. Reset to
     /// `DEFAULT_ZOOM` by `load`, unless the document has a stored zoom, which
     /// `load` restores first (task 063).
-    pub(in crate::ui) zoom: f32,
+    zoom: f32,
     /// The open document, kept for text search and bookmarks. `None`
     /// while none is loaded; the background render task holds the other
     /// `Arc`.
@@ -65,17 +65,17 @@ pub struct App {
     /// The user bookmark being renamed (task 094): its row's index in
     /// `user_bookmarks` (the storage file's order), while `None` no row
     /// is in edit mode. `load`'s wipe empties it with the rest.
-    pub(in crate::ui) editing_bookmark: Option<usize>,
+    editing_bookmark: Option<usize>,
     /// The title the user is typing into the editing row's field
     /// (task 094): the field renders this value and each keystroke
     /// updates it. Empty while no row is being edited.
-    pub(in crate::ui) bookmark_draft: String,
+    bookmark_draft: String,
     /// The recent files, newest first; the header's File menu lists them
     /// and a press opens one (task 102). Loaded at startup and recorded
     /// on every open (task 022); capped at the core's maximum (5).
     recents: Vec<PathBuf>,
     /// The search field's state.
-    pub(in crate::ui) search: SearchState,
+    search: SearchState,
     /// The text the user is typing into the jump-to-page field (task
     /// 060); `None` while the field mirrors the scroll state
     /// (`"current / total"`). A scroll report and a submit both clear it,
@@ -157,7 +157,7 @@ pub struct App {
     /// vertical split, whose ratio `left_width` is converted to. Owned here
     /// (not rebuilt per frame) so iced keeps its state — the divider drag,
     /// the scrollables' positions — across re-renders.
-    pub(in crate::ui) pane_state: pane_grid::State<Pane>,
+    pane_state: pane_grid::State<Pane>,
 }
 
 /// A change to the main pane's render scale (task 059), from the menu
@@ -1684,6 +1684,28 @@ impl App {
         self.zoom
     }
 
+    /// The pages shown in the main pane, in document order — the read
+    /// path for `view::panes_row` (task 152); the field stays private.
+    /// `pub(in crate::ui)`, not the siblings' `pub`: nothing outside
+    /// `ui` reads the pages.
+    pub(in crate::ui) fn pages(&self) -> &[PageState] {
+        &self.pages
+    }
+
+    /// The page thumbnails shown in the left pane, in document order —
+    /// the read path for `view::panes_row` (task 152); the field stays
+    /// private. `pub(in crate::ui)`, as `pages` above.
+    pub(in crate::ui) fn thumbnails(&self) -> &[ThumbnailState] {
+        &self.thumbnails
+    }
+
+    /// The pane split the two panes are laid out with — the read path
+    /// for `view::panes_row` (task 152); the field stays private.
+    /// `pub(in crate::ui)`, as `pages` above.
+    pub(in crate::ui) fn pane_state(&self) -> &pane_grid::State<Pane> {
+        &self.pane_state
+    }
+
     /// The jump-to-page field's displayed text (task 060; task 111): what
     /// the user is typing, else the mirrored current page — the bare
     /// number; the total is the static " / N" suffix beside the field
@@ -2028,6 +2050,17 @@ mod tests {
             .is_ok(),
             "left pane scrollable"
         );
+    }
+
+    #[test]
+    fn the_panes_row_accessors_borrow_their_own_fields() {
+        // Task 152: the nine view-data fields are private again; the
+        // accessors are their read path, each borrowing the field
+        // itself (pointer identity), not a copy.
+        let app = App::new();
+        assert!(std::ptr::eq(app.pages(), &*app.pages));
+        assert!(std::ptr::eq(app.thumbnails(), &*app.thumbnails));
+        assert!(std::ptr::eq(app.pane_state(), &app.pane_state));
     }
 
     #[test]
