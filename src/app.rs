@@ -538,8 +538,8 @@ impl cosmic::Application for App {
 /// layout state loaded, and the file menu's "Open file…" entry the way in.
 fn empty_app() -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
-    app.load_recents(&recents_file());
-    app.load_state(&state_file());
+    app.load_recents(&store_file("recents", core::recents::default_file()));
+    app.load_state(&store_file("state", core::state::default_file()));
     (app, Task::none())
 }
 
@@ -555,37 +555,18 @@ pub fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
     }
 }
 
-/// The recent-files store: the user's default file in production, a
+/// The store `name`'s file (recents — every open records here and
+/// startup loads the list for display; state, task 063 — startup
+/// loads it, layout changes are saved into it, debounced; bookmarks,
+/// task 070 — every open loads its list, the Bookmarks mode's add and
+/// × write into it): the user's default file in production, a
 /// per-process temp file under test (tests must not touch the real
-/// `$HOME`). Every open records here; startup loads the list for display.
-fn recents_file() -> PathBuf {
+/// `$HOME`).
+fn store_file(name: &str, default: PathBuf) -> PathBuf {
     if cfg!(test) {
-        std::env::temp_dir().join(format!("provoli-recents-{}.yaml", std::process::id()))
+        std::env::temp_dir().join(format!("provoli-{name}-{}.yaml", std::process::id()))
     } else {
-        core::recents::default_file()
-    }
-}
-
-/// The layout-state store (task 063): the user's default file in production,
-/// a per-process temp file under test (tests must not touch the real
-/// `$HOME`). Startup loads it; layout changes are saved into it, debounced.
-fn state_file() -> PathBuf {
-    if cfg!(test) {
-        std::env::temp_dir().join(format!("provoli-state-{}.yaml", std::process::id()))
-    } else {
-        core::state::default_file()
-    }
-}
-
-/// The user-bookmarks store (task 070): the user's default file in
-/// production, a per-process temp file under test (tests must not touch
-/// the real `$HOME`). Every open loads its list; the Bookmarks mode's
-/// add and × write into it.
-fn user_bookmarks_file() -> PathBuf {
-    if cfg!(test) {
-        std::env::temp_dir().join(format!("provoli-bookmarks-{}.yaml", std::process::id()))
-    } else {
-        core::user_bookmarks::default_file()
+        default
     }
 }
 
@@ -608,7 +589,7 @@ fn document_key(path: &Path) -> PathBuf {
 /// (The position is no longer restored, task 101: COSMIC places its
 /// windows.)
 pub fn window_size() -> Size {
-    let window = core::state::load(&state_file()).window;
+    let window = core::state::load(&store_file("state", core::state::default_file())).window;
     Size::new(window.size.0 as f32, window.size.1 as f32)
 }
 
@@ -721,10 +702,13 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // Record the open in the recent-files list (task 022): the core
             // moves it to the front, drops duplicates, keeps the top 5, and
             // persists it.
-            app.record_recent(&recents_file(), &key);
+            app.record_recent(&store_file("recents", core::recents::default_file()), &key);
             // Load the document's user bookmarks (task 070): the Bookmarks
             // mode lists them, and its add and × persist here.
-            app.load_user_bookmarks(&user_bookmarks_file(), &key);
+            app.load_user_bookmarks(
+                &store_file("bookmarks", core::user_bookmarks::default_file()),
+                &key,
+            );
             // The panes' iced state — their offsets and last-reported
             // viewports — survives the document swap, but `App::load`
             // has forgotten it: without a command, the scrollables
@@ -1060,7 +1044,12 @@ fn bookmark_added(app: &mut ui::App) -> Task<Message> {
         // The store is keyed by the canonical path (task 096); the raw
         // open path only drives the display.
         let key = document_key(&path);
-        core::user_bookmarks::add(&user_bookmarks_file(), &key, None, bookmark.page);
+        core::user_bookmarks::add(
+            &store_file("bookmarks", core::user_bookmarks::default_file()),
+            &key,
+            None,
+            bookmark.page,
+        );
     }
     Task::none()
 }
@@ -1080,7 +1069,11 @@ fn bookmark_removed(app: &mut ui::App, index: usize) -> Task<Message> {
     // keyed by the canonical path (task 096).
     if app.remove_bookmark(index).is_some() {
         let key = document_key(&path);
-        core::user_bookmarks::remove(&user_bookmarks_file(), &key, index);
+        core::user_bookmarks::remove(
+            &store_file("bookmarks", core::user_bookmarks::default_file()),
+            &key,
+            index,
+        );
     }
     Task::none()
 }
@@ -1140,7 +1133,12 @@ fn bookmark_edit_submitted(app: &mut ui::App) -> Task<Message> {
     // document's canonical key.
     let title = app.user_bookmarks()[index].title.clone();
     let key = document_key(&path);
-    core::user_bookmarks::rename(&user_bookmarks_file(), &key, index, &title);
+    core::user_bookmarks::rename(
+        &store_file("bookmarks", core::user_bookmarks::default_file()),
+        &key,
+        index,
+        &title,
+    );
     Task::none()
 }
 
@@ -1204,7 +1202,7 @@ fn pane_resized(
 fn save_due(app: &mut ui::App) -> Task<Message> {
     // The debounced tick (task 063): persist the layout state if it
     // changed since the last save.
-    app.flush_state(&state_file());
+    app.flush_state(&store_file("state", core::state::default_file()));
     Task::none()
 }
 
@@ -1329,15 +1327,18 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
     let mut app = ui::App::new();
     // Load the state before `load`, so its `documents` map is populated when
     // `load` restores this document's stored zoom (task 063).
-    app.load_state(&state_file());
+    app.load_state(&store_file("state", core::state::default_file()));
     app.load(Arc::clone(&document), path);
     // The stores are keyed by the canonical path (task 096);
     // `document_path` stays raw.
     let key = document_key(path);
-    app.record_recent(&recents_file(), &key);
+    app.record_recent(&store_file("recents", core::recents::default_file()), &key);
     // The document's user bookmarks (task 070): the Bookmarks mode lists
     // them, and its add and × persist here.
-    app.load_user_bookmarks(&user_bookmarks_file(), &key);
+    app.load_user_bookmarks(
+        &store_file("bookmarks", core::user_bookmarks::default_file()),
+        &key,
+    );
     let render = first_render(&mut app, document);
     (app, render)
 }
@@ -2484,7 +2485,7 @@ mod tests {
             .expect("the bookmark store lock is not poisoned");
         let a = fixture_path("bookmarks.pdf");
         let ka = document_key(&a);
-        let file = user_bookmarks_file();
+        let file = store_file("bookmarks", core::user_bookmarks::default_file());
         core::user_bookmarks::clear(&file, &ka);
 
         let mut app = ui::App::new();
@@ -2542,7 +2543,7 @@ mod tests {
         let b = fixture_path("bookmarks.pdf");
         let ka = document_key(&a);
         let kb = document_key(&b);
-        let file = user_bookmarks_file();
+        let file = store_file("bookmarks", core::user_bookmarks::default_file());
         core::user_bookmarks::clear(&file, &ka);
         core::user_bookmarks::clear(&file, &kb);
 
@@ -2612,7 +2613,7 @@ mod tests {
             std::env::temp_dir().join(format!("provoli-bookmark-link-{}.pdf", std::process::id()));
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&real, &link).expect("the symlink is created");
-        let file = user_bookmarks_file();
+        let file = store_file("bookmarks", core::user_bookmarks::default_file());
         let key = document_key(&real);
         core::user_bookmarks::clear(&file, &key);
 
@@ -2771,7 +2772,7 @@ mod tests {
     #[test]
     fn boot_loads_window_layout() {
         // A stored window layout in the (test) state file boot reads.
-        let file = state_file();
+        let file = store_file("state", core::state::default_file());
         let _ = std::fs::remove_file(&file);
         let layout = core::state::WindowLayout {
             size: (900, 700),

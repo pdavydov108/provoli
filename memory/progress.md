@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-09 — task 151: grooming batch (store helper, popup unwrap, re-export audit, tests/ui split, doc drift)
+- `app.rs`'s three triplicated store-path helpers are one `store_file(name, default)` (16 call sites, temp filenames unchanged); `properties.rs`'s production `unwrap()` is a `?` (the contract the comment states); `ui`'s re-export surface audited — `PageState`/`ThumbnailState` narrowed to `pub(crate)` (no external consumer, no pub-signature exposure), the rest recorded with reasons.
+- `tests/ui/main.rs` split 3046 → 28 lines: 55 items into 8 per-feature modules (render, search, keys, bookmarks, panes, zoom, jump, widgets), 7 cross-module helpers into `harness.rs`, minimal per-module preludes; test logic untouched. architecture.md's `src/app` drift fixed and the ui line updated for tasks 150/124.
+- `just check` green: 284 lib + 45 ui, counts unchanged.
+
 ## 2026-12-09 — task 150: fold the pass-through `App::view` into `panes_row`
 - `ui::App::view` deleted: `panes_row` now takes `&App` + the 13 closures (26 → 14 params), reads the view data off the app inside, and returns the `column![grid].width/height(Fill)` the old method added. The nine fields it reads became `pub(in crate::ui)`; all ten call sites (1 production, 9 unit tests) call `panes_row` directly; `ui/mod.rs` re-exports it. Each callback is now declared once instead of twice.
 - Design correction (filed-task oversight, fixed before coding): the filed "callers pass the 13 data params + no param-list change" is impossible — `App`'s data fields are module-private. `&App` is the forced shape; the no-callbacks-struct trade-off stands. `panes_row` keeps its pane-grouped closure order; the tests' `()` closures were reordered to match. `M: 'static` dropped with the method.

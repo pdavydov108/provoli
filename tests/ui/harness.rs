@@ -3,6 +3,7 @@
 //! store (which starts empty for every test), and drive its view
 //! through iced's test simulator.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -10,12 +11,12 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use cosmic::iced::futures::StreamExt;
 use iced_test::{
     Simulator, runtime,
-    selector::{Candidate, Selector, Text},
+    selector::{Candidate, Selector, Target, Text},
     simulator,
 };
 
 use provoli::app::{self, Message};
-use provoli::ui::{App, Pane};
+use provoli::ui::{App, LeftMode, Pane, jump_field_id};
 
 /// The fixtures directory, resolved at compile time. Integration tests
 /// are not compiled under `cfg(test)`, so the core's test-only helper
@@ -368,4 +369,124 @@ pub fn task_messages(task: cosmic::iced::Task<Message>) -> Vec<Message> {
             .collect()
             .await
     })
+}
+
+/// The main-pane page indices in `messages`, as a set: the renders land
+/// in completion order (task 056), never in document order.
+pub fn page_indices(messages: &[Message]) -> BTreeSet<usize> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::PageRendered { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The left-pane thumbnail indices in `messages`, as a set.
+pub fn thumbnail_indices(messages: &[Message]) -> BTreeSet<usize> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::ThumbnailRendered { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The jump-to-page input's content in the app's view (task 060;
+/// task 111): whatever the editable input currently shows — the bare
+/// current page while it mirrors the scroll state. The static
+/// `" / total"` suffix beside it is a separate widget
+/// (`jump_field_suffix`). The field lives in the header (task 102), so
+/// the frame simulator (task 118) is what builds it.
+pub fn jump_field_content(app: &App) -> String {
+    let mut sim = frame_simulator(app);
+    let field = sim.find(jump_field_id()).expect("the field is present");
+    let Target::TextInput { content, .. } = field else {
+        panic!("the field is not a text input: {field:?}")
+    };
+    content
+}
+
+/// Press `event` in the app's view and return what the key
+/// subscription reports (tasks 131–133): the simulator decides the
+/// view's status — no field is focused, so the press is left
+/// unconsumed — and the real key subscription reports it, as the
+/// runtime would.
+pub fn key_press_message(app: &App, event: &cosmic::iced::Event) -> Message {
+    // The simulator's borrow of the app must end before the caller
+    // uses the app mutably, so the status is the block's only
+    // survivor.
+    let status = {
+        let mut sim = frame_simulator(app);
+        sim.simulate([event.clone()])
+            .first()
+            .copied()
+            .expect("the simulated press has a status")
+    };
+    assert_eq!(
+        status,
+        cosmic::iced::event::Status::Ignored,
+        "no field is focused, so the view leaves the press unconsumed"
+    );
+    let reported = key_subscription_messages(event, status);
+    let [message] = reported.as_slice() else {
+        panic!(
+            "the key subscription reports the press, got {} message(s)",
+            reported.len()
+        )
+    };
+    let Message::Key { key, modifiers } = message else {
+        panic!("the press reports the key message, got {message:?}")
+    };
+    // The slice borrow leaves `key` as a reference; the clone owns it
+    // for the message.
+    Message::Key {
+        key: key.clone(),
+        modifiers: *modifiers,
+    }
+}
+
+/// Press `event` in the app's view and route what the key subscription
+/// reports through `update` (task 131). Returns the app's task for the
+/// press.
+pub fn key_press_task(app: &mut App, event: &cosmic::iced::Event) -> cosmic::iced::Task<Message> {
+    app::update(app, key_press_message(app, event))
+}
+
+/// Press the Bookmarks mode's add button and run the real `update`
+/// (task 070).
+pub fn press_add_bookmark(app: &mut App) {
+    let mut sim = view_simulator(app);
+    sim.click("+ Add current page").expect("the add button");
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::BookmarkAdded] = messages.as_slice() else {
+        panic!(
+            "the press emits exactly the add message, got {} message(s)",
+            messages.len()
+        );
+    };
+    let _task = app::update(app, Message::BookmarkAdded);
+}
+
+/// Press the Bookmarks mode's tab and run the real `update` (task
+/// 070).
+pub fn press_bookmarks_tab(app: &mut App) {
+    let mut sim = view_simulator(app);
+    sim.click("★").expect("the bookmarks tab");
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::LeftModeChanged { mode }] = messages.as_slice() else {
+        panic!(
+            "the press emits exactly the mode message, got {} message(s)",
+            messages.len()
+        );
+    };
+    assert_eq!(*mode, LeftMode::Bookmarks, "the star tab names its mode");
+    let _task = app::update(
+        app,
+        Message::LeftModeChanged {
+            mode: LeftMode::Bookmarks,
+        },
+    );
 }

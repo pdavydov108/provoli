@@ -13,13 +13,19 @@ pub use left_view::{
     bookmark_edit_field_id, current_thumbnail_number_id, tab_button_id, tab_ink_nudge,
 };
 pub use menu_bar::{jump_field_id, magnifier_button_id, search_field_id};
+// Re-export audit (task 151): a `pub` re-export needs an external
+// consumer — `src/app.rs` or the `tests/ui` crate. `SearchState`
+// stays `pub` because `App::search` is a pub method returning it;
+// `EVICTION_BUFFER`/`RENDER_BUFFER` stay `pub` because
+// `tests/ui/render.rs` reads them; `PageState`/`ThumbnailState` have
+// no external consumer and no pub-signature exposure, so they sit
+// `pub(crate)` below.
 pub use state::{
-    App, EVICTION_BUFFER, LeftMode, PageState, PageStep, Pane, RENDER_BUFFER, SearchState,
-    SearchStep, ThumbnailState, Zoom,
+    App, EVICTION_BUFFER, LeftMode, PageStep, Pane, RENDER_BUFFER, SearchState, SearchStep, Zoom,
 };
 pub(crate) use state::{
-    PAGE_SPACING, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SCALE,
-    THUMBNAIL_SPACING, parse_jump_page,
+    PAGE_SPACING, PageState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SCALE,
+    THUMBNAIL_SPACING, ThumbnailState, parse_jump_page,
 };
 pub use view::panes_row;
 // The four names below are read only by the crate's unit tests (app.rs,

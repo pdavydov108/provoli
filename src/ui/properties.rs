@@ -191,7 +191,7 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for PropertiesPopup<'_, M> {
         // that combines their overlays).
         let (content_el, panel_el) = {
             let mut widgets = self.children.iter_mut();
-            let content = widgets.next().unwrap();
+            let content = widgets.next()?;
             let panel = widgets.next();
             (content, panel)
         };
