@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-09 — filed task 156: move-safe recents (M19)
+- Owner request (2026-12-09): the recents list has task 155's path-key weakness (a relocated document leaves a dead entry), so it gets the same fix — each entry carries the content fingerprint, and recording an open whose path is absent falls back to a fingerprint scan and re-keys the entry. Filed as `tasks/backlog/156.md` in M19, whose ROADMAP line now covers both stores (renamed "Move-safe stores"); 156 depends on 155's `core::fingerprint`.
+- No code touched. `just check` re-verified green on the docs-only tree.
+
 ## 2026-12-09 — task 155: move-safe bookmarks (M19)
 - Implemented: bookmark entries carry a content fingerprint — size + first/last 64 KiB + page count, FNV-1a-64, `src/core/fingerprint.rs` — as their identity: an open whose path key is absent falls back to a fingerprint scan and re-keys the entry (`relocate`), so relocating or renaming a document keeps its bookmarks; pre-fingerprint yaml (bare lists) reads through an untagged enum and normalizes on any write. `ui::App` holds the open document's fingerprint; both open sites compute it from the parsed page count.
 - `just check` green: 298 lib (288 + 10 new) + 45 ui, fmt + clippy clean.
