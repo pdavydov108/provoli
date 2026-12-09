@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-09 — task 154: README.md, the repo's front door (M18)
+- Implemented: README rewritten from task 140's stub — icon header, intro, screenshot, Features, Build, Run, Install (the .deb via `just deb`/`just deb-install`, and the bare binary), the shortcuts table transcribed from `key_pressed` (nine rows / 12 bindings), Development, License; the stale ".deb planned" line gone. New `assets/screenshot.png`: portal full-screen shot cropped border-exact on the active-window border — grim is unsupported by COSMIC (no wlr-screencopy) and iced_winit logs `position: None`, so no `-g` geometry exists (the filing entry's capture plan was wrong on that point; Notes correct it). 1913×1640, window-only, `with-info.pdf` open, thumbnails rendered.
+- Review: round 1 CHANGES_REQUIRED — blocking: a 6px wallpaper band around the crop's border (re-cropped border-exact, edge pixels verified border-orange except the rounded corners); nit: "registers … MIME type" overclaimed what make-deb.sh stages (wording fixed to the desktop entry's `MimeType` field + hicolor icons). Round 2: APPROVE, 1 nit (the Notes' menu-row claim; fixed inline).
+- `just check` green (288 lib + 45 ui, fmt + clippy clean). Done summary written; `just task-done` (0.5.0 → 0.5.1) and the commit followed.
+
 ## 2026-12-09 — filed task 154: README.md, the repo's front door (M18)
 - Owner request (2026-12-09): a good-looking README. The existing README is task 140's stub, and its "Install" section is stale (`just deb` has been real since task 139). Filed as `tasks/backlog/154.md` with milestone M18 — every task carries a milestone, none were open.
 - Grounding checked while filing: `packaging/control`'s `Description` is independent of the README (no derivation coupling — make-deb.sh never reads it), so the rewrite is safe; the icon exists (`assets/icons/dev.pablo.provoli.svg`); a clean window-only screenshot is feasible — iced_winit logs the window's position and size ("Window attributes", `vendor/libcosmic/iced/winit/src/lib.rs`), so `grim -g WxH+X+Y` after a fixture launch captures the app alone (no portal, no crop guesswork).
