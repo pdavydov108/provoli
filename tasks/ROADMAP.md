@@ -53,3 +53,4 @@ means the user's own list.
 - M14 — closed 2026-12-08, version 0.1.4 -> 0.2.0
 - M16 — closed 2026-12-09, version 0.2.5 -> 0.3.0
 - M15 — closed 2026-12-09, version 0.3.0 -> 0.4.0
+- M17 — closed 2026-12-09, version 0.4.1 -> 0.5.0
