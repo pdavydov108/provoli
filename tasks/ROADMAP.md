@@ -50,6 +50,7 @@ means the user's own list.
 - **M17 — About** (branch `cosmic-native`): the header's menus gain a third root — Help — carrying "About provoli…": an overlay panel (the properties-popup pattern) listing the app's build facts — version, git branch, commit, build profile — captured at compile time by a new `build.rs`. (task 153)
 - **M18 — README** (branch `cosmic-native`): the repo's front door: a rewritten README.md — what provoli is, a window-only screenshot of the app with a document open, build/run/install incl. the .deb, the shortcuts, the development recipes. (task 154)
 - **M19 — Move-safe stores** (branch `cosmic-native`): the stores' entries carry a content fingerprint — size, first/last 64 KiB, page count — as the document's identity, so relocating or renaming no longer orphans them: a path miss falls back to a fingerprint scan and re-keys the entry; bookmarks re-key on open (task 155), recents re-key on record (task 156), and pre-fingerprint yaml migrates on the next write. (tasks 155–156)
+- **M20 — LLM chat** (branch `cosmic-native`): a chat overlay to ask any OpenAI-compatible LLM — local (Ollama, LM Studio) or hosted — for comments on the document: the client lives behind a small core seam (task 157), the base URL and model in the store and the API key in the OS keyring with a settings dialog (task 158), and a chat panel with a current-page-text toggle (task 159). Streaming and vision are later milestones. (tasks 157–159)
 
 ## Closed milestones
 - M14 — closed 2026-12-08, version 0.1.4 -> 0.2.0
