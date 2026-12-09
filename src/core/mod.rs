@@ -6,6 +6,7 @@
 
 pub mod bookmarks;
 pub mod fingerprint;
+pub mod llm;
 pub mod open;
 pub mod properties;
 pub mod recents;

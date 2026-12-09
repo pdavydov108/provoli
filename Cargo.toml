@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb's `Description:` control field
 # (task 139) is derived from it. `repository`/`homepage` are left
@@ -42,6 +42,22 @@ tracing-subscriber = "0.3"
 # Routes `log` crate records (the platform's logger) into tracing.
 tracing-log = "0.2"
 pdf_oxide = { version = "0.3.78", features = ["rendering"] }
+# The LLM client (task 157, M20): async-openai talks to any
+# OpenAI-compatible API — local (Ollama, LM Studio) or hosted. The
+# `chat-completion` feature is the chat API group; the default
+# `rustls` TLS avoids OpenSSL but pulls the aws-lc C build step
+# (rustls's default provider — cmake + C compiler at build time,
+# statically linked, no new .so at runtime; the pure-rust `ring`
+# alternative would need pinning default-features across the whole
+# rustls stack — both logged in memory/decisions.md). reqwest,
+# hyper, and rustls come with it; tokio, futures, serde_json, zbus
+# were already in the tree.
+async-openai = { version = "0.43", features = ["chat-completion"] }
+# The chat API key's in-memory home (task 157): async-openai holds
+# keys as `SecretString` (zeroized on drop, never Debug-printed),
+# and provoli's settings seam mirrors that. Already in the tree via
+# async-openai; logged in memory/decisions.md.
+secrecy = "0.10"
 rfd = "0.18"
 noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
 # Direct dep for the `#[derive(Serialize, Deserialize)]` on the layout
@@ -56,3 +72,8 @@ serde = { version = "1", features = ["derive"] }
 # a single submodule update: the iced rev is pinned by libcosmic's own
 # gitlink, so there is nothing to keep in lockstep here.
 iced_test = { path = "vendor/libcosmic/iced/test" }
+# Block on the LLM seam's futures in unit tests (task 157): already
+# in the tree via libcosmic/iced and async-openai (futures-executor
+# is compiled through it) — no new crates, the task 062 `serde`
+# precedent.
+futures = "0.3"
