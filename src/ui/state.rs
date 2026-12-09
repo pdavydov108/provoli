@@ -924,10 +924,12 @@ impl App {
 
     /// Record `path` as the most recent file in `file` and refresh the
     /// File menu's list from it (task 102): the core moves it to the
-    /// front, drops duplicates, and keeps only the maximum (5). Called
-    /// on every open.
-    pub fn record_recent(&mut self, file: &Path, path: &Path) {
-        crate::core::recents::add(file, path);
+    /// front, drops duplicates, and keeps only the maximum (5).
+    /// `fingerprint` is the document's content identity (task 156): a
+    /// path miss falls back to a fingerprint scan, so a relocated
+    /// document keeps its recents slot. Called on every open.
+    pub fn record_recent(&mut self, file: &Path, path: &Path, fingerprint: Option<&str>) {
+        crate::core::recents::add(file, path, fingerprint);
         self.recents = crate::core::recents::load(file);
     }
 
@@ -4045,10 +4047,10 @@ mod tests {
     fn record_recent_moves_to_front_and_dedupes() {
         let file = temp_file("front-dedup");
         let mut app = App::new();
-        app.record_recent(&file, Path::new("/tmp/provoli-a.pdf"));
-        app.record_recent(&file, Path::new("/tmp/provoli-b.pdf"));
+        app.record_recent(&file, Path::new("/tmp/provoli-a.pdf"), None);
+        app.record_recent(&file, Path::new("/tmp/provoli-b.pdf"), None);
         // Re-recording a moves it to the front; the rest keep their order.
-        app.record_recent(&file, Path::new("/tmp/provoli-a.pdf"));
+        app.record_recent(&file, Path::new("/tmp/provoli-a.pdf"), None);
         assert_eq!(
             app.recents(),
             [
@@ -4064,7 +4066,7 @@ mod tests {
         let file = temp_file("cap");
         let mut app = App::new();
         for index in 0..7 {
-            app.record_recent(&file, Path::new(&format!("/tmp/provoli-{index}.pdf")));
+            app.record_recent(&file, Path::new(&format!("/tmp/provoli-{index}.pdf")), None);
         }
         // Only the 5 newest survive, newest first.
         assert_eq!(app.recents().len(), 5);
@@ -4079,8 +4081,8 @@ mod tests {
         // launch") reads the same list back, newest first.
         let file = temp_file("persist");
         let mut first_launch = App::new();
-        first_launch.record_recent(&file, Path::new("/tmp/provoli-b.pdf"));
-        first_launch.record_recent(&file, Path::new("/tmp/provoli-a.pdf"));
+        first_launch.record_recent(&file, Path::new("/tmp/provoli-b.pdf"), None);
+        first_launch.record_recent(&file, Path::new("/tmp/provoli-a.pdf"), None);
 
         let mut next_launch = App::new();
         next_launch.load_recents(&file);

@@ -718,16 +718,22 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // same physical file opened via different path strings shares
             // one entry; `document_path` stays raw.
             let key = document_key(&path);
+            // The document's content fingerprint (tasks 155, 156): the
+            // stores' identity for it, so a relocated file keeps its
+            // entries — the recents record and the bookmarks load
+            // below both re-key on it.
+            let fingerprint =
+                core::fingerprint::fingerprint(&path, document.page_count().unwrap_or(0));
             // Record the open in the recent-files list (task 022): the core
             // moves it to the front, drops duplicates, keeps the top 5, and
             // persists it.
-            app.record_recent(&store_file("recents", core::recents::default_file()), &key);
+            app.record_recent(
+                &store_file("recents", core::recents::default_file()),
+                &key,
+                fingerprint.as_deref(),
+            );
             // Load the document's user bookmarks (task 070): the Bookmarks
-            // mode lists them, and its add and × persist here. The
-            // fingerprint (task 155) is the store's identity for the
-            // document, so a relocated file keeps its entries.
-            let fingerprint =
-                core::fingerprint::fingerprint(&path, document.page_count().unwrap_or(0));
+            // mode lists them, and its add and × persist here.
             app.load_user_bookmarks(
                 &store_file("bookmarks", core::user_bookmarks::default_file()),
                 &key,
@@ -1377,12 +1383,18 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
     // The stores are keyed by the canonical path (task 096);
     // `document_path` stays raw.
     let key = document_key(path);
-    app.record_recent(&store_file("recents", core::recents::default_file()), &key);
-    // The document's user bookmarks (task 070): the Bookmarks mode lists
-    // them, and its add and × persist here. The fingerprint (task 155)
-    // is the store's identity for the document, so a relocated file
-    // keeps its entries.
+    // The document's content fingerprint (tasks 155, 156): the stores'
+    // identity for it, so a relocated file keeps its entries — the
+    // recents record and the bookmarks load below both re-key on it.
     let fingerprint = core::fingerprint::fingerprint(path, document.page_count().unwrap_or(0));
+    // Record the open in the recent-files list (task 022).
+    app.record_recent(
+        &store_file("recents", core::recents::default_file()),
+        &key,
+        fingerprint.as_deref(),
+    );
+    // The document's user bookmarks (task 070): the Bookmarks mode lists
+    // them, and its add and × persist here.
     app.load_user_bookmarks(
         &store_file("bookmarks", core::user_bookmarks::default_file()),
         &key,
@@ -2160,7 +2172,7 @@ mod tests {
             "third.pdf",
             "newest.pdf",
         ] {
-            app.record_recent(&file, Path::new(name));
+            app.record_recent(&file, Path::new(name), None);
         }
 
         let menu = header_menu_items(&app);
@@ -2292,8 +2304,8 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&file);
         // Newest first: with-info.pdf ahead of the sample just loaded.
-        core::recents::add(&file, &document_key(&fixture_path("sample.pdf")));
-        core::recents::add(&file, &document_key(&fixture_path("with-info.pdf")));
+        core::recents::add(&file, &document_key(&fixture_path("sample.pdf")), None);
+        core::recents::add(&file, &document_key(&fixture_path("with-info.pdf")), None);
 
         let (mut app, _task) = boot_with(&fixture_path("sample.pdf"));
         app.load_recents(&file);

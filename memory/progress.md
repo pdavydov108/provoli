@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-09 — task 156: move-safe recents (M19)
+- Implemented: recents entries carry the document's content fingerprint (task 155's `core::fingerprint`) as identity: recording an open whose path is absent falls back to a fingerprint scan and re-keys the matched entry, so relocating or renaming keeps the recents slot; a re-record refreshes the fingerprint (self-heals after a re-save); pre-fingerprint yaml (bare path lists) reads through an untagged enum and the next write normalizes the whole list (the owner's 155 decision). `record_recent` passes the fingerprint; both open sites compute it once for both stores.
+- `just check` green: 303 lib (298 + 5 new) + 45 ui, fmt + clippy clean. No UI change, `just visual` N/A.
+- Review: round 1 APPROVE — 0 blocking, 1 nit (the progress entry, added with the wrap-up). Done summary written; `just task-done` (0.5.2 → 0.5.3) and the commit followed. M19's two stores are now both move-safe.
+
 ## 2026-12-09 — filed task 156: move-safe recents (M19)
 - Owner request (2026-12-09): the recents list has task 155's path-key weakness (a relocated document leaves a dead entry), so it gets the same fix — each entry carries the content fingerprint, and recording an open whose path is absent falls back to a fingerprint scan and re-keys the entry. Filed as `tasks/backlog/156.md` in M19, whose ROADMAP line now covers both stores (renamed "Move-safe stores"); 156 depends on 155's `core::fingerprint`.
 - No code touched. `just check` re-verified green on the docs-only tree.
