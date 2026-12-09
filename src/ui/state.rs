@@ -61,6 +61,15 @@ pub struct App {
     /// per-document — `load` preserves the state across the document
     /// swap, like the window layout and the per-document layouts.
     chat: ChatState,
+    /// The chat panel's session state (task 159): the history, the
+    /// input draft, the toggle, the pending send, the error row.
+    /// Session-only; `load` preserves it like `chat`.
+    chat_panel: ChatPanelState,
+    /// The chat's send seam (task 157): the app's one `Arc<dyn
+    /// Backend>`, rebuilt when the settings save changes them, and
+    /// substituted by a canned double under test — no headless test
+    /// touches the network.
+    chat_backend: Arc<dyn crate::core::llm::Backend>,
     /// The document's bookmarks, sorted by page; empty while no document
     /// is loaded or extraction failed.
     bookmarks: Vec<crate::core::bookmarks::Bookmark>,
@@ -457,6 +466,115 @@ impl ChatState {
     }
 }
 
+/// The chat panel's state (task 159): the session's message history,
+/// the input draft, the page-context toggle, the pending send, and the
+/// last failed request's message. Session-only — nothing here is
+/// persisted; `load` preserves it across the document swap like the
+/// chat settings, because the history is the session's, not the
+/// document's.
+#[derive(Default)]
+pub struct ChatPanelState {
+    /// Whether the panel is shown.
+    open: bool,
+    /// The session's messages, oldest first — the user's turns and the
+    /// model's replies, as `core::llm::Message`s.
+    history: Vec<crate::core::llm::Message>,
+    /// The input field's draft.
+    input: String,
+    /// Whether sends attach the current page's extracted text (the
+    /// toggle in the panel).
+    include_page: bool,
+    /// Whether a send is in flight (the seam's future unresolved).
+    pending: bool,
+    /// The last failed request's message, shown as an error row; `None`
+    /// while the last send succeeded or none ran.
+    error: Option<String>,
+}
+
+impl ChatPanelState {
+    /// Whether the panel is shown.
+    pub fn open(&self) -> bool {
+        self.open
+    }
+
+    /// The session's messages, oldest first.
+    pub fn history(&self) -> &[crate::core::llm::Message] {
+        &self.history
+    }
+
+    /// The input field's draft.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// Whether sends attach the current page's text.
+    pub fn include_page(&self) -> bool {
+        self.include_page
+    }
+
+    /// Whether a send is in flight.
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
+    /// The last failed request's message, for the error row.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+/// The production send backend (task 159): holds the chat's settings
+/// and the app's key store, and resolves the API key **per send** —
+/// so a key saved after boot is picked up without a restart, and no
+/// boot or test setup resolves a key (no D-Bus outside a send, which
+/// is a user action). The `Live` client is built per send too: config
+/// construction, no I/O. Tests substitute the seam's canned double
+/// (`App::set_chat_backend`) instead, so no headless test resolves a
+/// key or touches the network.
+struct ResolvingBackend {
+    store: Arc<dyn crate::core::secrets::KeyStore>,
+    settings: crate::core::chat::Settings,
+}
+
+impl ResolvingBackend {
+    fn new(
+        store: Arc<dyn crate::core::secrets::KeyStore>,
+        settings: crate::core::chat::Settings,
+    ) -> Self {
+        Self { store, settings }
+    }
+
+    /// The `Live` settings for one send: the held base URL and model,
+    /// the key resolved from the store (env override first — task
+    /// 158's order).
+    fn llm_settings(&self) -> crate::core::llm::Settings {
+        crate::core::llm::Settings {
+            base_url: self.settings.base_url.clone(),
+            model: self.settings.model.clone(),
+            api_key: crate::core::secrets::resolve(self.store.as_ref()),
+        }
+    }
+}
+
+impl crate::core::llm::Backend for ResolvingBackend {
+    // The seam's return type is `llm::BoxFuture`, a private alias of
+    // the public `Pin<Box<dyn Future<…> + Send + '_>>`; the expansion
+    // is what the trait actually names, so this matches it.
+    fn chat(
+        &self,
+        request: crate::core::llm::Request,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<String, crate::core::llm::LlmError>>
+                + Send
+                + '_,
+        >,
+    > {
+        let live = crate::core::llm::Live::new(&self.llm_settings());
+        Box::pin(async move { live.chat(request).await })
+    }
+}
+
 /// What the left pane shows (task 069).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum LeftMode {
@@ -571,7 +689,12 @@ impl Default for App {
 impl App {
     /// Create the app with no pages loaded and no document.
     pub fn new() -> Self {
-        Self {
+        // The app's one key store (task 158): the dialog's state and
+        // the send backend share it (task 159), so the key the dialog
+        // stores is the key the next send resolves.
+        let key_store: Arc<dyn crate::core::secrets::KeyStore> =
+            Arc::new(crate::core::secrets::KeyringStore::new());
+        let mut app = Self {
             pages: Vec::new(),
             thumbnails: Vec::new(),
             current_page: 0,
@@ -582,6 +705,11 @@ impl App {
             properties: None,
             about_open: false,
             chat: ChatState::default(),
+            chat_panel: ChatPanelState::default(),
+            chat_backend: Arc::new(ResolvingBackend::new(
+                Arc::clone(&key_store),
+                crate::core::chat::Settings::default(),
+            )),
             bookmarks: Vec::new(),
             user_bookmarks: Vec::new(),
             document_fingerprint: None,
@@ -603,7 +731,9 @@ impl App {
             left_width: DEFAULT_LEFT_PANE_WIDTH,
             left_visible: true,
             pane_state: build_pane_state(left_width_ratio(DEFAULT_LEFT_PANE_WIDTH)),
-        }
+        };
+        app.chat.store = key_store;
+        app
     }
 
     /// Store the open document, for text search and bookmarks. A new
@@ -645,12 +775,22 @@ impl App {
         let documents = std::mem::take(&mut self.documents);
         // The chat settings are global, not per-document (task 158):
         // the dialog's state — its store, drafts, and open flag —
-        // survives the document swap like the layouts do.
+        // survives the document swap like the layouts do. So does the
+        // panel's session state and its backend (task 159): the
+        // history is the session's, and the backend the app's one
+        // seam — a test's canned double must survive `open_chosen`'s
+        // load like the fake key store does. The clone is the
+        // preservation, not a borrow-checker crutch: the reset below
+        // drops the field, this holds the one seam across it.
         let chat = std::mem::take(&mut self.chat);
+        let chat_panel = std::mem::take(&mut self.chat_panel);
+        let chat_backend = Arc::clone(&self.chat_backend);
         *self = Self::new();
         self.window_layout = window_layout;
         self.documents = documents;
         self.chat = chat;
+        self.chat_panel = chat_panel;
+        self.chat_backend = chat_backend;
 
         self.document_path = Some(path.to_path_buf());
         // Restore the incoming document's stored layout, then record its live
@@ -767,8 +907,10 @@ impl App {
 
     /// Load the chat settings from `file` (task 158): the store's read
     /// policy (task 149) — a missing or corrupt file loads the default.
+    /// The send backend picks the loaded settings up (task 159).
     pub fn load_chat_settings(&mut self, file: &Path) {
         self.chat.settings = crate::core::chat::load(file);
+        self.refresh_chat_backend();
     }
 
     /// Swap the chat's key store (task 158): the tests inject a fake
@@ -850,6 +992,7 @@ impl App {
             }
         }
         self.chat.settings = settings;
+        self.refresh_chat_backend();
         self.close_chat_settings();
     }
 
@@ -868,6 +1011,118 @@ impl App {
             }
             Err(e) => tracing::warn!(%e, "failed to forget the chat API key"),
         }
+    }
+
+    /// The chat panel's session state (task 159).
+    pub fn chat_panel(&self) -> &ChatPanelState {
+        &self.chat_panel
+    }
+
+    /// Show or hide the chat panel (task 159): the header menu's row.
+    /// Closing keeps the history — the session's, not the panel's.
+    pub fn chat_panel_toggled(&mut self) {
+        self.chat_panel.open = !self.chat_panel.open;
+    }
+
+    /// Hide the chat panel (task 159): the panel's × button.
+    pub fn chat_panel_closed(&mut self) {
+        self.chat_panel.open = false;
+    }
+
+    /// The input field's draft (task 159): the app keeps it, the field
+    /// renders it.
+    pub fn chat_input_changed(&mut self, text: String) {
+        self.chat_panel.input = text;
+    }
+
+    /// Flip the "include current page" toggle (task 159).
+    pub fn chat_include_page_toggled(&mut self) {
+        self.chat_panel.include_page = !self.chat_panel.include_page;
+    }
+
+    /// The request for the user's typed turn (task 159): the history
+    /// plus the turn, and — with the toggle on and a document open —
+    /// the current page's extracted text, snapshotted now so the model
+    /// comments on what the user is looking at. A blank turn sends
+    /// nothing: the return is `None` and no message enters the history.
+    pub fn chat_send_request(&mut self) -> Option<crate::core::llm::Request> {
+        // A send in flight owns the turn: a second send while the
+        // seam's future is unresolved would queue behind it and the
+        // first reply would clear `pending` early — the input stays
+        // usable, the send waits (the Send button disables to match).
+        if self.chat_panel.pending {
+            return None;
+        }
+        let text = self.chat_panel.input.trim().to_owned();
+        if text.is_empty() {
+            return None;
+        }
+        let page_text = if self.chat_panel.include_page {
+            match self.document() {
+                Some(document) => {
+                    match crate::core::search::page_text(&document, self.current_page()) {
+                        Ok(text) => Some(text),
+                        Err(e) => {
+                            tracing::warn!(%e, "page text extraction failed; asking without context");
+                            None
+                        }
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        self.chat_panel.history.push(crate::core::llm::Message {
+            role: crate::core::llm::Role::User,
+            text,
+        });
+        self.chat_panel.input.clear();
+        self.chat_panel.error = None;
+        self.chat_panel.pending = true;
+        Some(crate::core::llm::Request {
+            history: self.chat_panel.history.clone(),
+            page_text,
+        })
+    }
+
+    /// The seam's reply (task 159): the assistant's turn joins the
+    /// history, or the error row shows the failure — the input stays
+    /// usable either way.
+    pub fn chat_reply_arrived(&mut self, result: Result<String, String>) {
+        self.chat_panel.pending = false;
+        match result {
+            Ok(reply) => self.chat_panel.history.push(crate::core::llm::Message {
+                role: crate::core::llm::Role::Assistant,
+                text: reply,
+            }),
+            Err(error) => self.chat_panel.error = Some(error),
+        }
+    }
+
+    /// The app's send seam (task 159): the one `Arc<dyn Backend>` the
+    /// send runs on.
+    pub fn chat_backend(&self) -> Arc<dyn crate::core::llm::Backend> {
+        Arc::clone(&self.chat_backend)
+    }
+
+    /// Swap the send seam (task 159): the tests inject a canned double
+    /// so no headless test touches the network. Call it after
+    /// `load_chat_settings` — the load refreshes the backend from the
+    /// loaded settings and would otherwise overwrite the injection.
+    #[cfg(test)]
+    pub fn set_chat_backend(&mut self, backend: Arc<dyn crate::core::llm::Backend>) {
+        self.chat_backend = backend;
+    }
+
+    /// Point the send backend at the current settings (task 159): the
+    /// production backend resolves the key per send, so this is pure
+    /// bookkeeping — no I/O, safe at boot and in tests.
+    fn refresh_chat_backend(&mut self) {
+        self.chat_backend = Arc::new(ResolvingBackend::new(
+            Arc::clone(&self.chat.store),
+            self.chat.settings.clone(),
+        ));
     }
 
     /// Open or close the search field.
@@ -2165,6 +2420,31 @@ mod tests {
 
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])
+    }
+
+    /// The production send backend resolves the key per send (task
+    /// 159): a key stored after boot shows up in the next send's
+    /// settings — no restart, and no boot-time D-Bus. The resolution
+    /// order itself is `core::secrets`'s tested one; this pins the
+    /// per-send read.
+    #[test]
+    fn the_resolving_backend_resolves_the_key_per_send() {
+        use crate::core::secrets::KeyStore;
+        use secrecy::ExposeSecret;
+
+        if std::env::var("OPENAI_API_KEY").is_ok() {
+            // The env override would win over the store (task 158's
+            // order); the store branch is what this test pins.
+            return;
+        }
+        let store: Arc<dyn KeyStore> = Arc::new(crate::core::secrets::FakeKeyStore::empty());
+        let backend = super::ResolvingBackend::new(
+            Arc::clone(&store),
+            crate::core::chat::Settings::default(),
+        );
+        assert_eq!(backend.llm_settings().api_key.expose_secret(), "");
+        store.set("late-key").expect("the fake store takes the key");
+        assert_eq!(backend.llm_settings().api_key.expose_secret(), "late-key");
     }
 
     /// A recents file in the system temp dir, unique to `test`, never the

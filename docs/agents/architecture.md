@@ -32,7 +32,11 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
   body — task 150), plus the ui-internal split task 124 introduced:
   `left_view`, `main_view`, `menu_bar`, `properties`, `about`,
   `chat_settings` (task 158: the chat's settings dialog — base URL,
-  model, and the API key's state — sharing the popups' chrome); calls core
+  model, and the API key's state — sharing the popups' chrome), and
+  `chat` (task 159: the chat panel — the session's history, the send
+  through the `llm` seam, the page-context toggle — docked over the
+  panes as a non-modal iced `Stack`, so placement stays a view-only
+  change); calls core
 
 ## Libraries
 - libcosmic (the cosmic iced fork) for user interface

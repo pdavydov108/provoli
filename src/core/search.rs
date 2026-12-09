@@ -68,6 +68,24 @@ pub fn search(
         .collect())
 }
 
+/// The page's extracted text (task 159): the spans' text joined with
+/// the searcher's separator rule — one space after a span, unless it
+/// already ends with one, and none after the last — so the chat's page
+/// context (the toggle's snapshot, sent to the model) matches the text
+/// [`search`] searches. An error is only returned if extracting the
+/// page's text fails.
+pub fn page_text(doc: &Document, page: usize) -> Result<String, SearchError> {
+    let spans = doc.pdf().extract_spans(page)?;
+    let mut text = String::new();
+    for (index, span) in spans.iter().enumerate() {
+        text.push_str(&span.text);
+        if index + 1 < spans.len() && !span.text.ends_with(' ') {
+            text.push(' ');
+        }
+    }
+    Ok(text)
+}
+
 /// The matched substring's own box (task 105). pdf_oxide reports the
 /// *containing span's* box (`SearchResult.bbox` — its
 /// `compute_match_bbox` uses the whole span, and its own comment marks
@@ -180,6 +198,21 @@ mod tests {
         let matches = search(&fixture(), "no such string", true).expect("search works");
 
         assert!(matches.is_empty());
+    }
+
+    /// The page text the chat's context toggle snapshots (task 159):
+    /// the fixture's one span per page, verbatim — the join rule adds
+    /// nothing to a single-span page.
+    #[test]
+    fn page_text_returns_the_pages_spans() {
+        assert_eq!(
+            page_text(&fixture(), 0).expect("page extracts"),
+            "Provoli fixture: page one"
+        );
+        assert_eq!(
+            page_text(&fixture(), 1).expect("page extracts"),
+            "Provoli fixture: page two"
+        );
     }
 
     #[test]

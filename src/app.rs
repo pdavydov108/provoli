@@ -166,6 +166,29 @@ pub enum Message {
     /// The user pressed anywhere while the chat settings dialog is
     /// open (task 158) — its backdrop catches the press: close it.
     ChatSettingsClosed,
+    /// The user opened or closed the chat panel (task 159): the header
+    /// menu's row — the panel is the session's chat overlay.
+    ChatPanelToggled,
+    /// The user pressed the chat panel's × (task 159): close it; the
+    /// history survives.
+    ChatPanelClosed,
+    /// The user typed `text` into the chat panel's input field (task
+    /// 159): the app keeps the draft, the field renders it.
+    ChatInput {
+        text: String,
+    },
+    /// The user pressed the chat panel's Send (task 159): the typed
+    /// turn joins the history and the seam's request goes out.
+    ChatSend,
+    /// The user flipped the chat panel's "include current page" toggle
+    /// (task 159).
+    ChatIncludePageToggled,
+    /// The seam's reply to the chat's send (task 159): `Ok` is the
+    /// reply's text, `Err` the displayable failure — the panel shows
+    /// the assistant's turn or the error row.
+    ChatReplyArrived {
+        result: Result<String, String>,
+    },
     /// The user chose a file to open — the picker returned `path`, or they
     /// pressed a recent-files entry: open it, replacing the loaded document.
     FileChosen {
@@ -257,6 +280,9 @@ pub(crate) enum HeaderAction {
     Recent(usize),
     /// The "Document properties…" entry: open the properties popup.
     DocumentProperties,
+    /// The "Chat panel" entry (task 159): open or close the chat
+    /// panel — the session's chat overlay.
+    Chat,
     /// The Help menu's "About provoli…" entry (task 153): open the
     /// build-info panel.
     About,
@@ -274,6 +300,7 @@ impl cosmic::widget::menu::Action for HeaderAction {
             HeaderAction::OpenFile => Message::OpenFile,
             HeaderAction::Recent(index) => Message::RecentOpened { index: *index },
             HeaderAction::DocumentProperties => Message::DocumentProperties,
+            HeaderAction::Chat => Message::ChatPanelToggled,
             HeaderAction::About => Message::About,
             HeaderAction::Zoom(change) => Message::Zoom { change: *change },
         }
@@ -353,6 +380,14 @@ fn header_menu_items(
             HeaderAction::DocumentProperties,
         ));
     }
+    // The chat panel's row (task 159): always present — the panel is
+    // the session's chat, with or without a document.
+    file.push(Item::Divider);
+    file.push(Item::Button(
+        ui::menu_bar::CHAT_PANEL_TEXT.into(),
+        None,
+        HeaderAction::Chat,
+    ));
     // The View menu (task 134): the zoom rows, moved out of the File
     // menu — always present.
     let view = vec![
@@ -1286,6 +1321,55 @@ fn chat_settings_closed(app: &mut ui::App) -> Task<Message> {
     Task::none()
 }
 
+/// The `ChatPanelToggled` arm: open or close the chat panel (task
+/// 159).
+fn chat_panel_toggled(app: &mut ui::App) -> Task<Message> {
+    app.chat_panel_toggled();
+    Task::none()
+}
+
+/// The `ChatPanelClosed` arm: close the chat panel, the history
+/// surviving (task 159).
+fn chat_panel_closed(app: &mut ui::App) -> Task<Message> {
+    app.chat_panel_closed();
+    Task::none()
+}
+
+/// The `ChatInput` arm: the input field's draft (task 159).
+fn chat_input_changed(app: &mut ui::App, text: String) -> Task<Message> {
+    app.chat_input_changed(text);
+    Task::none()
+}
+
+/// The `ChatSend` arm (task 159): the typed turn joins the history and
+/// the seam's request goes out as a background task — the reply lands
+/// as `ChatReplyArrived`. A blank turn sends nothing.
+fn chat_send(app: &mut ui::App) -> Task<Message> {
+    let Some(request) = app.chat_send_request() else {
+        return Task::none();
+    };
+    let backend = app.chat_backend();
+    Task::perform(async move { backend.chat(request).await }, |result| {
+        Message::ChatReplyArrived {
+            result: result.map_err(|e| e.to_string()),
+        }
+    })
+}
+
+/// The `ChatIncludePageToggled` arm: the page-context toggle (task
+/// 159).
+fn chat_include_page_toggled(app: &mut ui::App) -> Task<Message> {
+    app.chat_include_page_toggled();
+    Task::none()
+}
+
+/// The `ChatReplyArrived` arm (task 159): the assistant's turn joins
+/// the history, or the error row shows the failure.
+fn chat_reply_arrived(app: &mut ui::App, result: Result<String, String>) -> Task<Message> {
+    app.chat_reply_arrived(result);
+    Task::none()
+}
+
 /// The `WindowResized` arm: the window's real size is the stored
 /// truth.
 fn window_resized(app: &mut ui::App, size: Size) -> Task<Message> {
@@ -1383,6 +1467,12 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::ChatSettingsSaved => chat_settings_saved(app),
         Message::ChatKeyForgotten => chat_key_forgotten(app),
         Message::ChatSettingsClosed => chat_settings_closed(app),
+        Message::ChatPanelToggled => chat_panel_toggled(app),
+        Message::ChatPanelClosed => chat_panel_closed(app),
+        Message::ChatInput { text } => chat_input_changed(app, text),
+        Message::ChatSend => chat_send(app),
+        Message::ChatIncludePageToggled => chat_include_page_toggled(app),
+        Message::ChatReplyArrived { result } => chat_reply_arrived(app, result),
         Message::FileChosen { path } => open_chosen(app, path),
         Message::RecentOpened { index } => {
             // The menu's action carried the index, not the path (task
@@ -1420,37 +1510,54 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// all other messages come from the background render task or the header
 /// (its menu's [`HeaderAction`]s, its search and jump fields).
 pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
+    // The panes, then — when the chat panel is open (task 159) — the
+    // panel docked over them: an iced `Stack`, so the panel's own
+    // widgets capture their events and everything else falls through
+    // to the document (the user keeps reading while the model
+    // answers). The popups nest above both.
+    let panes: cosmic::Element<'_, Message> = ui::panes_row(
+        app,
+        |offset, viewport_height| Message::Scrolled {
+            pane: ui::Pane::Left,
+            offset,
+            viewport_height,
+        },
+        |page| Message::ThumbnailClicked { page },
+        |mode| Message::LeftModeChanged { mode },
+        || Message::BookmarkAdded,
+        |index| Message::BookmarkRemoved { index },
+        |index| Message::BookmarkClicked { index },
+        |index| Message::BookmarkDoubleClicked { index },
+        |title| Message::BookmarkEditInput { title },
+        || Message::BookmarkEditSubmitted,
+        || Message::BookmarkEditCanceled,
+        |offset, viewport_height| Message::Scrolled {
+            pane: ui::Pane::Main,
+            offset,
+            viewport_height,
+        },
+        |change| Message::Zoom { change },
+        Message::PaneResized,
+    )
+    .into();
+    let body = if app.chat_panel().open() {
+        cosmic::Element::from(cosmic::iced::widget::Stack::with_children(vec![
+            panes,
+            ui::chat::panel(
+                app.chat_panel(),
+                |text| Message::ChatInput { text },
+                || Message::ChatSend,
+                || Message::ChatIncludePageToggled,
+                || Message::ChatSettings,
+                || Message::ChatPanelClosed,
+            ),
+        ]))
+    } else {
+        panes
+    };
     ui::chat_settings::popup(
         ui::properties::popup(
-            ui::about::popup(
-                ui::panes_row(
-                    app,
-                    |offset, viewport_height| Message::Scrolled {
-                        pane: ui::Pane::Left,
-                        offset,
-                        viewport_height,
-                    },
-                    |page| Message::ThumbnailClicked { page },
-                    |mode| Message::LeftModeChanged { mode },
-                    || Message::BookmarkAdded,
-                    |index| Message::BookmarkRemoved { index },
-                    |index| Message::BookmarkClicked { index },
-                    |index| Message::BookmarkDoubleClicked { index },
-                    |title| Message::BookmarkEditInput { title },
-                    || Message::BookmarkEditSubmitted,
-                    || Message::BookmarkEditCanceled,
-                    |offset, viewport_height| Message::Scrolled {
-                        pane: ui::Pane::Main,
-                        offset,
-                        viewport_height,
-                    },
-                    |change| Message::Zoom { change },
-                    Message::PaneResized,
-                )
-                .into(),
-                app.about_open(),
-                || Message::AboutClosed,
-            ),
+            ui::about::popup(body, app.about_open(), || Message::AboutClosed),
             app.properties(),
             || Message::PropertiesClosed,
         ),
@@ -1988,6 +2095,327 @@ mod tests {
         let _ = std::fs::remove_file(&file);
     }
 
+    /// The canned send seam's outcome (task 159): what the backend
+    /// answers the next send with — a reply, or a failure.
+    enum CannedOutcome {
+        /// Answer with this text.
+        Reply(String),
+        /// Fail — the send answers with `LlmError::EmptyReply`, whose
+        /// fixed message the error row shows; a stand-in for any seam
+        /// failure (the `Wire` variant needs a real wire error).
+        Fail,
+    }
+
+    /// A canned send seam (task 159): the `FakeKeyStore` pattern for
+    /// the send side — the chat tests inject it via
+    /// `App::set_chat_backend`, so no headless test touches a network.
+    /// It answers with the prepared outcome and records the requests
+    /// it received, so a test can assert what the send carried.
+    struct CannedBackend {
+        outcome: CannedOutcome,
+        /// The requests received, oldest first: the history and the
+        /// page snapshot, as sent.
+        requests: Mutex<Vec<(Vec<core::llm::Message>, Option<String>)>>,
+    }
+
+    impl CannedBackend {
+        fn new(outcome: CannedOutcome) -> Arc<Self> {
+            Arc::new(Self {
+                outcome,
+                requests: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn requests(&self) -> Vec<(Vec<core::llm::Message>, Option<String>)> {
+            self.requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+    }
+
+    impl core::llm::Backend for CannedBackend {
+        // The seam's return type is `llm::BoxFuture`, a private alias
+        // of the public `Pin<Box<dyn Future<…> + Send + '_>>`; the
+        // expansion is what the trait actually names (the same
+        // spelling `ui::state`'s resolving backend carries).
+        fn chat(
+            &self,
+            request: core::llm::Request,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<String, core::llm::LlmError>> + Send + '_>,
+        > {
+            self.requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((request.history, request.page_text));
+            let outcome = match &self.outcome {
+                CannedOutcome::Reply(text) => Ok(text.clone()),
+                CannedOutcome::Fail => Err(core::llm::LlmError::EmptyReply),
+            };
+            Box::pin(async move { outcome })
+        }
+    }
+
+    /// Drives a `Task` to its first output message (task 159): the
+    /// send arm's `Task::perform` future runs to completion here —
+    /// the canned backend's future resolves at once — and the produced
+    /// message is returned; the callers feed it back through `update`,
+    /// the way the runtime would deliver it.
+    fn drive_task(task: Task<Message>) -> Message {
+        use futures::stream::StreamExt;
+
+        let mut stream =
+            cosmic::iced::runtime::task::into_stream(task).expect("the arm produced a task");
+        futures::executor::block_on(async {
+            while let Some(action) = stream.next().await {
+                if let cosmic::iced::runtime::Action::Output(message) = action {
+                    return message;
+                }
+            }
+            panic!("the task ended without producing a message");
+        })
+    }
+
+    /// The panel opens from the header menu's row and renders (task
+    /// 159): the title, the page-context toggle, and the send action.
+    /// The × closes it; the history's survival across the close is
+    /// its own test below.
+    #[test]
+    fn chat_panel_opens_and_renders() {
+        use iced_test::simulator;
+
+        let mut app = ui::App::new();
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        assert!(app.chat_panel().open());
+
+        {
+            let mut ui = simulator(view(&app));
+            for expected in ["Chat", "include current page", "Send"] {
+                assert!(ui.find(expected).is_ok(), "the panel shows {expected:?}");
+            }
+        }
+
+        let _task = update(&mut app, Message::ChatPanelClosed);
+        assert!(!app.chat_panel().open());
+    }
+
+    /// Closing the panel clears nothing (task 159's in-scope list):
+    /// the history is the session's, not the panel's — a send's turns
+    /// survive the ×, and the reopened panel shows them again.
+    #[test]
+    fn chat_history_survives_closing_the_panel() {
+        use iced_test::simulator;
+
+        let mut app = ui::App::new();
+        let canned = CannedBackend::new(CannedOutcome::Reply("canned reply".to_owned()));
+        let backend = Arc::clone(&canned);
+        app.set_chat_backend(backend);
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "hello".to_owned(),
+            },
+        );
+        let message = drive_task(update(&mut app, Message::ChatSend));
+        let _task = update(&mut app, message);
+        assert_eq!(app.chat_panel().history().len(), 2);
+
+        let _task = update(&mut app, Message::ChatPanelClosed);
+        assert!(!app.chat_panel().open());
+        let _task = update(&mut app, Message::ChatPanelToggled);
+
+        assert_eq!(
+            app.chat_panel().history().len(),
+            2,
+            "the history survives the close and reopen"
+        );
+        {
+            let mut ui = simulator(view(&app));
+            for expected in ["hello", "canned reply"] {
+                assert!(
+                    ui.find(expected).is_ok(),
+                    "the reopened panel shows {expected:?}"
+                );
+            }
+        }
+    }
+
+    /// A second send while one is in flight is ignored (task 159):
+    /// the pending send owns the turn — the arm produces no second
+    /// task, so the first reply is the one that lands (the Send
+    /// button disables to match).
+    #[test]
+    fn chat_send_while_pending_is_ignored() {
+        let mut app = ui::App::new();
+        app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply("one".to_owned())));
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "first".to_owned(),
+            },
+        );
+        // Undriven: the send is in flight (`pending`), as the runtime
+        // holds it between the arm and the reply.
+        let _in_flight = update(&mut app, Message::ChatSend);
+        assert!(app.chat_panel().pending());
+
+        let second = update(&mut app, Message::ChatSend);
+        assert!(cosmic::iced::runtime::task::into_stream(second).is_none());
+        assert_eq!(
+            app.chat_panel().history().len(),
+            1,
+            "the turn is not duplicated"
+        );
+    }
+
+    /// The send runs through the seam as a background task (task
+    /// 159): the typed turn joins the history, the seam's canned
+    /// reply arrives as `ChatReplyArrived` and joins as the
+    /// assistant's turn, the input clears — and the panel renders both
+    /// turns under their role captions. No network: the canned
+    /// backend stands in for the seam.
+    #[test]
+    fn chat_send_runs_the_seam_and_the_reply_joins_the_history() {
+        use iced_test::simulator;
+
+        let mut app = ui::App::new();
+        let canned = CannedBackend::new(CannedOutcome::Reply("canned reply".to_owned()));
+        let backend = Arc::clone(&canned);
+        app.set_chat_backend(backend);
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "hello".to_owned(),
+            },
+        );
+
+        let message = drive_task(update(&mut app, Message::ChatSend));
+        let _task = update(&mut app, message);
+
+        // The user's turn and the model's reply, in order.
+        assert_eq!(
+            app.chat_panel().history(),
+            &[
+                core::llm::Message {
+                    role: core::llm::Role::User,
+                    text: "hello".to_owned(),
+                },
+                core::llm::Message {
+                    role: core::llm::Role::Assistant,
+                    text: "canned reply".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(app.chat_panel().input(), "");
+        assert!(!app.chat_panel().pending());
+        assert_eq!(app.chat_panel().error(), None);
+        // What the seam received: the history as sent, no page context.
+        let requests = canned.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].1, None);
+        assert_eq!(requests[0].0.len(), 1);
+
+        {
+            let mut ui = simulator(view(&app));
+            for expected in ["You", "Assistant", "hello", "canned reply"] {
+                assert!(ui.find(expected).is_ok(), "the panel shows {expected:?}");
+            }
+        }
+    }
+
+    /// A failed send shows the error row and keeps the user's turn
+    /// (task 159): the seam's failure displays in the panel, the
+    /// history keeps what was asked, and the input stays usable.
+    #[test]
+    fn chat_send_failure_shows_the_error_row() {
+        let mut app = ui::App::new();
+        app.set_chat_backend(CannedBackend::new(CannedOutcome::Fail));
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "hello".to_owned(),
+            },
+        );
+        let message = drive_task(update(&mut app, Message::ChatSend));
+        let _task = update(&mut app, message);
+
+        assert!(!app.chat_panel().pending());
+        assert_eq!(app.chat_panel().error(), Some("the model returned no text"));
+        assert_eq!(app.chat_panel().history().len(), 1, "the user's turn stays");
+        // The input stays usable: a new turn types and sends again.
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "again".to_owned(),
+            },
+        );
+        assert_eq!(app.chat_panel().input(), "again");
+    }
+
+    /// A blank turn sends nothing (task 159): the arm produces no
+    /// task and the history stays empty — the send is the user's
+    /// typed turn, nothing else.
+    #[test]
+    fn chat_send_with_blank_input_sends_nothing() {
+        let mut app = ui::App::new();
+        app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply(
+            "unused".to_owned(),
+        )));
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "   ".to_owned(),
+            },
+        );
+        let task = update(&mut app, Message::ChatSend);
+        assert!(cosmic::iced::runtime::task::into_stream(task).is_none());
+        assert!(app.chat_panel().history().is_empty());
+        assert!(!app.chat_panel().pending());
+    }
+
+    /// With the toggle on, the send snapshots the current page's text
+    /// (task 159): the request carries what the user is looking at,
+    /// extracted through the same path the search uses. The panel's
+    /// state and the seam survive the document load like the chat
+    /// settings do (task 158's preservation, extended).
+    #[test]
+    fn chat_send_with_the_toggle_on_carries_the_page_text() -> Result<(), core::open::OpenError> {
+        let mut app = ui::App::new();
+        let canned = CannedBackend::new(CannedOutcome::Reply("noted".to_owned()));
+        let backend = Arc::clone(&canned);
+        app.set_chat_backend(backend);
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let _task = update(&mut app, Message::ChatIncludePageToggled);
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "what is this?".to_owned(),
+            },
+        );
+
+        // The document swaps in under the panel: `load` resets the
+        // state and preserves the panel's and the seam's.
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        app.load(Arc::new(document), Path::new("sample.pdf"));
+        assert!(app.chat_panel().open(), "the panel survives the swap");
+
+        let message = drive_task(update(&mut app, Message::ChatSend));
+        let _task = update(&mut app, message);
+
+        let requests = canned.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].1.as_deref(),
+            Some("Provoli fixture: page one"),
+            "the send carries the current page's text"
+        );
+        Ok(())
+    }
+
     #[test]
     fn boot_with_error_keeps_app_usable() {
         let (app, _task) = boot_with(Path::new("/nonexistent/provoli-test-missing.pdf"));
@@ -2488,8 +2916,9 @@ mod tests {
 
     /// The File menu without a document and without recents (task
     /// 104's re-scope, the widget test's data-level successor):
-    /// "Open file…", "New window" (task 144's order) — nothing else;
-    /// the zoom rows sit in the View menu (task 134).
+    /// "Open file…", "New window" (task 144's order), then the "Chat
+    /// panel" row (task 159) — nothing else; the zoom rows sit in the
+    /// View menu (task 134).
     #[test]
     fn file_menu_without_document_or_recents() {
         use cosmic::widget::menu::Item;
@@ -2506,11 +2935,14 @@ mod tests {
             [
                 Item::Button(open, _, HeaderAction::OpenFile),
                 Item::Button(new, _, HeaderAction::NewWindow),
+                Item::Divider,
+                Item::Button(chat, _, HeaderAction::Chat),
             ] => {
                 assert_eq!(open, ui::menu_bar::OPEN_FILE_TEXT);
                 assert_eq!(new, ui::menu_bar::NEW_WINDOW_TEXT);
+                assert_eq!(chat, ui::menu_bar::CHAT_PANEL_TEXT);
             }
-            _ => panic!("no document, no recents: the open and new-window entries"),
+            _ => panic!("no document, no recents: the open, new-window, and chat entries"),
         }
         assert_view_menu(view);
         assert_help_menu(help);
@@ -2548,6 +2980,8 @@ mod tests {
                 Item::Button(_, _, HeaderAction::NewWindow),
                 Item::Divider,
                 Item::Folder(recents, children),
+                Item::Divider,
+                Item::Button(_, _, HeaderAction::Chat),
             ] => {
                 assert_eq!(recents, ui::menu_bar::RECENTS_TEXT);
                 match children.as_slice() {
@@ -2571,7 +3005,11 @@ mod tests {
                     }
                 }
             }
-            _ => panic!("with recents: the open and new-window entries, the Recents folder"),
+            _ => {
+                panic!(
+                    "with recents: the open and new-window entries, the Recents folder, the chat row"
+                )
+            }
         }
         assert_view_menu(view);
         assert_help_menu(help);
@@ -2602,10 +3040,17 @@ mod tests {
                 Item::Button(_, _, HeaderAction::NewWindow),
                 Item::Divider,
                 Item::Button(properties, _, HeaderAction::DocumentProperties),
+                Item::Divider,
+                Item::Button(chat, _, HeaderAction::Chat),
             ] => {
                 assert_eq!(properties, ui::menu_bar::PROPERTIES_TEXT);
+                assert_eq!(chat, ui::menu_bar::CHAT_PANEL_TEXT);
             }
-            _ => panic!("with a document: the open and new-window entries, the properties row"),
+            _ => {
+                panic!(
+                    "with a document: the open and new-window entries, the properties row, the chat row"
+                )
+            }
         }
         assert_view_menu(view);
         assert_help_menu(help);

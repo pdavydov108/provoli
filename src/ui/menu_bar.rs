@@ -344,6 +344,8 @@ pub const NEW_WINDOW_TEXT: &str = "New window";
 pub const OPEN_FILE_TEXT: &str = "Open file…";
 /// The "Document properties…" entry's text (task 066).
 pub const PROPERTIES_TEXT: &str = "Document properties…";
+/// The chat panel's menu row (task 159).
+pub const CHAT_PANEL_TEXT: &str = "Chat panel";
 /// The "About provoli…" entry's text (task 153), the Help menu's row.
 /// The ellipsis: the action opens a panel — like "Open file…" and
 /// "Document properties…", unlike the immediately-completing
