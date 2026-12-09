@@ -56,6 +56,11 @@ pub struct App {
     /// build-info panel is shown. `load` wipes it with the rest of the
     /// state.
     about_open: bool,
+    /// The chat settings dialog's state (task 158): the open flag, the
+    /// drafts, and the key store. The settings are global, not
+    /// per-document — `load` preserves the state across the document
+    /// swap, like the window layout and the per-document layouts.
+    chat: ChatState,
     /// The document's bookmarks, sorted by page; empty while no document
     /// is loaded or extraction failed.
     bookmarks: Vec<crate::core::bookmarks::Bookmark>,
@@ -364,6 +369,94 @@ impl SearchState {
     }
 }
 
+/// The chat settings dialog's state (task 158): the open flag, the
+/// typed drafts, and the key store's facts as probed when the dialog
+/// opened. The key store travels with the state — the app's one
+/// `Arc<dyn KeyStore>`; tests swap in a fake, so no headless test
+/// touches D-Bus.
+///
+/// The default is the dialog closed, the drafts empty, and the real
+/// keyring store — constructing it touches nothing (the platform
+/// store initializes lazily, on first use).
+pub struct ChatState {
+    /// The API key's store: the real keyring in production, a fake
+    /// under test (`core::secrets::FakeKeyStore`).
+    store: Arc<dyn crate::core::secrets::KeyStore>,
+    /// Whether the dialog is open.
+    open: bool,
+    /// The saved settings — the dialog's pre-fill source, and what the
+    /// chat asks with (task 159).
+    settings: crate::core::chat::Settings,
+    /// The base URL field's draft.
+    base_url_draft: String,
+    /// The model field's draft.
+    model_draft: String,
+    /// The key field's draft — blank keeps the stored key; the field
+    /// never pre-fills it (the key stays in its zeroizing home).
+    key_draft: String,
+    /// Whether the key store holds a key (probed when the dialog
+    /// opened).
+    key_stored: bool,
+    /// Whether the platform keyring is reachable at all (probed when
+    /// the dialog opened): `false` disables the key fields and the
+    /// dialog says so (task 158's graceful state).
+    keyring_available: bool,
+}
+
+impl Default for ChatState {
+    fn default() -> Self {
+        Self {
+            store: Arc::new(crate::core::secrets::KeyringStore::new()),
+            open: false,
+            settings: crate::core::chat::Settings::default(),
+            base_url_draft: String::new(),
+            model_draft: String::new(),
+            key_draft: String::new(),
+            key_stored: false,
+            keyring_available: false,
+        }
+    }
+}
+
+impl ChatState {
+    /// Whether the dialog is open.
+    pub fn open(&self) -> bool {
+        self.open
+    }
+
+    /// The saved settings (task 158).
+    pub fn settings(&self) -> &crate::core::chat::Settings {
+        &self.settings
+    }
+
+    /// The base URL field's draft.
+    pub fn base_url_draft(&self) -> &str {
+        &self.base_url_draft
+    }
+
+    /// The model field's draft.
+    pub fn model_draft(&self) -> &str {
+        &self.model_draft
+    }
+
+    /// The key field's draft.
+    pub fn key_draft(&self) -> &str {
+        &self.key_draft
+    }
+
+    /// Whether the key store holds a key (probed when the dialog
+    /// opened).
+    pub fn key_stored(&self) -> bool {
+        self.key_stored
+    }
+
+    /// Whether the platform keyring is reachable at all (probed when
+    /// the dialog opened).
+    pub fn keyring_available(&self) -> bool {
+        self.keyring_available
+    }
+}
+
 /// What the left pane shows (task 069).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum LeftMode {
@@ -488,6 +581,7 @@ impl App {
             document: None,
             properties: None,
             about_open: false,
+            chat: ChatState::default(),
             bookmarks: Vec::new(),
             user_bookmarks: Vec::new(),
             document_fingerprint: None,
@@ -549,9 +643,14 @@ impl App {
         // unconditionally at the end of the load.
         let window_layout = self.window_layout;
         let documents = std::mem::take(&mut self.documents);
+        // The chat settings are global, not per-document (task 158):
+        // the dialog's state — its store, drafts, and open flag —
+        // survives the document swap like the layouts do.
+        let chat = std::mem::take(&mut self.chat);
         *self = Self::new();
         self.window_layout = window_layout;
         self.documents = documents;
+        self.chat = chat;
 
         self.document_path = Some(path.to_path_buf());
         // Restore the incoming document's stored layout, then record its live
@@ -659,6 +758,116 @@ impl App {
     /// Close the About panel (task 153).
     pub fn close_about(&mut self) {
         self.about_open = false;
+    }
+
+    /// The chat settings dialog's state (task 158).
+    pub fn chat(&self) -> &ChatState {
+        &self.chat
+    }
+
+    /// Load the chat settings from `file` (task 158): the store's read
+    /// policy (task 149) — a missing or corrupt file loads the default.
+    pub fn load_chat_settings(&mut self, file: &Path) {
+        self.chat.settings = crate::core::chat::load(file);
+    }
+
+    /// Swap the chat's key store (task 158): the tests inject a fake
+    /// (`core::secrets::FakeKeyStore`) so no headless test touches
+    /// D-Bus. Production never calls this — `App::new`'s real
+    /// keyring store is the only one.
+    #[cfg(test)]
+    pub fn set_chat_key_store(&mut self, store: Arc<dyn crate::core::secrets::KeyStore>) {
+        self.chat.store = store;
+    }
+
+    /// Open the chat settings dialog (task 158): pre-fill the drafts
+    /// from the saved settings, probe the key store's facts, and show
+    /// the panel. The key field stays blank — the stored key never
+    /// leaves its zeroizing home; blank-on-save keeps it.
+    ///
+    /// The probe is a synchronous keyring call — a local D-Bus
+    /// round-trip, milliseconds; opening a document does far more
+    /// work on this thread (the file read and parse), so the dialog's
+    /// probe follows the app's established shape.
+    pub fn open_chat_settings(&mut self) {
+        self.chat.base_url_draft = self.chat.settings.base_url.clone();
+        self.chat.model_draft = self.chat.settings.model.clone();
+        self.chat.key_draft.clear();
+        self.chat.keyring_available = self.chat.store.available();
+        // The stored key's presence — never its value: the fact drives
+        // the status line and the Forget button, the key stays put.
+        self.chat.key_stored = matches!(self.chat.store.get(), Ok(Some(_)));
+        self.chat.open = true;
+    }
+
+    /// Close the chat settings dialog (task 158), clearing the drafts:
+    /// the next open pre-fills from the saved settings.
+    pub fn close_chat_settings(&mut self) {
+        self.chat.open = false;
+        self.chat.base_url_draft.clear();
+        self.chat.model_draft.clear();
+        self.chat.key_draft.clear();
+    }
+
+    /// The base URL field's draft (task 158): the app keeps it, the
+    /// field renders it.
+    pub fn chat_base_url_changed(&mut self, text: String) {
+        self.chat.base_url_draft = text;
+    }
+
+    /// The model field's draft (task 158).
+    pub fn chat_model_changed(&mut self, text: String) {
+        self.chat.model_draft = text;
+    }
+
+    /// The key field's draft (task 158): blank keeps the stored key.
+    pub fn chat_key_changed(&mut self, text: String) {
+        self.chat.key_draft = text;
+    }
+
+    /// Save the chat settings (task 158): commit the drafts (trimmed)
+    /// as the settings and persist them to `file` — the yaml never
+    /// carries the key. A typed key goes to the key store, replacing
+    /// the stored one; a blank key keeps it. The dialog closes either
+    /// way: a key-store failure is logged (the settings themselves
+    /// are saved), and the chat re-resolves the key at send time
+    /// (task 159), so a failed store surfaces as the chat's own error
+    /// state, not a stuck dialog.
+    pub fn save_chat_settings(&mut self, file: &Path) {
+        let settings = crate::core::chat::Settings {
+            base_url: self.chat.base_url_draft.trim().to_owned(),
+            model: self.chat.model_draft.trim().to_owned(),
+        };
+        crate::core::chat::save(file, &settings);
+        let key = self.chat.key_draft.trim();
+        if !key.is_empty() {
+            if self.chat.store.available() {
+                if let Err(e) = self.chat.store.set(key) {
+                    tracing::warn!(%e, "failed to store the chat API key");
+                }
+            } else {
+                tracing::warn!("the key store is unavailable; the typed key was not stored");
+            }
+        }
+        self.chat.settings = settings;
+        self.close_chat_settings();
+    }
+
+    /// Forget the stored API key (task 158): remove it from the key
+    /// store and refresh the dialog's fact; the dialog stays open —
+    /// the user may still save the URL and the model. A store failure
+    /// is logged and leaves the fact as it was.
+    pub fn forget_chat_key(&mut self) {
+        if !self.chat.keyring_available {
+            return;
+        }
+        match self.chat.store.delete() {
+            Ok(()) => {
+                self.chat.key_stored = false;
+                self.chat.key_draft.clear();
+            }
+            Err(e) => tracing::warn!(%e, "failed to forget the chat API key"),
+        }
     }
 
     /// Open or close the search field.

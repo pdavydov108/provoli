@@ -15,9 +15,11 @@
 //! report it a second time.
 //!
 //! The overlay wrapper ([`Popup`]), the backdrop ([`popup_backdrop`]),
-//! and the panel chrome ([`panel_chrome`]) are `pub(super)`: the About
-//! panel (task 153, `super::about`) builds through the same three, so
-//! the two popups share the close paths and read alike.
+//! and the panel chrome ([`panel_chrome`], [`panel_chrome_body`]) are
+//! `pub(super)`: the About panel (task 153, `super::about`) and the
+//! chat settings dialog (task 158, `super::chat_settings`) build
+//! through the same pieces, so the three popups share the close paths
+//! and read alike.
 
 use cosmic::Element;
 use cosmic::iced::advanced::widget::Operation;
@@ -359,6 +361,25 @@ pub(super) fn panel_chrome<'a, M: 'a + Clone>(
     close: M,
     rows: Vec<(String, String)>,
 ) -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
+    let mut column = Column::new().spacing(row_spacing());
+    for (label, value) in rows {
+        column = column.push(field(label, value));
+    }
+    panel_chrome_body(title, close_tooltip, close, column)
+}
+
+/// The chrome around `body` (task 158): the title and `×` header, the
+/// gap, then the body — the container's padding, width, and class.
+/// The document-properties and About panels build through
+/// [`panel_chrome`]'s label/value rows; the chat settings dialog
+/// (task 158) brings its own editable body, and shares the chrome so
+/// the three popups read alike.
+pub(super) fn panel_chrome_body<'a, M: 'a + Clone>(
+    title: &'a str,
+    close_tooltip: &'a str,
+    close: M,
+    body: Column<'a, M, cosmic::Theme, cosmic::Renderer>,
+) -> Container<'a, M, cosmic::Theme, cosmic::Renderer> {
     // The header: the title on the left, the close button on the right.
     // The button's press is the primary close; the backdrop's press (the
     // panel's parent mouse area) is the secondary path.
@@ -374,16 +395,12 @@ pub(super) fn panel_chrome<'a, M: 'a + Clone>(
             text(close_tooltip),
             Position::Top,
         ));
-    let mut column = Column::new().spacing(row_spacing());
-    for (label, value) in rows {
-        column = column.push(field(label, value));
-    }
-    // The header, then the rows: the header's own gap separates it from
-    // the first row, the rows keep their `row_spacing()` between them.
+    // The header, then the body: the header's own gap separates it from
+    // the first row, the body keeps its own spacing within.
     let content = Column::new()
         .push(header)
         .push(Space::new().height(header_spacing()))
-        .push(column);
+        .push(body);
     Container::new(content)
         .padding(panel_padding())
         .width(Length::Fixed(PANEL_WIDTH))
@@ -487,12 +504,14 @@ fn panel_padding() -> f32 {
 /// reads as floating above it.
 const PANEL_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
 /// A row's label width: enough for "File size" at the label size.
-const LABEL_WIDTH: f32 = 90.0;
-/// A row's label text size.
-const LABEL_SIZE: f32 = 14.0;
+/// Shared with the chat settings dialog's field rows (task 158), so
+/// the panels' label columns line up alike.
+pub(super) const LABEL_WIDTH: f32 = 90.0;
+/// A row's label text size (shared, task 158).
+pub(super) const LABEL_SIZE: f32 = 14.0;
 /// A row's spacing (task 098): the theme's `space_xxxs` — the
-/// density's smallest gap.
-fn row_spacing() -> f32 {
+/// density's smallest gap (shared, task 158).
+pub(super) fn row_spacing() -> f32 {
     cosmic::theme::spacing().space_xxxs as f32
 }
 

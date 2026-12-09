@@ -1,10 +1,12 @@
 //! The app's core: pdf processing (bookmarks, open, properties,
 //! render, search) plus app persistence (recents, state,
-//! user_bookmarks), separated from the UI.
+//! user_bookmarks, the chat's settings), the LLM seam (llm) and the
+//! API key's store (secrets), separated from the UI.
 //!
 //! The core never references UI types; the UI calls core functions.
 
 pub mod bookmarks;
+pub mod chat;
 pub mod fingerprint;
 pub mod llm;
 pub mod open;
@@ -12,6 +14,7 @@ pub mod properties;
 pub mod recents;
 pub mod render;
 pub mod search;
+pub mod secrets;
 pub mod state;
 pub mod user_bookmarks;
 

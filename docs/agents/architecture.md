@@ -17,15 +17,22 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
   document's content fingerprint (`fingerprint`, task 155): size,
   the first and last 64 KiB, and the page count folded into a stable
   identity, so a bookmark entry survives moving or renaming the file,
-  and the LLM client (`llm`, task 157): any OpenAI-compatible
+  the chat's settings (`chat`, task 158: the base URL and the model,
+  persisted as `chat.yaml` on the same `store` mechanics — never the
+  API key), the LLM client (`llm`, task 157): any OpenAI-compatible
   endpoint behind the `Backend` seam — the async-openai wire types
   stay inside the module, the UI sees only messages, requests, and
-  displayable errors;
+  displayable errors — and the API key's store (`secrets`, task 158):
+  the OS keyring behind the `KeyStore` seam (tests substitute a fake,
+  so no headless test touches D-Bus), with the resolution order an
+  `OPENAI_API_KEY` env override, then the keyring, then no key;
   no UI types. (The COSMIC DE theme reading it carried — `cosmic` — was deleted by task 101: the theme is libcosmic's own.)
 - `src/ui` — the app state (`state`) and the window's layout
   (`view`, whose `panes_row` reads an `App` and builds the whole
   body — task 150), plus the ui-internal split task 124 introduced:
-  `left_view`, `main_view`, `menu_bar`, `properties`, `about`; calls core
+  `left_view`, `main_view`, `menu_bar`, `properties`, `about`,
+  `chat_settings` (task 158: the chat's settings dialog — base URL,
+  model, and the API key's state — sharing the popups' chrome); calls core
 
 ## Libraries
 - libcosmic (the cosmic iced fork) for user interface

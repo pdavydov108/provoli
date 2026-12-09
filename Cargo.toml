@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb's `Description:` control field
 # (task 139) is derived from it. `repository`/`homepage` are left
@@ -58,6 +58,12 @@ async-openai = { version = "0.43", features = ["chat-completion"] }
 # and provoli's settings seam mirrors that. Already in the tree via
 # async-openai; logged in memory/decisions.md.
 secrecy = "0.10"
+# The API key's user-facing store (task 158): the OS keyring. The
+# default `v1` feature selects the platform stores; on Linux that is
+# `zbus-secret-service-keyring-store` (Secret Service over zbus —
+# already in the tree via libcosmic — with pure-Rust crypto), so no
+# C build step and no dbus C library. Logged in memory/decisions.md.
+keyring = "4.2"
 rfd = "0.18"
 noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
 # Direct dep for the `#[derive(Serialize, Deserialize)]` on the layout

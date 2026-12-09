@@ -138,6 +138,34 @@ pub enum Message {
     /// The user pressed anywhere while the About panel is open (task
     /// 153) — its backdrop catches the press: close it.
     AboutClosed,
+    /// The user opened the chat settings dialog (task 158): the chat
+    /// panel's entry point (task 159 hangs off it) reports it — the
+    /// dialog edits the base URL, the model, and the API key's store.
+    ChatSettings,
+    /// The user typed `text` into the chat settings dialog's base URL
+    /// field (task 158): the app keeps the draft, the field renders it.
+    ChatBaseUrlChanged {
+        text: String,
+    },
+    /// The user typed `text` into the chat settings dialog's model
+    /// field (task 158).
+    ChatModelChanged {
+        text: String,
+    },
+    /// The user typed `text` into the chat settings dialog's key field
+    /// (task 158): blank keeps the stored key.
+    ChatKeyChanged {
+        text: String,
+    },
+    /// The user pressed the chat settings dialog's Save (task 158):
+    /// commit the settings, store a typed key, close.
+    ChatSettingsSaved,
+    /// The user pressed the chat settings dialog's Forget key (task
+    /// 158): remove the stored key; the dialog stays open.
+    ChatKeyForgotten,
+    /// The user pressed anywhere while the chat settings dialog is
+    /// open (task 158) — its backdrop catches the press: close it.
+    ChatSettingsClosed,
     /// The user chose a file to open — the picker returned `path`, or they
     /// pressed a recent-files entry: open it, replacing the loaded document.
     FileChosen {
@@ -554,11 +582,13 @@ impl cosmic::Application for App {
 }
 
 /// The app with no document: the recent-files list loaded for display, the
-/// layout state loaded, and the file menu's "Open file…" entry the way in.
+/// layout state loaded, the chat settings loaded, and the file menu's
+/// "Open file…" entry the way in.
 fn empty_app() -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
     app.load_recents(&store_file("recents", core::recents::default_file()));
     app.load_state(&store_file("state", core::state::default_file()));
+    app.load_chat_settings(&store_file("chat", core::chat::default_file()));
     (app, Task::none())
 }
 
@@ -578,9 +608,10 @@ pub fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
 /// startup loads the list for display; state, task 063 — startup
 /// loads it, layout changes are saved into it, debounced; bookmarks,
 /// task 070 — every open loads its list, the Bookmarks mode's add and
-/// × write into it): the user's default file in production, a
-/// per-process temp file under test (tests must not touch the real
-/// `$HOME`).
+/// × write into it; chat, task 158 — startup loads it, the settings
+/// dialog's Save writes into it): the user's default file in
+/// production, a per-process temp file under test (tests must not
+/// touch the real `$HOME`).
 fn store_file(name: &str, default: PathBuf) -> PathBuf {
     if cfg!(test) {
         std::env::temp_dir().join(format!("provoli-{name}-{}.yaml", std::process::id()))
@@ -1207,6 +1238,54 @@ fn about_closed(app: &mut ui::App) -> Task<Message> {
     Task::none()
 }
 
+/// The `ChatSettings` arm: open the chat settings dialog (task 158).
+/// The entry point is the chat panel's (task 159 hangs off it); the
+/// dialog and its state are task 158's.
+fn chat_settings_opened(app: &mut ui::App) -> Task<Message> {
+    app.open_chat_settings();
+    Task::none()
+}
+
+/// The `ChatBaseUrlChanged` arm: the base URL field's draft (task
+/// 158).
+fn chat_base_url_changed(app: &mut ui::App, text: String) -> Task<Message> {
+    app.chat_base_url_changed(text);
+    Task::none()
+}
+
+/// The `ChatModelChanged` arm: the model field's draft (task 158).
+fn chat_model_changed(app: &mut ui::App, text: String) -> Task<Message> {
+    app.chat_model_changed(text);
+    Task::none()
+}
+
+/// The `ChatKeyChanged` arm: the key field's draft (task 158).
+fn chat_key_changed(app: &mut ui::App, text: String) -> Task<Message> {
+    app.chat_key_changed(text);
+    Task::none()
+}
+
+/// The `ChatSettingsSaved` arm: commit the settings, store a typed
+/// key, close (task 158).
+fn chat_settings_saved(app: &mut ui::App) -> Task<Message> {
+    app.save_chat_settings(&store_file("chat", core::chat::default_file()));
+    Task::none()
+}
+
+/// The `ChatKeyForgotten` arm: remove the stored key; the dialog
+/// stays open (task 158).
+fn chat_key_forgotten(app: &mut ui::App) -> Task<Message> {
+    app.forget_chat_key();
+    Task::none()
+}
+
+/// The `ChatSettingsClosed` arm: close the chat settings dialog,
+/// clearing the drafts (task 158).
+fn chat_settings_closed(app: &mut ui::App) -> Task<Message> {
+    app.close_chat_settings();
+    Task::none()
+}
+
 /// The `WindowResized` arm: the window's real size is the stored
 /// truth.
 fn window_resized(app: &mut ui::App, size: Size) -> Task<Message> {
@@ -1297,6 +1376,13 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::PropertiesClosed => properties_closed(app),
         Message::About => about_opened(app),
         Message::AboutClosed => about_closed(app),
+        Message::ChatSettings => chat_settings_opened(app),
+        Message::ChatBaseUrlChanged { text } => chat_base_url_changed(app, text),
+        Message::ChatModelChanged { text } => chat_model_changed(app, text),
+        Message::ChatKeyChanged { text } => chat_key_changed(app, text),
+        Message::ChatSettingsSaved => chat_settings_saved(app),
+        Message::ChatKeyForgotten => chat_key_forgotten(app),
+        Message::ChatSettingsClosed => chat_settings_closed(app),
         Message::FileChosen { path } => open_chosen(app, path),
         Message::RecentOpened { index } => {
             // The menu's action carried the index, not the path (task
@@ -1328,43 +1414,53 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// double the app times into the row's rename, task 094), and the editing
 /// row's field — its typed title, Enter (save) and Esc (cancel) (task
 /// 094) — the left pane's mode tabs (task 069), and the main pane's
-/// zoom; the properties popup's backdrop (task 066) and the About
-/// panel's backdrop (task 153) report their closes;
+/// zoom; the properties popup's backdrop (task 066), the About panel's
+/// backdrop (task 153), and the chat settings dialog's backdrop (task
+/// 158) report their closes;
 /// all other messages come from the background render task or the header
 /// (its menu's [`HeaderAction`]s, its search and jump fields).
 pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
-    ui::properties::popup(
-        ui::about::popup(
-            ui::panes_row(
-                app,
-                |offset, viewport_height| Message::Scrolled {
-                    pane: ui::Pane::Left,
-                    offset,
-                    viewport_height,
-                },
-                |page| Message::ThumbnailClicked { page },
-                |mode| Message::LeftModeChanged { mode },
-                || Message::BookmarkAdded,
-                |index| Message::BookmarkRemoved { index },
-                |index| Message::BookmarkClicked { index },
-                |index| Message::BookmarkDoubleClicked { index },
-                |title| Message::BookmarkEditInput { title },
-                || Message::BookmarkEditSubmitted,
-                || Message::BookmarkEditCanceled,
-                |offset, viewport_height| Message::Scrolled {
-                    pane: ui::Pane::Main,
-                    offset,
-                    viewport_height,
-                },
-                |change| Message::Zoom { change },
-                Message::PaneResized,
-            )
-            .into(),
-            app.about_open(),
-            || Message::AboutClosed,
+    ui::chat_settings::popup(
+        ui::properties::popup(
+            ui::about::popup(
+                ui::panes_row(
+                    app,
+                    |offset, viewport_height| Message::Scrolled {
+                        pane: ui::Pane::Left,
+                        offset,
+                        viewport_height,
+                    },
+                    |page| Message::ThumbnailClicked { page },
+                    |mode| Message::LeftModeChanged { mode },
+                    || Message::BookmarkAdded,
+                    |index| Message::BookmarkRemoved { index },
+                    |index| Message::BookmarkClicked { index },
+                    |index| Message::BookmarkDoubleClicked { index },
+                    |title| Message::BookmarkEditInput { title },
+                    || Message::BookmarkEditSubmitted,
+                    || Message::BookmarkEditCanceled,
+                    |offset, viewport_height| Message::Scrolled {
+                        pane: ui::Pane::Main,
+                        offset,
+                        viewport_height,
+                    },
+                    |change| Message::Zoom { change },
+                    Message::PaneResized,
+                )
+                .into(),
+                app.about_open(),
+                || Message::AboutClosed,
+            ),
+            app.properties(),
+            || Message::PropertiesClosed,
         ),
-        app.properties(),
-        || Message::PropertiesClosed,
+        app.chat(),
+        |text| Message::ChatBaseUrlChanged { text },
+        |text| Message::ChatModelChanged { text },
+        |text| Message::ChatKeyChanged { text },
+        || Message::ChatSettingsSaved,
+        || Message::ChatKeyForgotten,
+        || Message::ChatSettingsClosed,
     )
 }
 
@@ -1379,6 +1475,9 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
     // Load the state before `load`, so its `documents` map is populated when
     // `load` restores this document's stored zoom (task 063).
     app.load_state(&store_file("state", core::state::default_file()));
+    // The chat settings (task 158): global, not per-document — `load`
+    // preserves them across the reset like the layouts.
+    app.load_chat_settings(&store_file("chat", core::chat::default_file()));
     app.load(Arc::clone(&document), path);
     // The stores are keyed by the canonical path (task 096);
     // `document_path` stays raw.
@@ -1519,6 +1618,29 @@ mod tests {
     /// each sees a stable file.
     static BOOKMARK_STORE_LOCK: Mutex<()> = Mutex::new(());
 
+    /// The chat settings store file is shared between the parallel lib
+    /// tests like the bookmark store's (the `store_file` convention):
+    /// the chat dialog tests serialize on this lock and own the file's
+    /// lifecycle (the `BOOKMARK_STORE_LOCK` precedent), so each sees a
+    /// stable file.
+    static CHAT_STORE_LOCK: Mutex<()> = Mutex::new(());
+
+    /// The shared chat settings file the save arm writes (task 158):
+    /// the `store_file` convention's per-process temp file.
+    fn chat_store_file() -> PathBuf {
+        store_file("chat", core::chat::default_file())
+    }
+
+    /// A chat settings file unique to `test`, never the shared one —
+    /// removed first (a leftover from a crashed run) and after the
+    /// test (the `store.rs` pattern).
+    fn chat_file(test: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("provoli-chat-{test}-{}.yaml", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
     fn dummy_page() -> Handle {
         Handle::from_rgba(2, 2, vec![255u8; 16])
     }
@@ -1624,6 +1746,246 @@ mod tests {
         ] {
             assert!(ui.find(value).is_err(), "no {value:?} without /Info");
         }
+    }
+
+    /// The chat settings dialog opens with the saved settings and the
+    /// key store's facts (task 158): the drafts pre-fill from the
+    /// settings, the key field stays blank (the stored key never
+    /// leaves its zeroizing home), and the panel renders — title,
+    /// field labels, the key's status line, and the actions. The key
+    /// store is the test's fake: no headless test touches D-Bus.
+    #[test]
+    fn chat_settings_dialog_opens_with_the_saved_settings() {
+        use iced_test::simulator;
+
+        let _guard = CHAT_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let file = chat_file("open");
+        core::chat::save(
+            &file,
+            &core::chat::Settings {
+                base_url: "http://example:9999/v1".to_owned(),
+                model: "test-model".to_owned(),
+            },
+        );
+        let mut app = ui::App::new();
+        let store = Arc::new(core::secrets::FakeKeyStore::with_key("stored-key"));
+        app.set_chat_key_store(store);
+        app.load_chat_settings(&file);
+        let _task = update(&mut app, Message::ChatSettings);
+
+        assert!(app.chat().open());
+        assert_eq!(app.chat().base_url_draft(), "http://example:9999/v1");
+        assert_eq!(app.chat().model_draft(), "test-model");
+        assert!(app.chat().keyring_available());
+        assert!(app.chat().key_stored());
+        // The key field never pre-fills: blank keeps the stored key.
+        assert_eq!(app.chat().key_draft(), "");
+
+        let mut ui = simulator(view(&app));
+        for expected in [
+            "Chat settings",
+            "Base URL",
+            "Model",
+            "API key",
+            ui::chat_settings::KEY_STATUS_STORED,
+            "Save",
+            "Forget key",
+        ] {
+            assert!(ui.find(expected).is_ok(), "the panel shows {expected:?}");
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// The dialog's Save commits the drafts (trimmed) as the settings,
+    /// persists them — the key never in the yaml — stores a typed key
+    /// in the key store, and closes (task 158).
+    #[test]
+    fn chat_settings_save_commits_and_stores_a_typed_key() {
+        let _guard = CHAT_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = chat_store_file();
+        let _ = std::fs::remove_file(&shared);
+        let mut app = ui::App::new();
+        let store = Arc::new(core::secrets::FakeKeyStore::empty());
+        let key_store: Arc<dyn core::secrets::KeyStore> = store.clone();
+        app.set_chat_key_store(key_store);
+        app.load_chat_settings(&shared);
+        let _task = update(&mut app, Message::ChatSettings);
+        let _task = update(
+            &mut app,
+            Message::ChatBaseUrlChanged {
+                text: " http://localhost:9999/v1 ".to_owned(),
+            },
+        );
+        let _task = update(
+            &mut app,
+            Message::ChatModelChanged {
+                text: "mistral".to_owned(),
+            },
+        );
+        let _task = update(
+            &mut app,
+            Message::ChatKeyChanged {
+                text: "sk-typed-key".to_owned(),
+            },
+        );
+        let _task = update(&mut app, Message::ChatSettingsSaved);
+
+        // Committed and trimmed; the dialog closed.
+        assert_eq!(app.chat().settings().base_url, "http://localhost:9999/v1");
+        assert_eq!(app.chat().settings().model, "mistral");
+        assert!(!app.chat().open());
+        // Persisted — and the key never in the yaml (task 158's
+        // acceptance: write a key, read the file back, assert its
+        // absence).
+        assert_eq!(core::chat::load(&shared), *app.chat().settings());
+        let text = std::fs::read_to_string(&shared).expect("the yaml was written");
+        assert!(
+            !text.contains("sk-typed-key"),
+            "the key leaked into the yaml: {text}"
+        );
+        assert!(text.contains("localhost"), "{text}");
+        // The key went to the store, replacing nothing.
+        assert_eq!(store.set_keys(), vec!["sk-typed-key"]);
+        assert_eq!(store.stored().as_deref(), Some("sk-typed-key"));
+        let _ = std::fs::remove_file(&shared);
+    }
+
+    /// A blank key field keeps the stored key (task 158): the save
+    /// commits the settings without touching the store's key.
+    #[test]
+    fn a_blank_key_keeps_the_stored_one() {
+        let _guard = CHAT_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = chat_store_file();
+        let _ = std::fs::remove_file(&shared);
+        let mut app = ui::App::new();
+        let store = Arc::new(core::secrets::FakeKeyStore::with_key("stored-key"));
+        let key_store: Arc<dyn core::secrets::KeyStore> = store.clone();
+        app.set_chat_key_store(key_store);
+        app.load_chat_settings(&shared);
+        let _task = update(&mut app, Message::ChatSettings);
+        let _task = update(
+            &mut app,
+            Message::ChatKeyChanged {
+                text: "   ".to_owned(),
+            },
+        );
+        let _task = update(&mut app, Message::ChatSettingsSaved);
+
+        assert!(!app.chat().open());
+        assert!(store.set_keys().is_empty(), "the blank key was not stored");
+        assert_eq!(store.stored().as_deref(), Some("stored-key"));
+        let _ = std::fs::remove_file(&shared);
+    }
+
+    /// The keyring-unavailable state (task 158's graceful state): the
+    /// dialog says so, the Forget button is absent, and a typed key is
+    /// never stored — local models still work. The key field's own
+    /// disable is not asserted here: it rides on the vendored fork's
+    /// mechanism (a `TextInput` without `on_input` renders
+    /// `Status::Disabled`, text_input.rs), and the panel omits the
+    /// `on_input` exactly when `keyring_available()` is false — the
+    /// fact the status line below reports is the same one.
+    #[test]
+    fn the_unavailable_keyring_says_so_and_stores_nothing() {
+        use iced_test::simulator;
+
+        let _guard = CHAT_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = chat_store_file();
+        let _ = std::fs::remove_file(&shared);
+        let mut app = ui::App::new();
+        let store = Arc::new(core::secrets::FakeKeyStore::unavailable());
+        let key_store: Arc<dyn core::secrets::KeyStore> = store.clone();
+        app.set_chat_key_store(key_store);
+        app.load_chat_settings(&shared);
+        let _task = update(&mut app, Message::ChatSettings);
+
+        assert!(!app.chat().keyring_available());
+        assert!(!app.chat().key_stored());
+        {
+            let mut ui = simulator(view(&app));
+            assert!(
+                ui.find(ui::chat_settings::KEY_STATUS_UNAVAILABLE).is_ok(),
+                "the dialog says the keyring is unavailable"
+            );
+            assert!(ui.find("Save").is_ok(), "the settings still save");
+            assert!(
+                ui.find("Forget key").is_err(),
+                "no key fact to act on: no Forget button"
+            );
+        }
+        // Even a key that arrives by message is not stored.
+        let _task = update(
+            &mut app,
+            Message::ChatKeyChanged {
+                text: "sk-x".to_owned(),
+            },
+        );
+        let _task = update(&mut app, Message::ChatSettingsSaved);
+        assert!(store.set_keys().is_empty());
+        let _ = std::fs::remove_file(&shared);
+    }
+
+    /// Forget key removes the stored key and keeps the dialog open —
+    /// the user may still save the URL and the model (task 158).
+    #[test]
+    fn forget_key_removes_the_stored_key() {
+        let _guard = CHAT_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = chat_store_file();
+        let _ = std::fs::remove_file(&shared);
+        let mut app = ui::App::new();
+        let store = Arc::new(core::secrets::FakeKeyStore::with_key("stored-key"));
+        let key_store: Arc<dyn core::secrets::KeyStore> = store.clone();
+        app.set_chat_key_store(key_store);
+        app.load_chat_settings(&shared);
+        let _task = update(&mut app, Message::ChatSettings);
+        assert!(app.chat().key_stored());
+
+        let _task = update(&mut app, Message::ChatKeyForgotten);
+
+        assert!(!app.chat().key_stored());
+        assert_eq!(app.chat().key_draft(), "");
+        assert_eq!(store.delete_count(), 1);
+        assert_eq!(store.stored(), None);
+        // The dialog stays open.
+        assert!(app.chat().open());
+        let _ = std::fs::remove_file(&shared);
+    }
+
+    /// The chat settings are global, not per-document (task 158): the
+    /// dialog's state — its store, drafts, and open flag — survives
+    /// the document swap's state reset, like the window layout.
+    #[test]
+    fn the_chat_dialog_survives_a_document_swap() {
+        let _guard = CHAT_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let file = chat_file("swap");
+        core::chat::save(
+            &file,
+            &core::chat::Settings {
+                base_url: "http://example:9999/v1".to_owned(),
+                model: "test-model".to_owned(),
+            },
+        );
+        let mut app = ui::App::new();
+        app.set_chat_key_store(Arc::new(core::secrets::FakeKeyStore::empty()));
+        app.load_chat_settings(&file);
+        let _task = update(&mut app, Message::ChatSettings);
+        let _task = update(
+            &mut app,
+            Message::ChatModelChanged {
+                text: "draft".to_owned(),
+            },
+        );
+
+        // Swap in a document: `load` resets the state and preserves
+        // the chat's.
+        let document =
+            core::open::open_document(&fixture_path("sample.pdf")).expect("fixture opens");
+        app.load(Arc::new(document), Path::new("sample.pdf"));
+
+        assert!(app.chat().open(), "the dialog survives the swap");
+        assert_eq!(app.chat().base_url_draft(), "http://example:9999/v1");
+        assert_eq!(app.chat().model_draft(), "draft");
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
