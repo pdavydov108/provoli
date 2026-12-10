@@ -22,6 +22,11 @@ A PDF viewer for the Linux desktop, built for the COSMIC desktop
 
 ## Build
 
+Building needs a Rust toolchain new enough for edition 2024 (1.85 or
+newer), a C compiler with cmake (the TLS stack's aws-lc compiles C at
+build time), and the system libxkbcommon's development files
+(Debian/Ubuntu: `libxkbcommon-dev`).
+
 The vendored platform (`vendor/libcosmic`) is a git submodule with
 nested submodules of its own (`iced`, `cosmic-icons`) — a plain clone
 leaves it empty and the path deps unresolvable, so clone with
@@ -36,8 +41,11 @@ cargo build --release
 On an existing clone, `git submodule update --init --recursive` fetches
 the nested submodules.
 
-The binary lands at `target/release/provoli` and needs no runtime
-beyond the system's standard Wayland/Vulkan libraries.
+The binary lands at `target/release/provoli`. It hard-links only the C
+runtime (libc, libm, libgcc_s) and libxkbcommon (`libxkbcommon.so.0`);
+the Wayland/EGL/Vulkan stack (libwayland-client, libwayland-egl,
+libEGL, libvulkan) is dlopen'd at runtime — any COSMIC desktop carries
+it, and the .deb declares every piece in its `Depends`.
 
 ## Run
 
@@ -51,7 +59,8 @@ file from a picker.
 ## Install
 
 **As a .deb** — the recipe builds the package under `dist/` and
-installs it (the install step needs root):
+installs it (the install step needs root; the build recipe itself
+needs `just`, jq, and the dpkg tools):
 
 ```sh
 just deb
