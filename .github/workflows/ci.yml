@@ -1,0 +1,57 @@
+# The project's gate, run on GitHub: every push to master and every
+# pull request runs `just check` itself (fmt, clippy -D warnings, tests)
+# — the gate is never duplicated here, so the justfile stays the single
+# source of truth. The steps below only fill the runner image's gaps.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to the same ref supersedes a still-running one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: just check
+    # Pinned, not `latest`: every runner fact this workflow relies on
+    # (what the image lacks) was verified against ubuntu-24.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      # The vendored platform (vendor/libcosmic) is a path dep with
+      # nested submodules — without them nothing compiles.
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The image ships rustfmt but not the clippy component.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # libxkbcommon (via libcosmic's `wayland` feature) is hard-linked
+      # into the binary; the image ships neither the dev symlink the
+      # link step needs nor the runtime library.
+      - name: Install libxkbcommon
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
+
+      # The gate is a justfile recipe; `just` is not on the image.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      # Caches the cargo registry and target dir, keyed on the lockfile.
+      - uses: Swatinem/rust-cache@v2
+
+      - name: just check (fmt, clippy -D warnings, tests)
+        run: just check
