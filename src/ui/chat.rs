@@ -16,15 +16,17 @@
 //! so the panel reads like the document-properties panel and the About
 //! panel.
 
-use cosmic::iced::Length;
+use cosmic::iced::theme::{Base, Palette};
+use cosmic::iced::widget::markdown::{self, Settings, Style};
 use cosmic::iced::widget::tooltip::Position;
 use cosmic::iced::widget::{
     Checkbox, Column, Row, Scrollable, Space, TextInput, button, text, tooltip,
 };
+use cosmic::iced::{Length, Pixels};
 
 use super::properties::{panel_chrome_body, row_spacing};
-use super::state::ChatPanelState;
-use crate::core::llm::{Message, Role};
+use super::state::{ChatPanelState, Turn};
+use crate::core::llm::Role;
 
 /// The panel's title (task 159), as the popups' titles are theirs.
 const PANEL_TITLE: &str = "Chat";
@@ -50,6 +52,10 @@ const INCLUDE_PAGE_LABEL: &str = "include current page";
 const INPUT_PLACEHOLDER: &str = "Ask about the document…";
 /// The send button's text (task 159).
 const SEND_TEXT: &str = "Send";
+/// The markdown body text size (task 166): the app's base size — iced's
+/// own markdown widget defaults to 16 px, design.md's Type section sets
+/// the app's at 14. Headings scale from it automatically.
+const MARKDOWN_TEXT_SIZE: Pixels = Pixels(14.0);
 
 /// The chat panel (task 159): `state`'s history, input, toggle, and
 /// the pending/error rows, in the shared chrome, right-docked over the
@@ -63,6 +69,10 @@ pub fn panel<'a, M: 'a + Clone>(
     state: &'a ChatPanelState,
     on_input: impl Fn(String) -> M + 'a,
     on_send: impl Fn() -> M + 'a,
+    // `Clone`: the history clones it per row — each row's markdown
+    // widget owns its link-click closure, so none of them borrows the
+    // panel's frame (the other closures move into their one widget).
+    on_link: impl Fn(String) -> M + Clone + 'a,
     on_include_page: impl Fn() -> M + 'a,
     on_settings: impl Fn() -> M + 'a,
     on_close: impl Fn() -> M + 'a,
@@ -83,7 +93,7 @@ pub fn panel<'a, M: 'a + Clone>(
     // The history fills the panel's leftover height and scrolls; the
     // user's turns sit right, the model's left, so a glance tells the
     // conversation apart.
-    body = body.push(Scrollable::new(history(state)).height(Length::Fill));
+    body = body.push(Scrollable::new(history(state, on_link)).height(Length::Fill));
     if state.pending() {
         body = body.push(text(PENDING_TEXT));
     }
@@ -127,29 +137,63 @@ pub fn panel<'a, M: 'a + Clone>(
     )
 }
 
-/// The session's history, oldest first (task 159): one row per message.
+/// The session's history, oldest first (task 159): one row per turn.
+/// The assistant's turns render as markdown (task 166) — the reply
+/// parsed once when it arrived rides in the turn, and iced's markdown
+/// widget lays it out here.
 fn history<'a, M: 'a + Clone>(
     state: &'a ChatPanelState,
+    on_link: impl Fn(String) -> M + Clone + 'a,
 ) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
+    // The settings are computed once per history build, not per message
+    // (task 166): the base text size is the app's 14 px, and the style
+    // carries the active theme's palette — its primary is the link
+    // color. The palette is iced's bridge off the cosmic theme (the
+    // cosmic theme has no `From` into iced's own): the active theme's
+    // is always defined, so the dark palette is a fallback the view
+    // never actually takes.
+    let style = cosmic::theme::active()
+        .palette()
+        .map(Style::from)
+        .unwrap_or_else(|| Style::from(Palette::DARK));
+    let settings = Settings::with_text_size(MARKDOWN_TEXT_SIZE, style);
     let mut column = Column::new().spacing(row_spacing());
-    for message in state.history() {
-        column = column.push(message_row(message));
+    for turn in state.history() {
+        // A clone per row: each row's markdown widget owns its
+        // link-click closure, so nothing borrows this frame.
+        column = column.push(message_row(turn, settings, on_link.clone()));
     }
     column
 }
 
-/// One message of the history (task 159): the role's caption over the
-/// text; the user's turns sit right, the model's left.
-fn message_row<'a, M: 'a + Clone>(message: &'a Message) -> cosmic::Element<'a, M> {
-    let caption = match message.role {
+/// One turn of the history (task 159): the role's caption over the
+/// text; the user's turns sit right, the model's left. The model's
+/// turns render as markdown (task 166) — a link click reports the
+/// URL through `on_link`; the reader's own turns stay plain text,
+/// since parsing what they typed would mangle it.
+fn message_row<'a, M: 'a + Clone>(
+    turn: &'a Turn,
+    settings: Settings,
+    on_link: impl Fn(String) -> M + 'a,
+) -> cosmic::Element<'a, M> {
+    let caption = match turn.role {
         Role::User => USER_CAPTION,
         Role::Assistant => ASSISTANT_CAPTION,
+    };
+    let body: cosmic::Element<'a, M> = match &turn.markdown {
+        // The reply parsed when it arrived: its items through iced's
+        // markdown widget, the widget's link messages (`Uri`s) mapped
+        // to the app's link-click message — `on_link` moves in, so the
+        // element borrows nothing from this frame.
+        Some(content) => markdown::view(content.items(), settings).map(on_link),
+        // The reader's own turn: plain text, as typed.
+        None => text(turn.text.as_str()).into(),
     };
     let column = Column::new()
         .spacing(row_spacing())
         .push(text(caption))
-        .push(text(message.text.as_str()));
-    match message.role {
+        .push(body);
+    match turn.role {
         Role::User => cosmic::Element::from(
             Row::new()
                 .push(Space::new().width(Length::Fill))

@@ -110,13 +110,21 @@ standard.
   the active theme.
 - Base text size: 14 px — the COSMIC runtime's `default_text_size`
   (`cosmic::app::Settings::default()`), not iced's 16 px default.
+- Markdown (task 166): the assistant's chat replies render through
+  iced's markdown widget (`src/ui/chat.rs`) at the app's base 14 px —
+  `MARKDOWN_TEXT_SIZE`, not iced's 16 px default. Heading levels
+  scale from the base automatically (h1 2×, each level 25% smaller);
+  inline code and code blocks are monospace; links take the active
+  theme's palette primary (the style comes off the cosmic theme's
+  iced palette). The reader's own turns stay plain `text()` — parsing
+  what they typed would mangle it.
 - Fixed sizes in use:
 
 | Size | Used for |
 |---|---|
 | 11 px | Page numbers under thumbnails |
 | 12 px | Thumbnail loading note |
-| 14 px | Search counter (`COUNTER_TEXT_SIZE`); search field stand-in placeholder (`SEARCH_FIELD_TEXT_SIZE`); properties labels (`LABEL_SIZE`) |
+| 14 px | Search counter (`COUNTER_TEXT_SIZE`); search field stand-in placeholder (`SEARCH_FIELD_TEXT_SIZE`); properties labels (`LABEL_SIZE`); markdown body (`MARKDOWN_TEXT_SIZE`, task 166) |
 | 16 px | Main-pane loading note; properties title (`PANEL_TITLE_SIZE`) |
 | 16 px | Mode-tab glyphs (`TAB_GLYPH_SIZE`) |
 

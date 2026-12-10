@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.9.1"
+version = "0.9.2"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb control-field limit (task 139);
 # packaging/control's short `Description:` mirrors it by hand —
@@ -37,7 +37,7 @@ repository = "https://github.com/pdavydov108/provoli"
 # xkbcommon 0.7 + 0.8, memmap2 0.8); xkbcommon hard-links the system
 # libxkbcommon.so.0 — no new top-level dependency; logged in
 # memory/decisions.md.
-libcosmic = { path = "vendor/libcosmic", default-features = false, features = ["surface-message", "wgpu", "winit", "tokio", "wayland"] }
+libcosmic = { path = "vendor/libcosmic", default-features = false, features = ["markdown", "surface-message", "wgpu", "winit", "tokio", "wayland"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3"
 # Routes `log` crate records (the platform's logger) into tracing.

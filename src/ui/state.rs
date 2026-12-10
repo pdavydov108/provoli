@@ -468,6 +468,23 @@ impl ChatState {
     }
 }
 
+/// One turn of the chat panel's history (task 166): who wrote it and
+/// the raw text, plus — for the model's turns — the reply parsed as
+/// markdown, parsed once when it arrives: the view rebuilds every
+/// frame, so parsing per frame would re-parse every reply on every
+/// unrelated rebuild. The raw text is what the next request carries,
+/// markdown and all; the reader's own turns carry no parsed content —
+/// parsing what they typed would mangle it.
+pub struct Turn {
+    /// Who wrote it.
+    pub role: crate::core::llm::Role,
+    /// Its text, as typed or as the model wrote it.
+    pub text: String,
+    /// The reply parsed as markdown (task 166), for the assistant's
+    /// turns only.
+    pub markdown: Option<cosmic::iced::widget::markdown::Content>,
+}
+
 /// The chat panel's state (task 159): the message history, the input
 /// draft, the page-context toggle, the pending send, and the last
 /// failed request's message. Session-only — nothing here is
@@ -481,9 +498,10 @@ impl ChatState {
 pub struct ChatPanelState {
     /// Whether the panel is shown.
     open: bool,
-    /// The session's messages, oldest first — the user's turns and the
-    /// model's replies, as `core::llm::Message`s.
-    history: Vec<crate::core::llm::Message>,
+    /// The session's turns, oldest first — the user's turns and the
+    /// model's replies (task 166): the raw text plus, for the model's,
+    /// the reply parsed as markdown.
+    history: Vec<Turn>,
     /// The input field's draft.
     input: String,
     /// Whether sends attach the current page's extracted text (the
@@ -507,8 +525,8 @@ impl ChatPanelState {
         self.open
     }
 
-    /// The session's messages, oldest first.
-    pub fn history(&self) -> &[crate::core::llm::Message] {
+    /// The session's turns, oldest first.
+    pub fn history(&self) -> &[Turn] {
         &self.history
     }
 
@@ -1109,15 +1127,27 @@ impl App {
         } else {
             None
         };
-        self.chat_panel.history.push(crate::core::llm::Message {
+        self.chat_panel.history.push(Turn {
             role: crate::core::llm::Role::User,
             text,
+            markdown: None,
         });
         self.chat_panel.input.clear();
         self.chat_panel.error = None;
         self.chat_panel.pending = true;
         Some(crate::core::llm::Request {
-            history: self.chat_panel.history.clone(),
+            // The wire carries the raw text, markdown and all (task
+            // 166): the model sees what the reader and it typed, not
+            // the parsed rendering.
+            history: self
+                .chat_panel
+                .history
+                .iter()
+                .map(|turn| crate::core::llm::Message {
+                    role: turn.role,
+                    text: turn.text.clone(),
+                })
+                .collect(),
             page_text,
         })
     }
@@ -1141,8 +1171,11 @@ impl App {
         }
         self.chat_panel.pending = false;
         match result {
-            Ok(reply) => self.chat_panel.history.push(crate::core::llm::Message {
+            // The reply joins the history parsed (task 166): once,
+            // here, not per frame.
+            Ok(reply) => self.chat_panel.history.push(Turn {
                 role: crate::core::llm::Role::Assistant,
+                markdown: Some(cosmic::iced::widget::markdown::Content::parse(&reply)),
                 text: reply,
             }),
             Err(error) => self.chat_panel.error = Some(error),

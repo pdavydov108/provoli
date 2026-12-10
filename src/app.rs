@@ -192,6 +192,11 @@ pub enum Message {
         generation: u64,
         result: Result<String, String>,
     },
+    /// The user clicked a link in the assistant's markdown reply (task
+    /// 166): open `uri` in the default browser.
+    ChatLinkClicked {
+        uri: String,
+    },
     /// The user chose a file to open — the picker returned `path`, or they
     /// pressed a recent-files entry: open it, replacing the loaded document.
     FileChosen {
@@ -1382,6 +1387,20 @@ fn chat_reply_arrived(
     Task::none()
 }
 
+/// The `ChatLinkClicked` arm (task 166): open the link in the default
+/// browser — `xdg-open`, spawned detached the way the new-window spawn
+/// is (a failed spawn never takes the app down): the error is logged
+/// and the update returns nothing.
+fn chat_link_clicked(uri: String) -> Task<Message> {
+    match std::process::Command::new("xdg-open").arg(&uri).spawn() {
+        Ok(_) => Task::none(),
+        Err(error) => {
+            tracing::warn!(%error, %uri, "failed to spawn xdg-open for the chat link");
+            Task::none()
+        }
+    }
+}
+
 /// The `WindowResized` arm: the window's real size is the stored
 /// truth.
 fn window_resized(app: &mut ui::App, size: Size) -> Task<Message> {
@@ -1487,6 +1506,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::ChatReplyArrived { generation, result } => {
             chat_reply_arrived(app, generation, result)
         }
+        Message::ChatLinkClicked { uri } => chat_link_clicked(uri),
         Message::FileChosen { path } => open_chosen(app, path),
         Message::RecentOpened { index } => {
             // The menu's action carried the index, not the path (task
@@ -1565,6 +1585,7 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
             app.chat_panel(),
             |text| Message::ChatInput { text },
             || Message::ChatSend,
+            |uri| Message::ChatLinkClicked { uri },
             || Message::ChatIncludePageToggled,
             || Message::ChatSettings,
             || Message::ChatPanelClosed,
@@ -2219,6 +2240,11 @@ mod tests {
     /// Closing the panel clears nothing (task 159's in-scope list):
     /// the history is the session's, not the panel's — a send's turns
     /// survive the ×, and the reopened panel shows them again.
+    ///
+    /// Updated for task 166: the reply renders as markdown, and iced's
+    /// rich text reports no selector candidate — the reopened panel is
+    /// pinned by the user's plain turn and the reply's caption, plus
+    /// the history the state still holds.
     #[test]
     fn chat_history_survives_closing_the_panel() {
         use iced_test::simulator;
@@ -2249,7 +2275,10 @@ mod tests {
         );
         {
             let mut ui = simulator(view(&app));
-            for expected in ["hello", "canned reply"] {
+            // No "canned reply" here (task 166): the reply renders as
+            // markdown, and the rich text reports no selector
+            // candidate — the caption stands in for the reply's row.
+            for expected in ["hello", "Assistant"] {
                 assert!(
                     ui.find(expected).is_ok(),
                     "the reopened panel shows {expected:?}"
@@ -2292,6 +2321,14 @@ mod tests {
     /// assistant's turn, the input clears — and the panel renders both
     /// turns under their role captions. No network: the canned
     /// backend stands in for the seam.
+    ///
+    /// Updated for task 166: the history holds turns — the role and
+    /// the raw text plus the reply's parsed markdown — so the
+    /// comparison reads the role and text pairs (a `Turn` has no
+    /// `PartialEq`: `markdown::Content` has none). And the reply's
+    /// text no longer shows through `ui.find`: the assistant's turn
+    /// renders as markdown, and iced's rich text reports no selector
+    /// candidate — the captions and the user's plain turn still do.
     #[test]
     fn chat_send_runs_the_seam_and_the_reply_joins_the_history() {
         use iced_test::simulator;
@@ -2311,18 +2348,20 @@ mod tests {
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
 
-        // The user's turn and the model's reply, in order.
+        // The user's turn and the model's reply, in order (task 166:
+        // the role and the raw text; the parsed markdown is pinned by
+        // the markdown tests below).
+        let history: Vec<(&core::llm::Role, &str)> = app
+            .chat_panel()
+            .history()
+            .iter()
+            .map(|turn| (&turn.role, turn.text.as_str()))
+            .collect();
         assert_eq!(
-            app.chat_panel().history(),
+            history,
             &[
-                core::llm::Message {
-                    role: core::llm::Role::User,
-                    text: "hello".to_owned(),
-                },
-                core::llm::Message {
-                    role: core::llm::Role::Assistant,
-                    text: "canned reply".to_owned(),
-                },
+                (&core::llm::Role::User, "hello"),
+                (&core::llm::Role::Assistant, "canned reply"),
             ]
         );
         assert_eq!(app.chat_panel().input(), "");
@@ -2336,10 +2375,192 @@ mod tests {
 
         {
             let mut ui = simulator(view(&app));
-            for expected in ["You", "Assistant", "hello", "canned reply"] {
+            // No "canned reply" here (task 166): the reply renders as
+            // markdown, and the rich text reports no selector
+            // candidate — that the reply renders at all is pinned by
+            // `the_panel_renders_a_markdown_reply` below.
+            for expected in ["You", "Assistant", "hello"] {
                 assert!(ui.find(expected).is_ok(), "the panel shows {expected:?}");
             }
         }
+    }
+
+    /// Sends one turn with the canned backend replying `reply`, and
+    /// returns the app with the exchange in the history — the shared
+    /// driver for task 166's markdown tests.
+    fn send_canned_reply(reply: &str) -> ui::App {
+        let mut app = ui::App::new();
+        let canned = CannedBackend::new(CannedOutcome::Reply(reply.to_owned()));
+        let backend = Arc::clone(&canned);
+        app.set_chat_backend(backend);
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "ask".to_owned(),
+            },
+        );
+        let message = drive_task(update(&mut app, Message::ChatSend));
+        let _task = update(&mut app, message);
+        app
+    }
+
+    /// The rendered spans of a parsed reply's first paragraph (task
+    /// 166's tests): the markdown style is the dark palette's —
+    /// deterministic, and independent of the global theme — and the
+    /// span fields are public, so the asserts read them directly.
+    fn paragraph_spans(
+        content: &cosmic::iced::widget::markdown::Content,
+    ) -> std::sync::Arc<[cosmic::iced::widget::text::Span<'static, String>]> {
+        let style = cosmic::iced::widget::markdown::Style::from(cosmic::iced::theme::Palette::DARK);
+        content
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                cosmic::iced::widget::markdown::Item::Paragraph(text) => Some(text),
+                _ => None,
+            })
+            .expect("the reply has a paragraph")
+            .spans(style)
+    }
+
+    /// The reader's own turn stays plain text and the reply joins
+    /// parsed (task 166): the user's turn carries no markdown —
+    /// parsing what they typed would mangle it — and the assistant's
+    /// carries the reply parsed once, when it arrived.
+    #[test]
+    fn the_readers_turn_stays_plain_and_the_reply_joins_parsed() {
+        let app = send_canned_reply("**bold** reply");
+        let history = app.chat_panel().history();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].role, core::llm::Role::User);
+        assert!(
+            history[0].markdown.is_none(),
+            "the reader's turn stays plain"
+        );
+        assert_eq!(history[1].role, core::llm::Role::Assistant);
+        assert_eq!(history[1].text, "**bold** reply");
+        assert!(history[1].markdown.is_some(), "the reply joins parsed");
+    }
+
+    /// Markdown's inline marks reach the rendered spans (task 166):
+    /// `**bold**` parses to a span carrying the bold font weight and
+    /// `` `code` `` to the monospace font — the acceptance pins, read
+    /// off the span fields.
+    #[test]
+    fn bold_and_code_parse_to_their_marked_spans() {
+        let app = send_canned_reply("**bold** and `code`");
+        let content = app.chat_panel().history()[1]
+            .markdown
+            .as_ref()
+            .expect("the reply joins parsed");
+        let spans = paragraph_spans(content);
+        // The paragraph's three spans: bold, the plain connector, the
+        // inline code.
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].text, "bold");
+        assert_eq!(
+            spans[0].font.as_ref().map(|font| font.weight),
+            Some(cosmic::iced::font::Weight::Bold),
+            "bold parses to the bold weight"
+        );
+        assert_eq!(spans[2].text, "code");
+        assert_eq!(
+            spans[2].font,
+            Some(cosmic::iced::Font::MONOSPACE),
+            "inline code parses to the monospace font"
+        );
+    }
+
+    /// Block-level replies parse to their item kinds (task 166): a
+    /// heading reply to `Item::Heading`, a list reply to `Item::List`
+    /// — the markdown widget lays each kind out itself.
+    #[test]
+    fn headings_and_lists_parse_to_their_item_kinds() {
+        let app = send_canned_reply("# Title\n\n- one\n- two");
+        let content = app.chat_panel().history()[1]
+            .markdown
+            .as_ref()
+            .expect("the reply joins parsed");
+        let items = content.items();
+        assert!(
+            matches!(
+                items.first(),
+                Some(cosmic::iced::widget::markdown::Item::Heading(..))
+            ),
+            "the heading reply starts with a heading"
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, cosmic::iced::widget::markdown::Item::List { .. })),
+            "the list reply holds a list"
+        );
+    }
+
+    /// A link in a reply carries its URL to the rendered span (task
+    /// 166): the span's `link` field — what the click mechanism reads
+    /// — holds the reply's link target.
+    #[test]
+    fn a_link_in_a_reply_carries_its_url() {
+        let app = send_canned_reply("[the docs](https://example.com/docs)");
+        let content = app.chat_panel().history()[1]
+            .markdown
+            .as_ref()
+            .expect("the reply joins parsed");
+        let spans = paragraph_spans(content);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].link.as_deref(), Some("https://example.com/docs"));
+    }
+
+    /// The panel renders a markdown reply headless (task 166): the
+    /// simulator builds and lays out the whole view — the markdown
+    /// widget included — without a panic. The reply's own text is not
+    /// assertable through `ui.find`: iced's rich text reports no
+    /// selector candidate; the caption does.
+    #[test]
+    fn the_panel_renders_a_markdown_reply() {
+        use iced_test::simulator;
+
+        let app = send_canned_reply("**bold**, `code`, [link](https://example.com)");
+        let mut ui = simulator(view(&app));
+        assert!(ui.find("Assistant").is_ok(), "the reply's caption shows");
+    }
+
+    /// A link click produces the app's link message (task 166): the
+    /// simulator points the cursor at the reply's link — anchored
+    /// below the "Assistant" caption, which sits directly above the
+    /// paragraph — and clicks; the rich text's press/release emits the
+    /// span's URL, and the row maps it to `Message::ChatLinkClicked`.
+    /// The spawn itself (`xdg-open`) is verified visually, per the
+    /// task's acceptance.
+    #[test]
+    fn a_link_click_produces_the_link_message() {
+        use iced_test::simulator;
+        use iced_test::simulator::click;
+
+        let url = "https://example.com/docs";
+        let app = send_canned_reply(&format!(
+            "[this long link label spans most of the panel]({url})"
+        ));
+        let mut ui = simulator(view(&app));
+
+        // The caption sits directly above the reply's paragraph (the
+        // row column's spacing); the click lands a few pixels below
+        // it — inside the paragraph's first rows, over the link span.
+        let caption = ui.find("Assistant").expect("the caption shows");
+        let bounds = caption.visible_bounds().expect("the caption is visible");
+        let spacing = cosmic::theme::spacing().space_xxxs as f32;
+        ui.point_at(cosmic::iced::Point::new(
+            bounds.center_x(),
+            bounds.y + bounds.height + spacing + 8.0,
+        ));
+        ui.simulate(click());
+
+        let clicked = ui
+            .into_messages()
+            .any(|message| matches!(message, Message::ChatLinkClicked { ref uri } if uri == url));
+        assert!(clicked, "the link click produced the link message");
     }
 
     /// A failed send shows the error row and keeps the user's turn
