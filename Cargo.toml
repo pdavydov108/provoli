@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb control-field limit (task 139);
 # packaging/control's short `Description:` mirrors it by hand —
