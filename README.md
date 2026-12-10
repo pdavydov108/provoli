@@ -4,6 +4,8 @@
 
 # Provoli
 
+[![CI](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml/badge.svg)](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml)
+
 A PDF viewer for the Linux desktop, built for the COSMIC desktop
 (wayland-first). A single binary, written in Rust, on the iced UI
 toolkit (the libcosmic fork).
@@ -33,7 +35,7 @@ leaves it empty and the path deps unresolvable, so clone with
 `--recurse-submodules`:
 
 ```sh
-git clone --recurse-submodules <repository-url>
+git clone --recurse-submodules https://github.com/pdavydov108/provoli.git
 cd provoli
 cargo build --release
 ```

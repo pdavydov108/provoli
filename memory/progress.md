@@ -1060,3 +1060,9 @@ Closed all four items the 057 review deferred:
 - All three reworded; the description stays one line ≤ 100 chars, byte-identical to control's short Description (make-deb.sh ships control verbatim — the sync is manual). Repo-wide `rg -i pure` after: remaining mentions are internal only (Cargo.toml comments, src doc comments, AGENTS.md/architecture.md goal statements) — left per out of scope. No dependency, code, or CI changes.
 - Review round 1: APPROVE — 0 blocking, 1 nit (Cargo.toml:5's comment says the .deb's Description "is derived from" the field, but make-deb.sh ships control verbatim — manual sync) — pre-existing and out of scope, recorded in the task's Review section, not filed.
 - Version 0.7.6 → 0.7.7 via `just task-done`.
+
+## 2026-12-10 — task 164: publish-time placeholders — repo URL, metadata fields, CI badge (M21)
+- The repo is public (owner created it and pushed master at a3e5c30 — the first CI run on it: success, via the GitHub API; task 160's real verification). The deferred batch landed: README's clone placeholder → the real URL (`cd provoli` unchanged — the repo is named provoli; task 161's nit resolves to nothing), the CI badge under the title (curl-verified 200 + SVG), Cargo.toml `repository` (task 140's revisit).
+- `homepage` tried and dropped mid-task: cargo's `cargo::redundant_homepage` lint warns on every build when homepage == repository; `repository` alone is cargo's own suggested form. Acceptance amended; recorded in Notes. The Cargo.toml comment block rewritten in the same touch: the .deb's Description is hand-synced with packaging/control (make-deb.sh ships control verbatim), not "derived" — task 163's review nit closed; the stale "repository/homepage left out" note gone.
+- Review round 1: APPROVE — 0 blocking, 0 nits.
+- Version 0.7.7 → 0.7.8 via `just task-done`.

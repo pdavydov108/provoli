@@ -1,12 +1,13 @@
 [package]
 name = "provoli"
-version = "0.7.7"
+version = "0.7.8"
 edition = "2024"
-# One line, ≤ 100 chars: the .deb's `Description:` control field
-# (task 139) is derived from it. `repository`/`homepage` are left
-# out until the project has a public URL (task 140 decision).
+# One line, ≤ 100 chars: the .deb control-field limit (task 139);
+# packaging/control's short `Description:` mirrors it by hand —
+# make-deb.sh ships control verbatim, so keep the two in sync.
 description = "PDF viewer for the Linux desktop: single binary, written in Rust, COSMIC UI"
 license = "GPL-3.0-only"
+repository = "https://github.com/pdavydov108/provoli"
 
 [dependencies]
 # The COSMIC platform (task 101): libcosmic replaces vanilla iced +
