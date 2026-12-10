@@ -185,8 +185,11 @@ pub enum Message {
     ChatIncludePageToggled,
     /// The seam's reply to the chat's send (task 159): `Ok` is the
     /// reply's text, `Err` the displayable failure — the panel shows
-    /// the assistant's turn or the error row.
+    /// the assistant's turn or the error row. `generation` (task 165)
+    /// marks the conversation the send belonged to; a reply from a
+    /// swapped-out document is dropped.
     ChatReplyArrived {
+        generation: u64,
         result: Result<String, String>,
     },
     /// The user chose a file to open — the picker returned `path`, or they
@@ -1343,14 +1346,18 @@ fn chat_input_changed(app: &mut ui::App, text: String) -> Task<Message> {
 
 /// The `ChatSend` arm (task 159): the typed turn joins the history and
 /// the seam's request goes out as a background task — the reply lands
-/// as `ChatReplyArrived`. A blank turn sends nothing.
+/// as `ChatReplyArrived`, carrying the send generation (task 165) so a
+/// reply to a swapped-out document is dropped. A blank turn sends
+/// nothing.
 fn chat_send(app: &mut ui::App) -> Task<Message> {
     let Some(request) = app.chat_send_request() else {
         return Task::none();
     };
+    let generation = app.chat_send_generation();
     let backend = app.chat_backend();
-    Task::perform(async move { backend.chat(request).await }, |result| {
+    Task::perform(async move { backend.chat(request).await }, move |result| {
         Message::ChatReplyArrived {
+            generation,
             result: result.map_err(|e| e.to_string()),
         }
     })
@@ -1363,10 +1370,15 @@ fn chat_include_page_toggled(app: &mut ui::App) -> Task<Message> {
     Task::none()
 }
 
-/// The `ChatReplyArrived` arm (task 159): the assistant's turn joins
-/// the history, or the error row shows the failure.
-fn chat_reply_arrived(app: &mut ui::App, result: Result<String, String>) -> Task<Message> {
-    app.chat_reply_arrived(result);
+/// The `ChatReplyArrived` arm (tasks 159, 165): the assistant's turn
+/// joins the history, or the error row shows the failure; a reply from
+/// a swapped-out document's generation is dropped.
+fn chat_reply_arrived(
+    app: &mut ui::App,
+    generation: u64,
+    result: Result<String, String>,
+) -> Task<Message> {
+    app.chat_reply_arrived(generation, result);
     Task::none()
 }
 
@@ -1472,7 +1484,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::ChatInput { text } => chat_input_changed(app, text),
         Message::ChatSend => chat_send(app),
         Message::ChatIncludePageToggled => chat_include_page_toggled(app),
-        Message::ChatReplyArrived { result } => chat_reply_arrived(app, result),
+        Message::ChatReplyArrived { generation, result } => {
+            chat_reply_arrived(app, generation, result)
+        }
         Message::FileChosen { path } => open_chosen(app, path),
         Message::RecentOpened { index } => {
             // The menu's action carried the index, not the path (task
@@ -2380,8 +2394,10 @@ mod tests {
     /// With the toggle on, the send snapshots the current page's text
     /// (task 159): the request carries what the user is looking at,
     /// extracted through the same path the search uses. The panel's
-    /// state and the seam survive the document load like the chat
-    /// settings do (task 158's preservation, extended).
+    /// open flag, the include-page toggle, and the seam survive the
+    /// document load (task 158's preservation, task 165's split) —
+    /// the conversation itself is cleared, and the send here starts
+    /// the incoming document's fresh one.
     #[test]
     fn chat_send_with_the_toggle_on_carries_the_page_text() -> Result<(), core::open::OpenError> {
         let mut app = ui::App::new();
@@ -2390,18 +2406,21 @@ mod tests {
         app.set_chat_backend(backend);
         let _task = update(&mut app, Message::ChatPanelToggled);
         let _task = update(&mut app, Message::ChatIncludePageToggled);
+
+        // The document swaps in under the panel: `load` resets the
+        // state and preserves the panel's open flag, the toggle, and
+        // the seam's. A draft typed before the switch would drop with
+        // the old document's conversation (task 165), so the question
+        // is typed after, about the incoming document.
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        app.load(Arc::new(document), Path::new("sample.pdf"));
+        assert!(app.chat_panel().open(), "the panel survives the swap");
         let _task = update(
             &mut app,
             Message::ChatInput {
                 text: "what is this?".to_owned(),
             },
         );
-
-        // The document swaps in under the panel: `load` resets the
-        // state and preserves the panel's and the seam's.
-        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
-        app.load(Arc::new(document), Path::new("sample.pdf"));
-        assert!(app.chat_panel().open(), "the panel survives the swap");
 
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
@@ -2413,6 +2432,88 @@ mod tests {
             Some("Provoli fixture: page one"),
             "the send carries the current page's text"
         );
+        Ok(())
+    }
+
+    /// A document switch clears the conversation (task 165): the
+    /// history, the draft, and the error row belong to the document
+    /// being read — the outgoing document's turns, a fresh draft, and
+    /// a failed send's error row all drop with it. The panel's open
+    /// flag and the include-page toggle are the reader's and survive.
+    #[test]
+    fn chat_document_switch_clears_the_conversation() -> Result<(), core::open::OpenError> {
+        let mut app = ui::App::new();
+        app.set_chat_backend(CannedBackend::new(CannedOutcome::Fail));
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let _task = update(&mut app, Message::ChatIncludePageToggled);
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "what is this?".to_owned(),
+            },
+        );
+        // The send fails: the turn is in the history, the error row shows.
+        let message = drive_task(update(&mut app, Message::ChatSend));
+        let _task = update(&mut app, message);
+        assert_eq!(app.chat_panel().history().len(), 1, "the turn joined");
+        assert!(app.chat_panel().error().is_some(), "the error row shows");
+        // A fresh draft typed after the failure — it drops too.
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "and this?".to_owned(),
+            },
+        );
+
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        app.load(Arc::new(document), Path::new("sample.pdf"));
+
+        assert!(
+            app.chat_panel().history().is_empty(),
+            "the history is the document's"
+        );
+        assert_eq!(app.chat_panel().input(), "", "the draft drops");
+        assert!(app.chat_panel().error().is_none(), "the error drops");
+        assert!(app.chat_panel().open(), "the open flag is the reader's");
+        assert!(
+            app.chat_panel().include_page(),
+            "the toggle is the reader's"
+        );
+        Ok(())
+    }
+
+    /// An in-flight send's reply is dropped after a document switch
+    /// (task 165): the send captured the outgoing document's
+    /// generation, so its reply arrives stale — the new document's
+    /// history, error row, and pending flag stay untouched.
+    #[test]
+    fn chat_reply_after_a_document_switch_is_dropped() -> Result<(), core::open::OpenError> {
+        let mut app = ui::App::new();
+        app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply("stale".to_owned())));
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let _task = update(
+            &mut app,
+            Message::ChatInput {
+                text: "hello".to_owned(),
+            },
+        );
+        // Undriven: the send is in flight, as the runtime holds it
+        // between the arm and the reply (task 159's pattern).
+        let message = update(&mut app, Message::ChatSend);
+        assert!(app.chat_panel().pending());
+
+        // The document switches while the reply is still out.
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        app.load(Arc::new(document), Path::new("sample.pdf"));
+        assert!(!app.chat_panel().pending(), "the send is abandoned");
+
+        // The stale reply lands: dropped whole.
+        let _task = update(&mut app, drive_task(message));
+        assert!(
+            app.chat_panel().history().is_empty(),
+            "the stale reply does not join the new conversation"
+        );
+        assert!(app.chat_panel().error().is_none());
         Ok(())
     }
 

@@ -63,7 +63,9 @@ pub struct App {
     chat: ChatState,
     /// The chat panel's session state (task 159): the history, the
     /// input draft, the toggle, the pending send, the error row.
-    /// Session-only; `load` preserves it like `chat`.
+    /// Session-only; `load` preserves the open flag and the
+    /// include-page toggle, and clears the conversation — it belongs
+    /// to the document being read (task 165).
     chat_panel: ChatPanelState,
     /// The chat's send seam (task 157): the app's one `Arc<dyn
     /// Backend>`, rebuilt when the settings save changes them, and
@@ -466,12 +468,15 @@ impl ChatState {
     }
 }
 
-/// The chat panel's state (task 159): the session's message history,
-/// the input draft, the page-context toggle, the pending send, and the
-/// last failed request's message. Session-only — nothing here is
-/// persisted; `load` preserves it across the document swap like the
-/// chat settings, because the history is the session's, not the
-/// document's.
+/// The chat panel's state (task 159): the message history, the input
+/// draft, the page-context toggle, the pending send, and the last
+/// failed request's message. Session-only — nothing here is
+/// persisted. The conversation belongs to the document being read
+/// (task 165): a document switch clears the history, the draft, and
+/// the error row, and abandons any in-flight send — `generation`
+/// marks the sends, and a reply from a swapped-out document is
+/// dropped. The open flag and the include-page toggle are the
+/// reader's, not the document's, and survive `load`.
 #[derive(Default)]
 pub struct ChatPanelState {
     /// Whether the panel is shown.
@@ -489,6 +494,11 @@ pub struct ChatPanelState {
     /// The last failed request's message, shown as an error row; `None`
     /// while the last send succeeded or none ran.
     error: Option<String>,
+    /// The send generation (task 165): bumped on every document
+    /// switch; a send captures the value, and a reply whose generation
+    /// no longer matches belongs to a swapped-out document and is
+    /// dropped.
+    generation: u64,
 }
 
 impl ChatPanelState {
@@ -520,6 +530,27 @@ impl ChatPanelState {
     /// The last failed request's message, for the error row.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// The current send generation (task 165): the value a send
+    /// carries so its reply can be recognized as belonging to the
+    /// conversation now open.
+    pub fn send_generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The open document changed (task 165): the conversation belongs
+    /// to the document being read — the history, the draft, and the
+    /// error row drop, an in-flight send is abandoned (its reply
+    /// fails the generation check), and the generation bumps so no
+    /// stale reply can land. The open flag and the include-page toggle
+    /// are the reader's and survive.
+    fn document_changed(&mut self) {
+        self.history.clear();
+        self.input.clear();
+        self.error = None;
+        self.pending = false;
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -755,10 +786,11 @@ impl App {
 
     /// Load `document` (opened from `path`), replacing whatever is loaded
     /// now: the state is reset to fresh (no pages, thumbnails, scroll,
-    /// search, bookmarks, or in-flight scroll command — nothing may span two
-    /// documents), the panes are prepared for the document's pages, and it is
-    /// stored for text search and bookmarks. Shared by startup (main.rs opens
-    /// the CLI argument) and the file menu (task 065).
+    /// search, bookmarks, in-flight scroll command, chat conversation —
+    /// nothing may span two documents), the panes are prepared for the
+    /// document's pages, and it is stored for text search and bookmarks.
+    /// Shared by startup (main.rs opens the CLI argument) and the file
+    /// menu (task 065).
     ///
     /// The persisted layout spans document swaps (task 063): the window
     /// layout and the per-document layouts survive the reset, the outgoing
@@ -775,15 +807,19 @@ impl App {
         let documents = std::mem::take(&mut self.documents);
         // The chat settings are global, not per-document (task 158):
         // the dialog's state — its store, drafts, and open flag —
-        // survives the document swap like the layouts do. So does the
-        // panel's session state and its backend (task 159): the
-        // history is the session's, and the backend the app's one
-        // seam — a test's canned double must survive `open_chosen`'s
-        // load like the fake key store does. The clone is the
+        // survives the document swap like the layouts do, and so does
+        // the send seam (task 159) — a test's canned double must
+        // survive `open_chosen`'s load like the fake key store does.
+        // The panel's open flag and include-page toggle are the
+        // reader's and survive too; the conversation is the document's
+        // (task 165): `document_changed` clears the history, the
+        // draft, and the error row, and bumps the generation so an
+        // in-flight send's reply is dropped. The clone is the
         // preservation, not a borrow-checker crutch: the reset below
         // drops the field, this holds the one seam across it.
         let chat = std::mem::take(&mut self.chat);
-        let chat_panel = std::mem::take(&mut self.chat_panel);
+        let mut chat_panel = std::mem::take(&mut self.chat_panel);
+        chat_panel.document_changed();
         let chat_backend = Arc::clone(&self.chat_backend);
         *self = Self::new();
         self.window_layout = window_layout;
@@ -1086,10 +1122,23 @@ impl App {
         })
     }
 
-    /// The seam's reply (task 159): the assistant's turn joins the
-    /// history, or the error row shows the failure — the input stays
-    /// usable either way.
-    pub fn chat_reply_arrived(&mut self, result: Result<String, String>) {
+    /// The current send generation (task 165): the value the next
+    /// send's reply must carry to land — `chat_send` captures it
+    /// alongside the request.
+    pub fn chat_send_generation(&self) -> u64 {
+        self.chat_panel.send_generation()
+    }
+
+    /// The seam's reply (tasks 159, 165): the assistant's turn joins
+    /// the history, or the error row shows the failure — the input
+    /// stays usable either way. A reply whose generation no longer
+    /// matches belongs to a send from a swapped-out document: dropped
+    /// whole, history, error, and pending untouched.
+    pub fn chat_reply_arrived(&mut self, generation: u64, result: Result<String, String>) {
+        if generation != self.chat_panel.generation {
+            tracing::debug!("a chat reply from a swapped-out document arrived; dropped");
+            return;
+        }
         self.chat_panel.pending = false;
         match result {
             Ok(reply) => self.chat_panel.history.push(crate::core::llm::Message {
