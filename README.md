@@ -22,9 +22,19 @@ A PDF viewer for the Linux desktop, built for the COSMIC desktop
 
 ## Build
 
+The vendored platform (`vendor/libcosmic`) is a git submodule with
+nested submodules of its own (`iced`, `cosmic-icons`) — a plain clone
+leaves it empty and the path deps unresolvable, so clone with
+`--recurse-submodules`:
+
 ```sh
+git clone --recurse-submodules <repository-url>
+cd provoli
 cargo build --release
 ```
+
+On an existing clone, `git submodule update --init --recursive` fetches
+the nested submodules.
 
 The binary lands at `target/release/provoli` and needs no runtime
 beyond the system's standard Wayland/Vulkan libraries.
