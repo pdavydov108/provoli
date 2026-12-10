@@ -5,8 +5,8 @@
 # Provoli
 
 A PDF viewer for the Linux desktop, built for the COSMIC desktop
-(wayland-first). Pure Rust, a single binary, on the iced UI toolkit
-(the libcosmic fork).
+(wayland-first). A single binary, written in Rust, on the iced UI
+toolkit (the libcosmic fork).
 
 <p align="center">
   <img src="assets/screenshot.png" alt="Provoli with a document open">
