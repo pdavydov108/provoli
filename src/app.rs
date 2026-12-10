@@ -48,10 +48,14 @@ pub enum Message {
     },
     /// The user pressed the search open or close button.
     SearchToggled,
-    /// The user typed `query` into the search field.
+    /// The user typed `query` into the search field: stored, and run
+    /// by the settling tick (task 168), not per keystroke.
     QueryChanged {
         query: String,
     },
+    /// The settling tick (task 168): the search field went quiet
+    /// between ticks — run the pending query, if any.
+    SearchSettle,
     /// The user pressed the search next or previous button.
     SearchStep {
         step: ui::SearchStep,
@@ -257,6 +261,12 @@ pub enum Message {
 /// is persisted within about half a second, and a drag's many resize events
 /// batch into one write.
 const SAVE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// How often the search's settling tick runs (task 168): the typed
+/// query lands two ticks after the last keystroke — the first tick
+/// clears the "changed since the last tick" flag, the second runs the
+/// query — so a fast typist's many keystrokes batch into one search.
+const SEARCH_SETTLE_INTERVAL: Duration = Duration::from_millis(150);
 
 /// What the app is named in the desktop (task 101): the app id libcosmic
 /// gives the window, in reverse-domain notation.
@@ -688,11 +698,12 @@ pub fn window_size() -> Size {
 
 /// The app's subscriptions (task 063): the window's resize and move events
 /// update the stored window layout, a periodic tick drives the debounced
-/// save, and the key-capture stream reports the app-level shortcut presses
-/// (task 130). The `Application::subscription` impl wires it into the
-/// runtime.
-pub(crate) fn subscription(_app: &ui::App) -> Subscription<Message> {
-    Subscription::batch([
+/// save, the key-capture stream reports the app-level shortcut presses
+/// (task 130), and while the search field is open its settling tick
+/// (task 168) reports the typing's quiet. The `Application::subscription`
+/// impl wires it into the runtime.
+pub(crate) fn subscription(app: &ui::App) -> Subscription<Message> {
+    let mut subscriptions = vec![
         cosmic::iced::window::events().filter_map(|(_id, event)| match event {
             cosmic::iced::window::Event::Resized(size) => Some(Message::WindowResized { size }),
             cosmic::iced::window::Event::Moved(position) => Some(Message::WindowMoved { position }),
@@ -700,7 +711,15 @@ pub(crate) fn subscription(_app: &ui::App) -> Subscription<Message> {
         }),
         cosmic::iced::time::every(SAVE_INTERVAL).map(|_| Message::SaveDue),
         key_events(),
-    ])
+    ];
+    // The search's settling tick (task 168), only while the field is
+    // open: a closed field has nothing to settle, and the tick would
+    // wake the app for nothing.
+    if app.search().is_open() {
+        subscriptions
+            .push(cosmic::iced::time::every(SEARCH_SETTLE_INTERVAL).map(|_| Message::SearchSettle));
+    }
+    Subscription::batch(subscriptions)
 }
 
 /// The key-capture stream for the app-level shortcuts (task 130;
@@ -936,9 +955,19 @@ fn search_opened(app: &mut ui::App) -> Task<Message> {
     }
 }
 
-/// The `QueryChanged` arm: run the field's new query.
+/// The `QueryChanged` arm: store the field's new text (task 168) —
+/// the search runs on the settling tick, not per keystroke.
 fn query_changed(app: &mut ui::App, query: String) -> Task<Message> {
     app.on_query(&query);
+    Task::none()
+}
+
+/// The `SearchSettle` arm (task 168): the field went quiet between
+/// ticks — run the pending query if the state says it is still
+/// pending. The tick is subscribed only while the field is open; the
+/// state's closed-field guard covers a tick in flight across a close.
+fn search_settled(app: &mut ui::App) -> Task<Message> {
+    app.settle_search();
     Task::none()
 }
 
@@ -1468,6 +1497,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::ThumbnailClicked { page } => thumbnail_clicked(app, page),
         Message::SearchToggled => search_toggled(app),
         Message::QueryChanged { query } => query_changed(app, query),
+        Message::SearchSettle => search_settled(app),
         Message::SearchStep { step } => search_step(app, step),
         Message::SearchCaseToggled { case_sensitive } => search_case_toggled(app, case_sensitive),
         Message::Zoom { change } => zoom(app, change),
@@ -1791,6 +1821,15 @@ mod tests {
 
     fn fixture_path(name: &str) -> PathBuf {
         core::fixtures_dir().join(name)
+    }
+
+    /// Drive the settling tick until a pending query runs (task 168):
+    /// two ticks — the first clears the change flag, the second runs
+    /// the query — the way the runtime's subscription drives the field
+    /// while the user types.
+    fn settle(app: &mut ui::App) {
+        let _ = update(app, Message::SearchSettle);
+        let _ = update(app, Message::SearchSettle);
     }
 
     fn page_indices_of(messages: &[Message]) -> Vec<usize> {
@@ -3203,6 +3242,8 @@ mod tests {
                 query: "Provoli fixture".to_string(),
             },
         );
+        // The typed query lands on the settling tick (task 168).
+        settle(&mut app);
         assert_eq!(app.search().current_position(), Some((1, 2)));
     }
 
@@ -3221,6 +3262,8 @@ mod tests {
                 query: "Provoli fixture".to_string(),
             },
         );
+        // The typed query lands on the settling tick (task 168).
+        settle(&mut app);
         assert_eq!(app.search().current_position(), Some((1, 2)));
 
         let _task = update(
@@ -3253,6 +3296,8 @@ mod tests {
                 query: "Provoli fixture".to_string(),
             },
         );
+        // The typed query lands on the settling tick (task 168).
+        settle(&mut app);
         assert_eq!(app.search().current_position(), Some((1, 2)));
 
         let _task = update(
@@ -3695,7 +3740,41 @@ mod tests {
                 query: "Provoli fixture".to_string(),
             },
         );
+        // The typed query lands on the settling tick (task 168).
+        settle(&mut app);
         assert_eq!(app.search().current_position(), Some((1, 2)));
+        Ok(())
+    }
+
+    /// The settling arm wires the tick to the search (task 168): the
+    /// typed query sits pending, the first tick runs nothing, the
+    /// second lands the matches — the debounce the typing gets.
+    #[test]
+    fn the_settle_arm_runs_the_pending_query() -> Result<(), core::open::OpenError> {
+        let document = core::open::open_document(&fixture_path("sample.pdf"))?;
+        let (mut app, _task) = load_document(Arc::new(document), &fixture_path("sample.pdf"));
+
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "Provoli fixture".to_string(),
+            },
+        );
+        assert!(app.search().matches().is_empty(), "typing runs no search");
+
+        let _task = update(&mut app, Message::SearchSettle);
+        assert!(
+            app.search().matches().is_empty(),
+            "the tick that follows a change runs nothing"
+        );
+
+        let _task = update(&mut app, Message::SearchSettle);
+        assert_eq!(
+            app.search().current_position(),
+            Some((1, 2)),
+            "the next tick lands the matches"
+        );
         Ok(())
     }
 
@@ -3714,6 +3793,9 @@ mod tests {
                 query: "PROVOLI".to_string(),
             },
         );
+        // The typed query lands on the settling tick (task 168), so
+        // the case-sensitive run the first assert pins has happened.
+        settle(&mut app);
         assert!(
             app.search().matches().is_empty(),
             "case-sensitive by default: no match"
@@ -3752,6 +3834,8 @@ mod tests {
                 query: "Provoli fixture".to_string(),
             },
         );
+        // The typed query lands on the settling tick (task 168).
+        settle(&mut app);
         let _task = update(
             &mut app,
             Message::SearchStep {
@@ -4019,6 +4103,8 @@ mod tests {
                 query: "Provoli fixture".to_string(),
             },
         );
+        // The typed query lands on the settling tick (task 168).
+        settle(&mut app);
 
         // The counter shows the current result, placed on the main
         // pane — not in the left pane's territory (task 102: the top
@@ -4033,6 +4119,7 @@ mod tests {
                 query: "no such string".to_string(),
             },
         );
+        settle(&mut app);
         counter_on_main_pane(&app, "no results");
 
         // Closing the search removes the counter.

@@ -238,6 +238,13 @@ pub struct SearchState {
     /// Whether matching distinguishes case (the default: it does, task
     /// 071).
     case_sensitive: bool,
+    /// A query is stored but the search has not run yet (task 168):
+    /// typing marks the query pending; the settle tick runs it.
+    pending: bool,
+    /// The field changed since the previous settle tick (task 168): a
+    /// tick that finds this set clears it and runs nothing — the
+    /// debounce that keeps the search off the typing.
+    changed_since_tick: bool,
 }
 
 impl Default for SearchState {
@@ -249,6 +256,9 @@ impl Default for SearchState {
             current: 0,
             // The default search is case-sensitive, as before the toggle.
             case_sensitive: true,
+            // Nothing typed, nothing pending (task 168).
+            pending: false,
+            changed_since_tick: false,
         }
     }
 }
@@ -269,13 +279,16 @@ impl SearchState {
         self.query.clear();
         self.matches.clear();
         self.current = 0;
+        // Nothing is pending on a closed field (task 168).
+        self.pending = false;
+        self.changed_since_tick = false;
     }
 
-    /// Replace the query and re-run the core search over `document`. A
-    /// closed field is a no-op: it holds no query and no matches. An
-    /// empty query or a missing document holds no results; a search
-    /// error is logged and holds no results.
-    pub fn set_query(&mut self, query: &str, document: Option<&crate::core::open::Document>) {
+    /// Replace the query and mark it pending (task 168): the search
+    /// runs on the settle tick, not here — typing in the field must
+    /// not run the whole document's search per keystroke. A closed
+    /// field is a no-op: it holds no query and no matches.
+    pub fn set_query(&mut self, query: &str) {
         // A closed field holds no query. The field is only rendered while
         // open, so this guard keeps the invariant airtight for any future
         // caller.
@@ -283,13 +296,39 @@ impl SearchState {
             return;
         }
         self.query = query.to_string();
-        self.run(document);
+        self.pending = true;
+        self.changed_since_tick = true;
+    }
+
+    /// The settling tick (task 168): run the pending query when the
+    /// field went quiet between ticks. A tick that follows a change
+    /// clears the change and runs nothing — a fast typist keeps the
+    /// flag set at every tick, so no search lands mid-typing; a tick
+    /// on a quiet field runs the stored query and clears both flags.
+    /// A closed field runs nothing: its tick is not subscribed while
+    /// closed, and this guard covers a tick already in flight when the
+    /// field closes. An empty query or a missing document holds no
+    /// results, as `run` holds them.
+    pub fn settle_search(&mut self, document: Option<&crate::core::open::Document>) {
+        if !self.open {
+            return;
+        }
+        if self.changed_since_tick {
+            self.changed_since_tick = false;
+            return;
+        }
+        if self.pending {
+            self.pending = false;
+            self.run(document);
+        }
     }
 
     /// Set the case-sensitivity flag (task 071) and re-run the current
-    /// query with it. A closed field is a no-op on the matches — it holds
-    /// no query — but the flag is set either way; an empty query or a
-    /// missing document holds no results, as `set_query` does.
+    /// query with it. The immediate run consumes a pending settle
+    /// (task 168), so the next quiet tick runs nothing. A closed field
+    /// is a no-op on the matches — it holds no query — but the flag is
+    /// set either way; an empty query or a missing document holds no
+    /// results, as `set_query` does.
     pub fn set_case_sensitive(
         &mut self,
         case_sensitive: bool,
@@ -303,10 +342,16 @@ impl SearchState {
             return;
         }
         self.run(document);
+        // The immediate run consumed whatever typing left pending
+        // (task 168): clear the settle flags so the next quiet tick
+        // does not re-run the identical query — and reset the match
+        // index the user may have stepped to.
+        self.pending = false;
+        self.changed_since_tick = false;
     }
 
     /// Re-run the core search over `document` with the stored `query`
-    /// and case-sensitivity flag: `set_query`'s and
+    /// and case-sensitivity flag: `settle_search`'s and
     /// `set_case_sensitive`'s shared tail. A missing document or an empty
     /// query holds no results; a search error is logged and holds no
     /// results.
@@ -1212,9 +1257,18 @@ impl App {
         self.search.toggle();
     }
 
-    /// The text the user typed into the search field; re-runs the search.
+    /// The text the user typed into the search field: stored and
+    /// marked pending — the search runs on the settle tick (task 168),
+    /// not per keystroke.
     pub fn on_query(&mut self, query: &str) {
-        self.search.set_query(query, self.document.as_deref());
+        self.search.set_query(query);
+    }
+
+    /// The settling tick (task 168): run the search if the field went
+    /// quiet since the previous tick. The subscription drives it while
+    /// the field is open; tests drive it by hand.
+    pub fn settle_search(&mut self) {
+        self.search.settle_search(self.document.as_deref());
     }
 
     /// The user toggled the search's "Aa" match-case flag (task 071);
@@ -2547,13 +2601,36 @@ mod tests {
 
     /// An open search state over the fixture document, with `query`
     /// already run.
+    ///
+    /// Updated for task 168: typing only stores the query — the
+    /// settling tick runs it — so the helper drives the two ticks the
+    /// runtime's subscription would (the first clears the change
+    /// flag, the second runs).
     fn fixture_search_state(query: &str) -> Result<SearchState, crate::core::open::OpenError> {
         let path = fixture_path("sample.pdf");
         let document = crate::core::open::open_document(&path)?;
         let mut state = SearchState::default();
         state.toggle();
-        state.set_query(query, Some(&document));
+        state.set_query(query);
+        settle(&mut state, Some(&document));
         Ok(state)
+    }
+
+    /// Type a query into an open field and let the settling tick run
+    /// it (task 168): two ticks — the first clears the change flag,
+    /// the second runs the query — the way the runtime's subscription
+    /// drives the field while the user types.
+    fn type_query(app: &mut App, query: &str) {
+        app.on_query(query);
+        app.settle_search();
+        app.settle_search();
+    }
+
+    /// Drive the settling tick over a bare `SearchState` (task 168):
+    /// two ticks, as `type_query` does for the app.
+    fn settle(state: &mut SearchState, document: Option<&crate::core::open::Document>) {
+        state.settle_search(document);
+        state.settle_search(document);
     }
 
     /// An app with the bookmarks fixture loaded, for the bookmark tests.
@@ -3061,7 +3138,7 @@ mod tests {
     fn view_builds_layout_with_search_open() -> Result<(), crate::core::open::OpenError> {
         let mut app = search_app()?;
         app.toggle_search();
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
         let _element = panes_row(
             &app,
             |_, _| (),
@@ -3180,7 +3257,7 @@ mod tests {
         assert!(app.bookmarks().is_empty());
 
         app.toggle_search();
-        app.on_query("Provoli bad outline");
+        type_query(&mut app, "Provoli bad outline");
         assert_eq!(app.search().matches().len(), 1);
         Ok(())
     }
@@ -3238,7 +3315,7 @@ mod tests {
     fn query_populates_results_from_document() -> Result<(), crate::core::open::OpenError> {
         let mut app = search_app()?;
         app.toggle_search();
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
 
         assert_eq!(app.search().current_position(), Some((1, 2)));
         assert_eq!(app.search().current_match().expect("a match").page, 0);
@@ -3251,9 +3328,9 @@ mod tests {
     fn empty_query_holds_no_results() -> Result<(), crate::core::open::OpenError> {
         let mut app = search_app()?;
         app.toggle_search();
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
         assert_eq!(app.search().current_position(), Some((1, 2)));
-        app.on_query("");
+        type_query(&mut app, "");
 
         assert_eq!(app.search().current_position(), None);
         assert!(app.search().current_match().is_none());
@@ -3265,7 +3342,7 @@ mod tests {
     fn closing_search_holds_no_results() -> Result<(), crate::core::open::OpenError> {
         let mut app = search_app()?;
         app.toggle_search();
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
         assert_eq!(app.search().current_position(), Some((1, 2)));
         app.toggle_search();
 
@@ -3282,7 +3359,7 @@ mod tests {
     {
         let mut app = search_app()?;
         app.toggle_search();
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
         assert_eq!(app.search().current_position(), Some((1, 2)));
         app.toggle_search();
         assert!(app.search().matches().is_empty());
@@ -3290,7 +3367,7 @@ mod tests {
         // The field reopens empty; the same query re-runs the search.
         app.toggle_search();
         assert!(app.search().query().is_empty());
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
 
         assert_eq!(app.search().current_position(), Some((1, 2)));
         assert_eq!(app.search().matches().len(), 2);
@@ -3302,7 +3379,7 @@ mod tests {
         let path = fixture_path("sample.pdf");
         let mut app = search_app()?;
         app.toggle_search();
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
         assert_eq!(app.search().current_position(), Some((1, 2)));
 
         // A second document instance stands in for a document change.
@@ -3320,7 +3397,7 @@ mod tests {
     fn query_without_document_holds_no_results() {
         let mut app = App::new();
         app.toggle_search();
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
 
         assert_eq!(app.search().current_position(), None);
         assert!(app.search().current_match().is_none());
@@ -3334,11 +3411,93 @@ mod tests {
         assert!(!state.is_open());
 
         // The field is closed: no query is persisted and no search runs,
-        // even with a document that would match.
-        state.set_query("Provoli fixture", Some(&document));
+        // even with a document that would match — the settle ticks hold
+        // nothing either.
+        state.set_query("Provoli fixture");
+        settle(&mut state, Some(&document));
 
         assert_eq!(state.query(), "");
         assert!(state.matches().is_empty());
+        Ok(())
+    }
+
+    /// Typing marks the query pending without running it (task 168):
+    /// the matches stay empty until the settling tick runs the query.
+    #[test]
+    fn typing_marks_the_query_pending_without_running() -> Result<(), crate::core::open::OpenError>
+    {
+        let path = fixture_path("sample.pdf");
+        let document = crate::core::open::open_document(&path)?;
+        let mut state = SearchState::default();
+        state.toggle();
+        state.set_query("Provoli fixture");
+
+        assert!(
+            state.matches().is_empty(),
+            "typing runs no search: the matches stay empty"
+        );
+        // The settle tick is what runs what typing left pending.
+        settle(&mut state, Some(&document));
+        assert!(
+            !state.matches().is_empty(),
+            "the settling tick runs the pending query"
+        );
+        Ok(())
+    }
+
+    /// The debounce (task 168): a tick that follows a change runs
+    /// nothing — the first tick only clears the change flag — and the
+    /// next tick runs the field's latest query.
+    #[test]
+    fn the_settle_tick_debounces_two_ticks() -> Result<(), crate::core::open::OpenError> {
+        let path = fixture_path("sample.pdf");
+        let document = crate::core::open::open_document(&path)?;
+        let mut state = SearchState::default();
+        state.toggle();
+
+        state.set_query("Provoli fixture");
+        state.settle_search(Some(&document));
+        assert!(
+            state.matches().is_empty(),
+            "a tick that follows a change runs nothing"
+        );
+        state.settle_search(Some(&document));
+        assert!(!state.matches().is_empty(), "the next tick runs the query");
+
+        // And what it runs is the field's latest text: a second query
+        // typed between the ticks is the one that lands.
+        state.set_query("Provoli fixture");
+        state.set_query("no such string");
+        settle(&mut state, Some(&document));
+        assert!(
+            state.matches().is_empty(),
+            "the settle runs the latest query, not the typed-over one"
+        );
+        Ok(())
+    }
+
+    /// A closed field runs no settle search (task 168): its tick is
+    /// not subscribed while closed, and the guard covers a tick in
+    /// flight across the close. Pinned with a query left pending
+    /// across a manual close — without the guard the second tick
+    /// would run it and fill the matches.
+    #[test]
+    fn a_closed_field_runs_no_settle_search() -> Result<(), crate::core::open::OpenError> {
+        let path = fixture_path("sample.pdf");
+        let document = crate::core::open::open_document(&path)?;
+        let mut state = SearchState::default();
+        state.toggle();
+        state.set_query("Provoli fixture");
+        // The field closes with the query still pending — the close
+        // path clears the flags, so the test closes the field directly.
+        state.open = false;
+
+        settle(&mut state, Some(&document));
+
+        assert!(
+            state.matches().is_empty(),
+            "a closed field runs nothing, pending query or not"
+        );
         Ok(())
     }
 
@@ -3361,7 +3520,10 @@ mod tests {
         let document = crate::core::open::open_document(&path)?;
         let mut state = SearchState::default();
         state.toggle();
-        state.set_query("PROVOLI", Some(&document));
+        // Typing stores the query; the settling tick runs it (task
+        // 168) — the case-sensitive run is what the first assert pins.
+        state.set_query("PROVOLI");
+        settle(&mut state, Some(&document));
         assert!(state.matches().is_empty(), "case-sensitive: no match");
 
         // The toggle re-runs the stored query: the fixture line's
@@ -3383,6 +3545,36 @@ mod tests {
         state.set_case_sensitive(false, Some(&document));
         assert!(!state.case_sensitive(), "the flag is set while closed");
         assert!(state.matches().is_empty(), "a closed field re-runs nothing");
+        Ok(())
+    }
+
+    /// A toggle inside the settle window does not re-run the query on
+    /// the next quiet tick (task 168): the toggle's immediate run
+    /// consumes the pending query and its flags, so the ticks find
+    /// nothing to run — the stepped match index survives.
+    #[test]
+    fn a_toggle_inside_the_settle_window_does_not_re_run()
+    -> Result<(), crate::core::open::OpenError> {
+        let path = fixture_path("sample.pdf");
+        let document = crate::core::open::open_document(&path)?;
+        let mut state = SearchState::default();
+        state.toggle();
+        state.set_query("Provoli fixture");
+        // The toggle lands before any tick: its immediate run is the
+        // search for the typed text.
+        state.set_case_sensitive(false, Some(&document));
+        assert_eq!(state.matches().len(), 2);
+        state.step(true);
+        let stepped = state.current_position();
+        assert!(stepped.is_some(), "the step landed on a match");
+
+        settle(&mut state, Some(&document));
+
+        assert_eq!(
+            state.current_position(),
+            stepped,
+            "the quiet tick ran nothing and kept the stepped index"
+        );
         Ok(())
     }
 
@@ -3434,7 +3626,7 @@ mod tests {
         app.prepare_pages(&[(1224, 1224), (1584, 1584)]);
         app.prepare_thumbnails(&[(306, 396), (306, 396)]);
         app.toggle_search();
-        app.on_query("Provoli fixture");
+        type_query(&mut app, "Provoli fixture");
 
         // Both matches are on distinct pages; step to the second. The
         // left pane shows the previews, so both panes land (task 069).

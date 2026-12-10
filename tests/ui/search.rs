@@ -6,6 +6,16 @@ use iced_test::runtime;
 use provoli::app::{self, Message, menu_bar_id};
 use provoli::ui::{App, Pane, SearchStep, jump_field_id, magnifier_button_id, search_field_id};
 
+/// Drive the settling tick until a typed query runs (task 168): two
+/// ticks — the first clears the change flag, the second runs the
+/// query — the way the runtime's subscription drives the field while
+/// the user types. The search tests type and then expect results, so
+/// each query is followed by this drive.
+fn settle(app: &mut App) {
+    let _ = app::update(app, Message::SearchSettle);
+    let _ = app::update(app, Message::SearchSettle);
+}
+
 /// Query → results exist, and the next/previous buttons navigate between
 /// them (wrapping at the ends), commanding both panes to the result's page.
 #[test]
@@ -44,6 +54,8 @@ fn ui_search_navigate() {
             query: "Provoli fixture".to_string(),
         },
     );
+    // The typed query lands on the settling tick (task 168).
+    settle(&mut harness.app);
     let matches = harness.app.search().matches();
     assert_eq!(matches.len(), 2, "one match per fixture page");
     assert_eq!(matches[0].page, 0);
@@ -233,6 +245,8 @@ fn ui_search_highlights_clear() {
             query: "Provoli fixture".to_string(),
         },
     );
+    // The typed query lands on the settling tick (task 168).
+    settle(&mut harness.app);
     let matches = harness.app.search().matches();
     assert_eq!(
         matches.len(),
@@ -325,6 +339,9 @@ fn ui_search_case_toggle() {
             query: "PROVOLI".to_string(),
         },
     );
+    // The typed query lands on the settling tick (task 168), so the
+    // case-sensitive miss the first assert pins has happened.
+    settle(&mut harness.app);
     assert!(
         harness.app.search().matches().is_empty(),
         "the default search is case-sensitive"
@@ -412,6 +429,9 @@ fn ui_search_empty() {
             query: "no such string".to_string(),
         },
     );
+    // The typed query lands on the settling tick (task 168), so the
+    // zero-match hold the first assert pins has happened.
+    settle(&mut harness.app);
     assert!(
         harness.app.search().matches().is_empty(),
         "a zero-match query holds no results"
