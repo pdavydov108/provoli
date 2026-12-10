@@ -93,12 +93,17 @@ pub fn main_view<'a, M: 'a>(
             .height(Length::Fill)
             .into()
     });
-    match (hint, counter) {
-        (None, None) => pane.into(),
-        (Some(hint), None) => Stack::with_children([pane.into(), hint]).into(),
-        (None, Some(counter)) => Stack::with_children([pane.into(), counter]).into(),
-        (Some(hint), Some(counter)) => Stack::with_children([pane.into(), hint, counter]).into(),
-    }
+    // Always a Stack, even with no layers (task 167): the widget at
+    // this level used to switch between the bare pane and a Stack, and
+    // iced rebuilds a subtree wholesale when the widget type above a
+    // node changes — the scrollable's state, and with it the scroll
+    // offset, dies with the old subtree. Keeping the Stack present and
+    // the layers optional children holds the pane's subtree shape —
+    // and its scroll — stable as the layers come and go.
+    let mut layers = vec![pane.into()];
+    layers.extend(hint);
+    layers.extend(counter);
+    Stack::with_children(layers).into()
 }
 
 /// The search result's counter, floating in the main pane's top corner

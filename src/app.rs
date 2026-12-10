@@ -1554,21 +1554,23 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
         Message::PaneResized,
     )
     .into();
-    let body = if app.chat_panel().open() {
-        cosmic::Element::from(cosmic::iced::widget::Stack::with_children(vec![
-            panes,
-            ui::chat::panel(
-                app.chat_panel(),
-                |text| Message::ChatInput { text },
-                || Message::ChatSend,
-                || Message::ChatIncludePageToggled,
-                || Message::ChatSettings,
-                || Message::ChatPanelClosed,
-            ),
-        ]))
-    } else {
-        panes
-    };
+    // The body is always a Stack, the chat panel an optional child
+    // (task 167): switching the body's widget type between the panes
+    // and a Stack made iced rebuild the whole subtree — the panes'
+    // scroll state with it. The always-present Stack keeps the panes'
+    // subtree shape stable as the panel opens and closes.
+    let mut body_layers = vec![panes];
+    if app.chat_panel().open() {
+        body_layers.push(ui::chat::panel(
+            app.chat_panel(),
+            |text| Message::ChatInput { text },
+            || Message::ChatSend,
+            || Message::ChatIncludePageToggled,
+            || Message::ChatSettings,
+            || Message::ChatPanelClosed,
+        ));
+    }
+    let body = cosmic::Element::from(cosmic::iced::widget::Stack::with_children(body_layers));
     ui::chat_settings::popup(
         ui::properties::popup(
             ui::about::popup(body, app.about_open(), || Message::AboutClosed),
@@ -2726,6 +2728,131 @@ mod tests {
             "the duplicate report asks for nothing"
         );
         Ok(())
+    }
+
+    /// The main pane's scroll offset survives the view's structural
+    /// changes (task 167): toggling the search, opening and closing
+    /// the chat panel, and opening and closing the About popup. Each
+    /// of these changes the widget tree's shape — a layer appears over
+    /// the pane, the body gains the chat panel, the popup wrapper
+    /// gains its backdrop — and iced rebuilds the subtree below any
+    /// widget whose tag changed, resetting the scrollable's state with
+    /// it. The offset the wheel's `Scrolled` message reports is the
+    /// observable: it continues from the previous one only if the
+    /// state survived the rebuild.
+    #[test]
+    fn scroll_offset_survives_structural_view_changes() -> Result<(), core::open::OpenError> {
+        use futures::executor::block_on;
+        use iced_test::core::renderer::Headless;
+        use iced_test::core::{Font, Pixels};
+        use iced_test::runtime::user_interface::Cache;
+
+        let (mut app, _boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("many-pages.pdf"))?),
+            &fixture_path("many-pages.pdf"),
+        );
+        let mut renderer = block_on(<cosmic::Renderer as Headless>::new(
+            Font::with_name("Fira Sans"),
+            Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("headless renderer");
+
+        // The first tick scrolls the pane down; every later tick must
+        // continue from the previous offset — a reset would report the
+        // first offset again.
+        let (cache, offset) = wheel_frame(&app, Cache::new(), &mut renderer);
+        assert_eq!(offset, Some(200.0), "the first wheel scrolls the pane");
+
+        // The search counter's layer appears over the pane …
+        let _task = update(&mut app, Message::SearchToggled);
+        let (cache, offset) = wheel_frame(&app, cache, &mut renderer);
+        assert_eq!(offset, Some(400.0), "opening the search kept the scroll");
+
+        // … and leaves again.
+        let _task = update(&mut app, Message::SearchToggled);
+        let (cache, offset) = wheel_frame(&app, cache, &mut renderer);
+        assert_eq!(offset, Some(600.0), "closing the search kept the scroll");
+
+        // The chat panel docks over the panes.
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let (cache, offset) = wheel_frame(&app, cache, &mut renderer);
+        assert_eq!(offset, Some(800.0), "opening the chat kept the scroll");
+
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let (cache, offset) = wheel_frame(&app, cache, &mut renderer);
+        assert_eq!(offset, Some(1000.0), "closing the chat kept the scroll");
+
+        // The About popup wraps the body; its backdrop joins the tree
+        // while it is open. No wheel while it is open — the backdrop's
+        // mouse area sits over the pane — so both popup frames are
+        // rebuild-only.
+        let _task = update(&mut app, Message::About);
+        let cache = rebuild_frame(&app, cache, &mut renderer);
+        let _task = update(&mut app, Message::AboutClosed);
+        let (_cache, offset) = wheel_frame(&app, cache, &mut renderer);
+        assert_eq!(offset, Some(1200.0), "the About popup kept the scroll");
+
+        Ok(())
+    }
+
+    /// One frame of the app's loop: rebuild `app`'s view over the
+    /// carried cache, deliver one wheel tick over the main pane, and
+    /// report the pane's new scroll offset from the `Scrolled` message
+    /// the scrollable produces.
+    fn wheel_frame(
+        app: &ui::App,
+        cache: iced_test::runtime::user_interface::Cache,
+        renderer: &mut cosmic::Renderer,
+    ) -> (iced_test::runtime::user_interface::Cache, Option<f32>) {
+        use iced_test::core::clipboard::Null;
+        use iced_test::core::mouse::{Cursor, Event as MouseEvent, ScrollDelta};
+        use iced_test::core::{Event, Point, Size};
+        use iced_test::runtime::UserInterface;
+
+        let mut ui = UserInterface::build(view(app), Size::new(1024.0, 768.0), cache, renderer);
+        let mut messages = Vec::new();
+        ui.update(
+            // A negative y delta scrolls down: the scrollable flips the
+            // sign, so a positive one hits the top's clamp at offset 0.
+            // The cursor sits over the main pane — the outline pane
+            // ends at x = 160, and the chat panel docks right.
+            &[Event::Mouse(MouseEvent::WheelScrolled {
+                delta: ScrollDelta::Pixels { x: 0.0, y: -200.0 },
+            })],
+            Cursor::Available(Point::new(250.0, 400.0)),
+            renderer,
+            &mut Null,
+            &mut messages,
+        );
+        let offset = main_offset(&messages);
+        (ui.into_cache(), offset)
+    }
+
+    /// A rebuild without a wheel tick: the tree changes shape (a layer
+    /// appears or leaves), but nothing scrolls.
+    fn rebuild_frame(
+        app: &ui::App,
+        cache: iced_test::runtime::user_interface::Cache,
+        renderer: &mut cosmic::Renderer,
+    ) -> iced_test::runtime::user_interface::Cache {
+        use iced_test::core::Size;
+        use iced_test::runtime::UserInterface;
+
+        UserInterface::build(view(app), Size::new(1024.0, 768.0), cache, renderer).into_cache()
+    }
+
+    /// The main pane's offset from the `Scrolled` message a wheel tick
+    /// produces, if any.
+    fn main_offset(messages: &[Message]) -> Option<f32> {
+        messages.iter().find_map(|message| match message {
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset,
+                ..
+            } => Some(*offset),
+            _ => None,
+        })
     }
 
     #[test]
