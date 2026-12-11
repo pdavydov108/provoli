@@ -17,6 +17,10 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
   document's content fingerprint (`fingerprint`, task 155): size,
   the first and last 64 KiB, and the page count folded into a stable
   identity, so a bookmark entry survives moving or renaming the file,
+  the text selection's geometry (`selection`, task 169): the per-page
+  extracted text and the per-glyph boxes behind the point-to-char hit
+  test and the selected range's rect list — the same per-glyph mapping
+  the search highlights live under,
   the chat's settings (`chat`, task 158: the base URL and the model,
   persisted as `chat.yaml` on the same `store` mechanics — never the
   API key), the LLM client (`llm`, task 157): any OpenAI-compatible

@@ -7,7 +7,7 @@ use cosmic::Element;
 use cosmic::iced::Length;
 use cosmic::iced::advanced::widget::Operation;
 use cosmic::iced::advanced::widget::tree::{self, Tree};
-use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
+use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, clipboard, layout, mouse, overlay};
 use cosmic::iced::keyboard;
 use cosmic::iced::widget::canvas::{Canvas, Program};
 use cosmic::iced::widget::container::Container;
@@ -17,6 +17,7 @@ use cosmic::iced::widget::{Column, Stack, canvas, text};
 use cosmic::iced::{Alignment, ContentFit, Event, Point, Rectangle, Size, Vector};
 
 use crate::core::search::Match;
+use crate::core::selection::Selection;
 
 use super::{
     PAGE_SPACING, PANE_COLOR, PageState, Pane, SearchState, Zoom, pane_container,
@@ -26,6 +27,11 @@ use super::{
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.
 const HIGHLIGHT_COLOR: cosmic::iced::Color = cosmic::iced::Color::from_rgba(1.0, 1.0, 0.0, 0.5);
+
+/// The color of the selection's highlight (task 169): a translucent
+/// blue — the convention for selected text — so the selected glyphs
+/// stay readable underneath, like the yellow search highlights.
+const SELECTION_COLOR: cosmic::iced::Color = cosmic::iced::Color::from_rgba(0.30, 0.55, 0.95, 0.45);
 
 /// The fill of a pending page's loading indicator: slightly lighter than
 /// the pane, so the reserved area reads as "working", not empty.
@@ -41,35 +47,62 @@ const PENDING_PAGE_TEXT_COLOR: cosmic::iced::Color =
 /// user's scroll offset in pixels from the top of the content, and the
 /// pane's viewport height. `matches` are the active search's results,
 /// highlighted in yellow on their pages, scaled by `zoom` — the pane's
-/// render scale (task 059). `on_zoom` reports a zoom change from the
-/// Ctrl+wheel wrapper. While `search` is open, its result counter
-/// floats in the pane's top corner (task 067). While no document is
-/// open (`has_document` is false), a centered muted hint floats over
-/// the pane (task 081) — the condition is the App's document state,
-/// not the page list: a loading document's pending placeholders are
-/// pages, and they carry no hint.
+/// render scale (task 059). `selection` is the text selection (task
+/// 169), highlighted in the selection color on its page. `on_zoom`
+/// reports a zoom change from the Ctrl+wheel wrapper;
+/// `on_selection_press` and `on_selection_drag` report the selection
+/// wrapper's press and drag over the pages (task 169): the page under
+/// the cursor (`None` off every page) and the point in the page's pixel
+/// space. While `search` is open, its result counter floats in the
+/// pane's top corner (task 067). While no document is open
+/// (`has_document` is false), a centered muted hint floats over the
+/// pane (task 081) — the condition is the App's document state, not
+/// the page list: a loading document's pending placeholders are pages,
+/// and they carry no hint.
+// The pane's view data plus one closure per interactive widget; a
+// parameter struct would hide the wiring this function exists to
+// show.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pane's view data, one closure per interactive widget"
+)]
 pub fn main_view<'a, M: 'a>(
     pages: &'a [PageState],
     matches: &'a [Match],
+    selection: Option<&'a Selection>,
     zoom: f32,
     search: &'a SearchState,
     has_document: bool,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
+    on_selection_press: impl Fn(Option<usize>, Point) -> M + 'a,
+    on_selection_drag: impl Fn(Option<usize>, Point) -> M + 'a,
 ) -> cosmic::Element<'a, M> {
-    let pages: Vec<cosmic::Element<'a, M>> = pages
+    let elements: Vec<cosmic::Element<'a, M>> = pages
         .iter()
         .enumerate()
-        .map(|(index, page)| page_element(page, matches, index, zoom))
+        .map(|(index, page)| page_element(page, matches, selection, index, zoom))
         .collect();
-    let column = Column::with_children(pages).spacing(PAGE_SPACING);
-    let scrollable = Scrollable::new(column)
-        .id(Pane::Main.id())
-        .on_scroll(move |viewport: Viewport| {
-            on_scroll(viewport.absolute_offset().y, viewport.bounds().height)
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let column = Column::with_children(elements).spacing(PAGE_SPACING);
+    // The selection wrapper (task 169) sits inside the scrollable,
+    // around the column: the scrollable hands its child a cursor
+    // already translated into content space, so the wrapper finds the
+    // page under the cursor among the column's child layouts — no
+    // page-tops math, and the selection is scroll-invariant for free.
+    let selection_text = selection.map(|selection| selection.text.as_str());
+    let scrollable = Scrollable::new(SelectionWrap::new(
+        column,
+        pages,
+        selection_text,
+        on_selection_press,
+        on_selection_drag,
+    ))
+    .id(Pane::Main.id())
+    .on_scroll(move |viewport: Viewport| {
+        on_scroll(viewport.absolute_offset().y, viewport.bounds().height)
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
     // The Ctrl+wheel wrapper (task 059): while Ctrl is held, the wheel
     // over the pane zooms instead of scrolling.
     let pane = Container::new(ZoomWheel::new(scrollable, on_zoom))
@@ -156,14 +189,18 @@ fn empty_hint<'a, M: 'a>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> 
     .center_y(Length::Fill)
 }
 
-/// One page: its image once rendered (with the search highlights
-/// overlaid when the page has matches), or a subtle loading indicator
-/// that reserves the page's space while the background render is
-/// running. `zoom` is the pane's render scale, which the highlights are
-/// scaled by (task 059).
+/// One page: its image once rendered (with the search highlights and
+/// the selection overlaid when the page carries them), or a subtle
+/// loading indicator that reserves the page's space while the
+/// background render is running. `zoom` is the pane's render scale,
+/// which the overlays are scaled by (task 059). `selection` is the
+/// text selection (task 169), highlighted only on its own page — and
+/// only over a rendered page: the overlay layers sit on the page
+/// image, and a pending page reserves its space without one.
 fn page_element<'a, M: 'a>(
     page: &'a PageState,
     matches: &'a [Match],
+    selection: Option<&'a Selection>,
     index: usize,
     zoom: f32,
 ) -> cosmic::Element<'a, M> {
@@ -173,20 +210,50 @@ fn page_element<'a, M: 'a>(
     };
     // Ref-counted clone: cheap, and the widget takes ownership.
     let image: Image = Image::new(image.clone()).width(Length::Fill).height(height);
-    // Overlay the highlights only on pages that actually have some; the
-    // canvas sits on top of the image at the same size, so it is
-    // positioned exactly over the rendered page.
+    // Overlay the highlights and the selection only on the layers that
+    // carry something; each canvas sits on top of the image at the same
+    // size, so it is positioned exactly over the rendered page.
     let highlights = page_highlights(matches, index, page.height, zoom);
-    if highlights.is_empty() {
+    let selected = selection.filter(|selection| selection.page == index);
+    if highlights.is_empty() && selected.is_none() {
         return image.into();
     }
-    let canvas = Canvas::new(HighlightProgram {
-        highlights,
-        size: Size::new(page.width as f32, page.height as f32),
-    })
-    .width(Length::Fill)
-    .height(height);
-    Stack::with_children([image.into(), canvas.into()]).into()
+    let size = Size::new(page.width as f32, page.height as f32);
+    let mut layers = vec![image.into()];
+    if !highlights.is_empty() {
+        layers.push(
+            Canvas::new(HighlightProgram {
+                highlights,
+                color: HIGHLIGHT_COLOR,
+                size,
+            })
+            .width(Length::Fill)
+            .height(height)
+            .into(),
+        );
+    }
+    if let Some(selection) = selected {
+        // The selection's rects are PDF points — the frame the core
+        // reports in — mapped to the page's pixel space the same way
+        // the highlights are, so both overlays draw through the same
+        // contain-fit program.
+        let rects: Vec<Rectangle<f32>> = selection
+            .rects
+            .iter()
+            .map(|rect| page_rect(rect, page.height, zoom))
+            .collect();
+        layers.push(
+            Canvas::new(HighlightProgram {
+                highlights: rects,
+                color: SELECTION_COLOR,
+                size,
+            })
+            .width(Length::Fill)
+            .height(height)
+            .into(),
+        );
+    }
+    Stack::with_children(layers).into()
 }
 
 /// A pending page's loading indicator: a light fill with a centered
@@ -400,34 +467,327 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for ZoomWheel<'_, M> {
     }
 }
 
+/// The main pane's selection wrapper (task 169), around the pane's
+/// column of pages — inside the scrollable, so the cursor arrives
+/// already translated into content space and the page under the cursor
+/// is the column's child whose bounds hold it.
+///
+/// It publishes a press and each drag movement over the pages — the
+/// page under the cursor (`None` in the gaps and off the pages) and
+/// the point in the page's pixel space — and copies the selection on
+/// Ctrl+C. It captures nothing but that copy: the press, the drag, and
+/// the release reach the scrollable untouched, so the wheel-zoom, the
+/// scrollbar drag, and the scroll stay as they were. The cursor over
+/// the scrollbar band arrives levitating (the scrollable levitates it
+/// there), so the wrapper skips it — the band never starts a selection.
+struct SelectionWrap<'a, M> {
+    /// The wrapped column of pages.
+    child: cosmic::Element<'a, M>,
+    /// The pages' pixel sizes, for inverting the contain-fit the page
+    /// image is drawn with: the element is the pane's width, the image
+    /// centered inside it.
+    pages: &'a [PageState],
+    /// The selected text to copy on Ctrl+C; `None` while nothing is
+    /// selected.
+    selection_text: Option<&'a str>,
+    /// Reports a press over the pages: the page under the cursor
+    /// (`None` off every page) and the point in the page's pixel space.
+    on_press: Box<dyn Fn(Option<usize>, Point) -> M + 'a>,
+    /// Reports a drag movement over the pages, as the press does.
+    on_drag: Box<dyn Fn(Option<usize>, Point) -> M + 'a>,
+}
+
+impl<'a, M> SelectionWrap<'a, M> {
+    /// Wraps `child` (the pane's column of pages), publishing the press
+    /// and the drag movements over the pages and copying the selection
+    /// on Ctrl+C.
+    pub fn new(
+        child: impl Into<cosmic::Element<'a, M>>,
+        pages: &'a [PageState],
+        selection_text: Option<&'a str>,
+        on_press: impl Fn(Option<usize>, Point) -> M + 'a,
+        on_drag: impl Fn(Option<usize>, Point) -> M + 'a,
+    ) -> Self {
+        Self {
+            child: child.into(),
+            pages,
+            selection_text,
+            on_press: Box::new(on_press),
+            on_drag: Box::new(on_drag),
+        }
+    }
+}
+
+impl<'a, M: 'a> From<SelectionWrap<'a, M>> for cosmic::Element<'a, M> {
+    fn from(wrap: SelectionWrap<'a, M>) -> Self {
+        Element::new(wrap)
+    }
+}
+
+/// The wrapper's tree state: whether the left button is held over the
+/// pages right now — the drag in progress. iced keeps it across view
+/// rebuilds; the release and the cursor's leaving the window both end
+/// it, and the scrollable never captures a release, so the flag cannot
+/// strand.
+struct SelectionState {
+    /// The left button is held (a drag is in progress).
+    pressed: bool,
+}
+
+impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for SelectionWrap<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<SelectionState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(SelectionState { pressed: false })
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.child)]
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &cosmic::iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.child
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &cosmic::iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.child
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &cosmic::iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<SelectionState>();
+        // The cursor's position, in content space (the scrollable
+        // translated it): `None` when it levitates — over the
+        // scrollbar band or off the scrollable.
+        let position = cursor.position();
+        match event {
+            // The copy (task 169): Ctrl+C with the control modifier
+            // held copies the selection — see `copy_selection`.
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if !shell.is_event_captured()
+                    && modifiers.control()
+                    && matches!(key.as_ref(), keyboard::Key::Character("c")) =>
+            {
+                self.copy_selection(clipboard, shell);
+            }
+            // The press anchors a selection drag (task 169): published,
+            // never captured — the scrollable below sees it as before.
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if !shell.is_event_captured() && position.is_some() =>
+            {
+                state.pressed = true;
+                let (page, point) = self.hit_test(layout, position);
+                shell.publish((self.on_press)(page, point));
+            }
+            // The drag moves the focus (task 169), only while the
+            // button is held and the cursor is over the pages.
+            Event::Mouse(mouse::Event::CursorMoved { .. })
+                if state.pressed && position.is_some() =>
+            {
+                let (page, point) = self.hit_test(layout, position);
+                shell.publish((self.on_drag)(page, point));
+            }
+            // The drag ends here — the selection stays, finalized at
+            // the last drag (the app overwrites the anchor at the next
+            // press). The release and the cursor's leaving the window
+            // both end the wrapper's drag.
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            | Event::Mouse(mouse::Event::CursorLeft) => {
+                state.pressed = false;
+            }
+            _ => {}
+        }
+        self.child.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &cosmic::iced::Renderer,
+    ) -> mouse::Interaction {
+        self.child.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut cosmic::iced::Renderer,
+        theme: &cosmic::Theme,
+        renderer_style: &cosmic::iced::advanced::renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.child.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            renderer_style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &cosmic::iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, cosmic::Theme, cosmic::Renderer>> {
+        self.child.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, M> SelectionWrap<'a, M> {
+    /// The copy (task 169): the selected text goes to the clipboard
+    /// here — the widget layer is where iced hands the clipboard out
+    /// (the app level has no handle). A focused text field's own copy
+    /// wins: the field captures the press before the pane's subtree is
+    /// dispatched (the Stack sends the topmost layer first and stops at
+    /// a capture), and the app's key subscription never reports a
+    /// captured press. Without a selection, nothing is written and the
+    /// press stays unconsumed.
+    fn copy_selection(&self, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, M>) {
+        if let Some(text) = self.selection_text {
+            clipboard.write(clipboard::Kind::Standard, text.to_owned());
+            shell.capture_event();
+        }
+    }
+
+    /// The `(page, point)` under the cursor (task 169): the page is the
+    /// column's child whose bounds hold the position — `None` in the
+    /// gaps between the pages — and the point is the position mapped
+    /// into that page's pixel space: the page element draws the page
+    /// image contain-fit and centered (the Image widget's convention,
+    /// the one the highlight canvas copies), so the position is
+    /// un-letterboxed, un-centered, and unscaled by the same fit,
+    /// inverted.
+    fn hit_test(&self, layout: Layout<'_>, position: Option<Point>) -> (Option<usize>, Point) {
+        let Some(position) = position else {
+            return (None, Point::ORIGIN);
+        };
+        let Some((index, bounds)) = layout.children().enumerate().find_map(|(index, child)| {
+            let bounds = child.bounds();
+            bounds.contains(position).then_some((index, bounds))
+        }) else {
+            return (None, position);
+        };
+        let Some(page) = self.pages.get(index) else {
+            return (None, position);
+        };
+        let element = bounds.size();
+        let size = Size::new(page.width as f32, page.height as f32);
+        let fit = ContentFit::Contain.fit(size, element);
+        let scale = fit.width / size.width;
+        let origin = Point::new(
+            (element.width - fit.width) / 2.0,
+            (element.height - fit.height) / 2.0,
+        );
+        let point = Point::new(
+            (position.x - bounds.x - origin.x) / scale,
+            (position.y - bounds.y - origin.y) / scale,
+        );
+        (Some(index), point)
+    }
+}
+
 /// The matches on `page` as highlight rectangles in page pixel space
-/// (top-left origin). The core reports PDF coordinates (points, origin
-/// bottom-left), so the y is flipped against the page height and
-/// everything is scaled by the render scale.
+/// (top-left origin).
 fn page_highlights(
     matches: &[Match],
     page: usize,
     height_px: u32,
     scale: f32,
 ) -> Vec<Rectangle<f32>> {
-    let height_px = height_px as f32;
     matches
         .iter()
         .filter(|match_| match_.page == page)
-        .map(|match_| {
-            let rect = &match_.rect;
-            Rectangle::new(
-                Point::new(rect.x * scale, height_px - (rect.y + rect.height) * scale),
-                Size::new(rect.width * scale, rect.height * scale),
-            )
-        })
+        .map(|match_| page_rect(&match_.rect, height_px, scale))
         .collect()
 }
 
-/// A canvas program that fills the page's search highlights in yellow.
+/// A PDF-point rect mapped to the page's pixel space (top-left origin,
+/// scaled by the render scale): the y flipped against the page height —
+/// the frame the highlight canvas draws in (task 059). The selection's
+/// rects share the mapping (task 169), so both overlays draw through
+/// the same contain-fit program.
+fn page_rect(rect: &pdf_oxide::geometry::Rect, height_px: u32, scale: f32) -> Rectangle<f32> {
+    let height_px = height_px as f32;
+    Rectangle::new(
+        Point::new(rect.x * scale, height_px - (rect.y + rect.height) * scale),
+        Size::new(rect.width * scale, rect.height * scale),
+    )
+}
+
+/// A canvas program that fills rectangles in one color: the search
+/// highlights in yellow (task 067) and the selection's rects in the
+/// selection color (task 169).
 struct HighlightProgram {
     /// The highlights in page pixel space (top-left origin).
     highlights: Vec<Rectangle<f32>>,
+    /// The fill color.
+    color: cosmic::iced::Color,
     /// The page's pixel size at the render scale.
     size: Size,
 }
@@ -459,7 +819,7 @@ impl<M> Program<M, cosmic::Theme, cosmic::Renderer> for HighlightProgram {
             frame.fill_rectangle(
                 origin + Vector::new(highlight.x * scale, highlight.y * scale),
                 Size::new(highlight.width * scale, highlight.height * scale),
-                HIGHLIGHT_COLOR,
+                self.color,
             );
         }
         vec![frame.into_geometry()]
@@ -511,11 +871,14 @@ mod tests {
         let _pane = main_view(
             &pages,
             matches,
+            None,
             DEFAULT_ZOOM,
             &search,
             true,
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
         );
     }
 
@@ -527,11 +890,14 @@ mod tests {
         let _pane = main_view(
             &pages,
             matches,
+            None,
             DEFAULT_ZOOM,
             &search,
             true,
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
         );
     }
 
@@ -544,11 +910,14 @@ mod tests {
         let _pane = main_view(
             &pages,
             matches,
+            None,
             DEFAULT_ZOOM,
             &search,
             false,
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
         );
     }
 
@@ -560,11 +929,42 @@ mod tests {
         let _pane = main_view(
             &pages,
             &matches,
+            None,
             DEFAULT_ZOOM,
             &search,
             true,
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+        );
+    }
+
+    #[test]
+    fn main_view_with_a_selection() {
+        // The selection over page one (task 169): the pane builds with
+        // the selection's text and the page's rects — the overlay
+        // layer's inputs — without the view knowing the geometry.
+        let pages = [rendered(1224, 1584), rendered(1224, 1584)];
+        let matches: &[Match] = &[];
+        let search = SearchState::default();
+        let selection = crate::core::selection::Selection {
+            page: 0,
+            range: 0..7,
+            text: "Provoli".to_string(),
+            rects: vec![pdf_oxide::geometry::Rect::new(72.0, 720.0, 5.2, 12.0); 7],
+        };
+        let _pane = main_view(
+            &pages,
+            matches,
+            Some(&selection),
+            DEFAULT_ZOOM,
+            &search,
+            true,
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            |_, _| (),
         );
     }
 
@@ -573,6 +973,95 @@ mod tests {
         // The wrapper is a plain widget: it builds around any child, with
         // a zoom callback of the pane's message type.
         let _wheel = ZoomWheel::new(text("a page"), |zoom| zoom);
+    }
+
+    #[test]
+    fn selection_wrap_wraps_a_column() {
+        // The selection wrapper is a plain widget too (task 169): it
+        // builds around the pane's column, with the pages' sizes, the
+        // selected text, and the press/drag callbacks.
+        let pages = [rendered(1224, 1584)];
+        let _wrap = SelectionWrap::new(text("a page"), &pages, Some("sel"), |_, _| (), |_, _| ());
+    }
+
+    #[test]
+    fn selection_rects_map_like_the_highlights() {
+        // The selection's rects share the highlights' mapping (task
+        // 169): the fixture's glyph at PDF point (72, 720), 12 pt tall,
+        // lands at the same pixel the highlight of a match there does —
+        // 120 px below the page top at the default zoom, 72 px from the
+        // left.
+        let rect = pdf_oxide::geometry::Rect::new(72.0, 720.0, 5.2, 12.0);
+        let mapped = page_rect(&rect, 1584, DEFAULT_ZOOM);
+        assert_eq!(mapped.x, 144.0);
+        assert_eq!(mapped.y, 120.0);
+        assert_eq!(mapped.width, 10.4);
+        assert_eq!(mapped.height, 24.0);
+    }
+
+    /// The wrapper's hit test against a laid-out column: the children
+    /// at the positions the scrollable's child layouts carry, in a
+    /// 700-px-wide pane.
+    fn column_layout(children: Vec<layout::Node>, height: f32) -> layout::Node {
+        layout::Node::with_children(Size::new(700.0, height), children)
+    }
+
+    #[test]
+    fn selection_wrap_hit_test_inverts_the_contain_fit() {
+        // The fixture page at the default zoom (1224x1584 px) in a
+        // 700-px-wide pane element: the page image is contain-fit and
+        // centered inside the element (scale 700/1224, the origin
+        // (0, 339.1)), and the wrapper inverts exactly that (task 169).
+        let pages = [rendered(1224, 1584)];
+        let wrap = SelectionWrap::new(text("a page"), &pages, None, |_, _| (), |_, _| ());
+        let column = column_layout(vec![layout::Node::new(Size::new(700.0, 1584.0))], 1584.0);
+        let layout = layout::Layout::new(&column);
+
+        // The element's center maps to the page's center ...
+        let (index, point) = wrap.hit_test(layout, Some(Point::new(350.0, 792.0)));
+        assert_eq!(index, Some(0));
+        assert!((point.x - 612.0).abs() < 0.1, "the x unscales: {point:?}");
+        assert!((point.y - 792.0).abs() < 0.1, "the y unorigin: {point:?}");
+
+        // ... and the letterbox's top-left corner maps to the page's
+        // top-left corner.
+        let (index, point) = wrap.hit_test(layout, Some(Point::new(0.0, 339.1)));
+        assert_eq!(index, Some(0));
+        assert!(point.x.abs() < 0.1, "the corner's x: {point:?}");
+        assert!(point.y.abs() < 0.1, "the corner's y: {point:?}");
+
+        // A point below the page element — the column's space under it —
+        // holds no page.
+        let (index, _) = wrap.hit_test(layout, Some(Point::new(350.0, 1600.0)));
+        assert_eq!(index, None);
+    }
+
+    #[test]
+    fn selection_wrap_hit_test_finds_the_page_under_the_cursor() {
+        // Two stacked pages with the pane's spacing: the hit test finds
+        // the page whose element bounds hold the cursor, and maps the
+        // point into that page's own pixel space (task 169). The second
+        // page is narrower than the element, so it letterboxes on the
+        // sides instead.
+        let pages = [rendered(1224, 1584), rendered(612, 792)];
+        let wrap = SelectionWrap::new(text("a page"), &pages, None, |_, _| (), |_, _| ());
+        let second = layout::Node::new(Size::new(700.0, 792.0)).move_to(Point::new(0.0, 1594.0));
+        let column = column_layout(
+            vec![layout::Node::new(Size::new(700.0, 1584.0)), second],
+            2386.0,
+        );
+        let layout = layout::Layout::new(&column);
+
+        // The second page's center: page two, its own middle — the
+        // letterbox's side margin (44 px) unscaled out.
+        let (index, point) = wrap.hit_test(layout, Some(Point::new(350.0, 1594.0 + 396.0)));
+        assert_eq!(index, Some(1));
+        assert!((point.x - 306.0).abs() < 0.1, "the x unscales: {point:?}");
+        assert!((point.y - 396.0).abs() < 0.1, "the y unorigin: {point:?}");
+
+        // The gap between the pages holds no page.
+        let (index, _) = wrap.hit_test(layout, Some(Point::new(350.0, 1589.0)));
+        assert_eq!(index, None);
     }
 
     #[test]

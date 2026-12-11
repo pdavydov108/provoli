@@ -107,6 +107,23 @@ pub struct App {
     /// (`"current / total"`). A scroll report and a submit both clear it,
     /// so the field returns to mirroring the (new) current page.
     jump_field: Option<String>,
+    /// The text selection on the main pane (task 169): `None` while
+    /// nothing is selected. A press-and-drag over a page's text sets
+    /// it; a press off the text clears it; the document swap wipes it
+    /// — a selection belongs to one document's one page.
+    selection: Option<crate::core::selection::Selection>,
+    /// The press a selection drag extends (task 169): `(the page the
+    /// drag started on, the anchor glyph's byte)`, while a drag is in
+    /// progress, `None` otherwise. The drag's focus is clamped to the
+    /// start page: dragging onto another page or off the text keeps
+    /// the last focus.
+    selection_drag: Option<(usize, usize)>,
+    /// The per-page text the selection reads (task 169), built lazily
+    /// on a page's first pointer event: `None` while a page's text is
+    /// unbuilt, `Some` once built — a failed extraction's empty page
+    /// text is cached too, so a failing page is extracted once, not on
+    /// every event. Wiped with the document.
+    page_texts: Vec<Option<crate::core::selection::PageText>>,
     /// The left pane's in-flight scroll command, as `(the offset the pane
     /// will settle on, the viewport height it was clamped with)` (task
     /// 019): `Some` from when a scroll is commanded until its
@@ -812,6 +829,9 @@ impl App {
             recents: Vec::new(),
             search: SearchState::default(),
             jump_field: None,
+            selection: None,
+            selection_drag: None,
+            page_texts: Vec::new(),
             pending_left_scroll: None,
             left_offsets: BTreeMap::new(),
             last_main_offset: 0.0,
@@ -832,7 +852,8 @@ impl App {
 
     /// Store the open document, for text search and bookmarks. A new
     /// document invalidates any previous results, so the search state is
-    /// reset to its default and the bookmarks are re-extracted: no result
+    /// reset to its default, the selection and its page texts are
+    /// dropped (task 169), and the bookmarks are re-extracted: no result
     /// state can span two documents. An extraction error is logged and
     /// holds no bookmarks.
     pub fn set_document(&mut self, document: Arc<crate::core::open::Document>) {
@@ -845,6 +866,12 @@ impl App {
         };
         self.document = Some(document);
         self.search = SearchState::default();
+        // The selection and its page texts belong to the outgoing
+        // document (task 169): the new document's pages start with no
+        // selection and unbuilt page texts.
+        self.selection = None;
+        self.selection_drag = None;
+        self.page_texts = Vec::new();
     }
 
     /// Load `document` (opened from `path`), replacing whatever is loaded
@@ -2422,6 +2449,105 @@ impl App {
         let pages = self.request_rendering(Pane::Main, offset, self.viewport(Pane::Main));
         Some((pages, offset, document))
     }
+
+    /// The main pane's text selection (task 169), for the overlay and
+    /// the copy; `None` while nothing is selected.
+    pub fn selection(&self) -> Option<&crate::core::selection::Selection> {
+        self.selection.as_ref()
+    }
+
+    /// The main pane's selection press (task 169): the wrapper's report
+    /// of a press over the main pane, with the page under the cursor
+    /// (`None` off every page) and the point in the page's pixel space.
+    ///
+    /// A press on a page's text anchors the selection there — one
+    /// glyph, the press's own — and starts a drag from it; a press off
+    /// the text (a gap, off the page, a page that will not extract)
+    /// clears the selection and any drag in progress.
+    pub fn selection_press(&mut self, page: Option<usize>, point: cosmic::iced::Point) {
+        let Some((page, byte)) = self.hit_test(page, point) else {
+            self.clear_selection();
+            return;
+        };
+        self.selection_drag = Some((page, byte));
+        self.set_selection(page, byte, byte);
+    }
+
+    /// The main pane's selection drag (task 169): the wrapper's report
+    /// of a drag's movement, with the page under the cursor and the
+    /// point in the page's pixel space.
+    ///
+    /// The focus follows the drag only while it stays on the page it
+    /// started on and over that page's text: a drag onto another page
+    /// or off the text is ignored, keeping the last focus (task 169's
+    /// clamp). A drag without a press on the text — the press was off
+    /// it, or the wrapper never saw one — extends nothing.
+    pub fn selection_drag(&mut self, page: Option<usize>, point: cosmic::iced::Point) {
+        let Some((start, anchor)) = self.selection_drag else {
+            return;
+        };
+        if page != Some(start) {
+            return;
+        }
+        let Some((_, focus)) = self.hit_test(page, point) else {
+            return;
+        };
+        self.set_selection(start, anchor, focus);
+    }
+
+    /// The `(page, byte)` of the glyph under `point` (task 169), in
+    /// PDF points: the page-pixel point converted by the zoom — x
+    /// divided, y flipped against the page's pixel height (PDF's origin
+    /// is bottom-left, the pixels' top-left) — and hit against the
+    /// page's lazily-built text. `None` when `page` is `None` (off
+    /// every page), the page is unknown, or no glyph covers the point.
+    fn hit_test(
+        &mut self,
+        page: Option<usize>,
+        point: cosmic::iced::Point,
+    ) -> Option<(usize, usize)> {
+        let page = page?;
+        let height = self.pages.get(page)?.height;
+        let x = point.x / self.zoom;
+        let y = (height as f32 - point.y) / self.zoom;
+        let byte = self.page_text(page)?.char_at(x, y)?;
+        Some((page, byte))
+    }
+
+    /// The page's lazily-built text (task 169), or `None` while no
+    /// document is loaded. The first call for a page extracts it; a
+    /// failed extraction caches the empty page text, so a failing page
+    /// is extracted once, not on every pointer event.
+    fn page_text(&mut self, page: usize) -> Option<&crate::core::selection::PageText> {
+        let document = self.document()?;
+        self.page_texts.resize_with(page + 1, || None);
+        let slot = self.page_texts.get_mut(page)?;
+        Some(slot.get_or_insert_with(|| crate::core::selection::PageText::build(&document, page)))
+    }
+
+    /// Record the selection covering the glyphs at `anchor` and
+    /// `focus` on `page` (task 169): the range, its text for the copy,
+    /// and the glyphs' boxes for the overlay — the page text sliced and
+    /// mapped once, here, so the view only draws what it is given.
+    fn set_selection(&mut self, page: usize, anchor: usize, focus: usize) {
+        let selection = self.page_text(page).map(|text| {
+            let range = text.range_between(anchor, focus);
+            crate::core::selection::Selection {
+                page,
+                text: text.slice(range.clone()).to_owned(),
+                rects: text.rects(range.clone()),
+                range,
+            }
+        });
+        self.selection = selection;
+    }
+
+    /// Drop the selection and any drag in progress (task 169): a press
+    /// off the text lands here, as does the document swap's reset.
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selection_drag = None;
+    }
 }
 
 /// The pane split's ratio for the left pane's `width` in pixels (task
@@ -2699,6 +2825,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2785,6 +2913,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -3108,6 +3238,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
     }
@@ -3130,6 +3262,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
     }
@@ -3153,6 +3287,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
         Ok(())
@@ -3178,6 +3314,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
     }
@@ -3201,6 +3339,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
         Ok(())

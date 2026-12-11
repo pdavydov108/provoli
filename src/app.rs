@@ -248,6 +248,19 @@ pub enum Message {
         key: cosmic::iced::keyboard::Key,
         modifiers: cosmic::iced::keyboard::Modifiers,
     },
+    /// A press over the main pane's pages (task 169): the page under
+    /// the cursor (`None` off every page) and the point in the page's
+    /// pixel space — the selection wrapper's press.
+    SelectionPress {
+        page: Option<usize>,
+        point: Point,
+    },
+    /// A drag over the main pane's pages (task 169), as the press: the
+    /// selection wrapper's drag movement.
+    SelectionDrag {
+        page: Option<usize>,
+        point: Point,
+    },
     /// The cosmic header's surface channel (task 102): the header's menu
     /// bar reports its responsive state through it; the message is
     /// re-emitted as `cosmic::Action::Surface` for the runtime to
@@ -1552,6 +1565,17 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::PaneResized(event) => pane_resized(app, event),
         Message::SaveDue => save_due(app),
         Message::Key { key, modifiers } => key_pressed(app, key, modifiers),
+        // The selection wrapper's press and drag (task 169): the state
+        // converts the page-pixel point and drives the selection — no
+        // task, nothing to render beyond the next frame's overlay.
+        Message::SelectionPress { page, point } => {
+            app.selection_press(page, point);
+            Task::none()
+        }
+        Message::SelectionDrag { page, point } => {
+            app.selection_drag(page, point);
+            Task::none()
+        }
         // The header's channel is intercepted by the `Application` impl
         // (task 102) before it reaches the app state — unreachable here.
         Message::Surface(_) => Task::none(),
@@ -1567,8 +1591,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// row's × (task 070), a pressed row (a single press navigates; the
 /// double the app times into the row's rename, task 094), and the editing
 /// row's field — its typed title, Enter (save) and Esc (cancel) (task
-/// 094) — the left pane's mode tabs (task 069), and the main pane's
-/// zoom; the properties popup's backdrop (task 066), the About panel's
+/// 094) — the left pane's mode tabs (task 069), the main pane's zoom,
+/// and the selection wrapper's press and drag over the main pane's
+/// pages (task 169); the properties popup's backdrop (task 066), the About panel's
 /// backdrop (task 153), and the chat settings dialog's backdrop (task
 /// 158) report their closes;
 /// all other messages come from the background render task or the header
@@ -1601,6 +1626,8 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
             viewport_height,
         },
         |change| Message::Zoom { change },
+        |page, point| Message::SelectionPress { page, point },
+        |page, point| Message::SelectionDrag { page, point },
         Message::PaneResized,
     )
     .into();
@@ -2797,6 +2824,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
     }
@@ -2824,6 +2853,8 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
             |_| (),
         );
         Ok(())

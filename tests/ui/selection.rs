@@ -1,0 +1,417 @@
+//! Text selection tests (task 169): the selection model on the app
+//! state — the press anchors on the glyph under it, the drag extends
+//! the focus, a new press resets, a drag off the page or off the text
+//! keeps the last focus, and the document swap clears — the hit test's
+//! zoom conversion, the wrapper's press and drag through the real
+//! scrollable (the cursor translated into content space, the scroll and
+//! the zoom untouched), and the copy through the injected clipboard.
+
+use cosmic::iced::{ContentFit, Point, Rectangle, Size, Vector};
+use provoli::app::{self, Message};
+use provoli::ui::{Pane, Zoom};
+
+use crate::harness;
+
+/// The fixture's first glyph: the span "Provoli fixture: page one"
+/// starts at PDF point (72, 720), 12 pt tall, on a 612x792 pt page —
+/// at the default zoom (2.0) the page is 1224x1584 px, and the core's
+/// tests pin `char_at(72.5, 726)` as glyph 0. In page-pixel space that
+/// point is (145, 132): the x doubled, the y doubled and flipped
+/// against the page's pixel height.
+const GLYPH_P: Point = Point { x: 145.0, y: 132.0 };
+
+/// A point mid-line — PDF (100, 726), which the core's tests pin as a
+/// glyph — in page-pixel space at the default zoom: (200, 132).
+const GLYPH_MID: Point = Point { x: 200.0, y: 132.0 };
+
+/// A press over the first glyph anchors a one-glyph selection there
+/// (task 169): the page, the text, the range, and the glyph's rects.
+#[test]
+fn selection_press_anchors_one_glyph() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    let selection = harness
+        .app
+        .selection()
+        .expect("the press anchors a selection");
+    assert_eq!(selection.page, 0);
+    assert_eq!(selection.text, "P", "the anchor's own glyph");
+    assert_eq!(selection.range, 0..1, "one glyph, both endpoints");
+    assert_eq!(selection.rects.len(), 1, "the glyph's box for the overlay");
+    assert_eq!(selection.rects[0].x, 72.0, "the fixture's span origin");
+}
+
+/// A drag extends the focus from the anchor (task 169): the selection
+/// covers both endpoint glyphs, their text, and their rects.
+#[test]
+fn selection_drag_extends_the_focus() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(0), GLYPH_MID);
+    let selection = harness
+        .app
+        .selection()
+        .expect("the drag extends the selection");
+    assert_eq!(selection.page, 0);
+    assert!(
+        selection.text.starts_with('P'),
+        "the range starts at the anchor"
+    );
+    assert!(
+        selection.text.chars().count() > 1,
+        "the focus passed the anchor: {:?}",
+        selection.text
+    );
+    assert_eq!(
+        selection.range.start, 0,
+        "the range starts at the anchor's byte"
+    );
+    assert!(
+        !selection.rects.is_empty(),
+        "the covered glyphs' boxes for the overlay"
+    );
+    assert!(
+        selection.rects.len() <= selection.text.chars().count(),
+        "at most one rect per character"
+    );
+
+    // Dragging backwards re-covers the same range (the endpoints are
+    // inclusive of both, in either order).
+    harness.app.selection_drag(Some(0), GLYPH_P);
+    let selection = harness.app.selection().expect("the selection stays");
+    assert_eq!(selection.range.start, 0);
+    assert!(selection.text.starts_with('P'));
+}
+
+/// A new press resets the selection (task 169): the anchor becomes the
+/// new press's glyph, the focus with it — one glyph again.
+#[test]
+fn selection_new_press_resets() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(0), GLYPH_MID);
+    assert!(
+        harness
+            .app
+            .selection()
+            .expect("a selection")
+            .text
+            .chars()
+            .count()
+            > 1
+    );
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    let selection = harness.app.selection().expect("the new press anchors");
+    assert_eq!(
+        selection.text, "P",
+        "the selection is the new anchor's glyph"
+    );
+    assert_eq!(selection.range, 0..1);
+}
+
+/// A press off the text clears the selection (task 169): a gap between
+/// glyphs, off the page entirely, or with no page under the cursor.
+#[test]
+fn selection_press_off_the_text_clears() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    assert!(harness.app.selection().is_some());
+
+    // The page's middle: no glyph covers it (the fixture's only span is
+    // at the top).
+    harness
+        .app
+        .selection_press(Some(0), Point::new(612.0, 792.0));
+    assert!(
+        harness.app.selection().is_none(),
+        "a press off the text clears"
+    );
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_press(None, GLYPH_P);
+    assert!(
+        harness.app.selection().is_none(),
+        "a press off every page clears"
+    );
+}
+
+/// A drag clamps to the page it started on (task 169): a drag onto
+/// another page or off that page's text keeps the last focus.
+#[test]
+fn selection_drag_clamps_to_the_page() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(0), GLYPH_MID);
+    let extended = harness.app.selection().expect("a selection").text.clone();
+
+    // Onto the other page: the fixture's page two carries text too, but
+    // the drag started on page one and stays clamped to it.
+    harness.app.selection_drag(Some(1), GLYPH_MID);
+    assert_eq!(
+        harness.app.selection().expect("the selection stays").text,
+        extended,
+        "a drag onto another page is ignored"
+    );
+
+    // Off the text on the same page: the last focus stays.
+    harness
+        .app
+        .selection_drag(Some(0), Point::new(612.0, 792.0));
+    assert_eq!(
+        harness.app.selection().expect("the selection stays").text,
+        extended,
+        "a drag off the text is ignored"
+    );
+}
+
+/// The hit test converts by the zoom (task 169): the same glyph under
+/// the same PDF point, hit at a different zoom through the correspondingly
+/// scaled page-pixel point.
+#[test]
+fn selection_hit_test_converts_by_the_zoom() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // Two steps in: the zoom is 2.5, the page 1530x1980 px. The glyph
+    // at PDF (72.5, 726) — page pixels (181.25, 165): the x scaled, the
+    // y flipped against the new pixel height.
+    let _ = harness.app.set_zoom(Zoom::In);
+    let _ = harness.app.set_zoom(Zoom::In);
+    harness
+        .app
+        .selection_press(Some(0), Point::new(181.25, 165.0));
+    assert_eq!(
+        harness
+            .app
+            .selection()
+            .expect("the glyph is hit at the new zoom")
+            .text,
+        "P"
+    );
+}
+
+/// The document swap clears the selection and its page texts (task
+/// 169): the outgoing document's selection does not outlive it.
+#[test]
+fn selection_document_swap_clears() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    assert!(harness.app.selection().is_some());
+
+    let document = std::sync::Arc::new(
+        provoli::core::open::open_document(&harness::fixtures_dir().join("bookmarks.pdf"))
+            .expect("the fixture opens"),
+    );
+    harness.app.set_document(document);
+    assert!(
+        harness.app.selection().is_none(),
+        "the document swap clears the selection"
+    );
+}
+
+/// The wrapper's press and drag through the real scrollable (task
+/// 169): the scrollable translates the cursor into content space, the
+/// wrapper finds the page under it and reports the point in the page's
+/// pixel space — and the press, the drag, and the release leave the
+/// scroll and the zoom untouched (the wrapper captures nothing).
+#[test]
+fn selection_press_drag_through_the_scrollable() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    let mut sim = harness::view_simulator(&harness.app);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+
+    // The first page's element in content space: the column's first
+    // child, the page's full height at the default zoom.
+    let element = Rectangle::new(
+        Point::new(content.x, content.y),
+        Size::new(content.width, 1584.0),
+    );
+    // The page image is contain-fit and centered inside the element —
+    // the same fit the wrapper inverts — so a page-pixel point maps to
+    // the window through it.
+    let page_size = Size::new(1224.0, 1584.0);
+    let fit = ContentFit::Contain.fit(page_size, element.size());
+    let scale = fit.width / page_size.width;
+    let origin = Vector::new(
+        (element.width - fit.width) / 2.0,
+        (element.height - fit.height) / 2.0,
+    );
+    let window = |point: Point| {
+        element.position() + origin + Vector::new(point.x * scale, point.y * scale) - translation
+    };
+
+    // The press over the first glyph, the drag to the mid-line glyph,
+    // the release — each through the real event dispatch.
+    let press = window(GLYPH_P);
+    sim.point_at(press);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
+    )]);
+    let drag = window(GLYPH_MID);
+    sim.point_at(drag);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: drag },
+    )]);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::ButtonReleased(cosmic::iced::mouse::Button::Left),
+    )]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+
+    // The wrapper reports the press and the drag, with the page and the
+    // point in the page's pixel space — and nothing else: the release
+    // emits none, and the scroll and the zoom stay untouched.
+    let [
+        Message::SelectionPress { page, point },
+        Message::SelectionDrag { .. },
+    ] = messages.as_slice()
+    else {
+        panic!("the drag reports exactly the press and the drag, got {messages:?}",);
+    };
+    assert_eq!(*page, Some(0), "the page under the cursor");
+    assert!(
+        (point.x - GLYPH_P.x).abs() < 0.01 && (point.y - GLYPH_P.y).abs() < 0.01,
+        "the point round-trips into the page's pixel space: {point:?}"
+    );
+    assert!(
+        !messages
+            .iter()
+            .any(|message| matches!(message, Message::Scrolled { .. } | Message::Zoom { .. })),
+        "the drag leaves the scroll and the zoom alone"
+    );
+
+    // The real `update` turns the reports into the selection.
+    for message in messages {
+        let _task = app::update(&mut harness.app, message);
+    }
+    let selection = harness.app.selection().expect("the selection landed");
+    assert_eq!(selection.page, 0);
+    assert!(
+        selection.text.starts_with('P'),
+        "the drag's focus passed the anchor: {:?}",
+        selection.text
+    );
+}
+
+/// The hit test under a scroll offset (task 169): the scrollable
+/// translates the cursor into content space, so the wrapper reports the
+/// same page-pixel point for the same glyph wherever the pane is
+/// scrolled — the selection is scroll-invariant. The wheel's own scroll
+/// report comes first; the press reports exactly the selection.
+#[test]
+fn selection_hit_test_under_a_scroll_offset() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    let mut sim = harness::view_simulator(&harness.app);
+    // Wheel down over the pane: the first page moves up, the glyph
+    // stays in view.
+    let (bounds, _, _) = harness::pane_scrollable(&mut sim, Pane::Main);
+    sim.point_at(bounds.center());
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::WheelScrolled {
+            delta: cosmic::iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -300.0 },
+        },
+    )]);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+    assert!(translation.y > 0.0, "the pane scrolled down");
+
+    // The same glyph, through the same contain-fit mapping — the window
+    // point moved with the scroll, and the content-space cursor moved
+    // with it, so the report is the same page-pixel point.
+    let element = Rectangle::new(
+        Point::new(content.x, content.y),
+        Size::new(content.width, 1584.0),
+    );
+    let page_size = Size::new(1224.0, 1584.0);
+    let fit = ContentFit::Contain.fit(page_size, element.size());
+    let scale = fit.width / page_size.width;
+    let origin = Vector::new(
+        (element.width - fit.width) / 2.0,
+        (element.height - fit.height) / 2.0,
+    );
+    let press = element.position() + origin + Vector::new(GLYPH_P.x * scale, GLYPH_P.y * scale)
+        - translation;
+    sim.point_at(press);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
+    )]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+
+    let [
+        Message::Scrolled { .. },
+        Message::SelectionPress { page, point },
+    ] = messages.as_slice()
+    else {
+        panic!("the wheel reports the scroll and the press the selection, got {messages:?}",);
+    };
+    assert_eq!(*page, Some(0), "the page under the cursor");
+    assert!(
+        (point.x - GLYPH_P.x).abs() < 0.01 && (point.y - GLYPH_P.y).abs() < 0.01,
+        "the scrolled press reports the same page-pixel point: {point:?}"
+    );
+}
+
+/// Ctrl+C copies the selection through the injected clipboard (task
+/// 169): the wrapper writes the selected text to the clipboard and
+/// captures the press — and with no selection, it writes nothing.
+#[test]
+fn selection_ctrl_c_copies() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // No selection: the copy writes nothing and captures nothing.
+    let mut clipboard = harness::MockClipboard::default();
+    let statuses = harness::simulate_with_clipboard(
+        app::view(&harness.app),
+        &mut clipboard,
+        &[copy_event()],
+        cosmic::iced::mouse::Cursor::Unavailable,
+    );
+    assert!(clipboard.written.is_empty(), "no selection, no copy");
+    assert!(
+        !statuses.contains(&cosmic::iced::event::Status::Captured),
+        "the press stays unconsumed"
+    );
+
+    // A selection: the copy writes its text and captures the press.
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(0), GLYPH_MID);
+    let text = harness.app.selection().expect("a selection").text.clone();
+    let mut clipboard = harness::MockClipboard::default();
+    let statuses = harness::simulate_with_clipboard(
+        app::view(&harness.app),
+        &mut clipboard,
+        &[copy_event()],
+        cosmic::iced::mouse::Cursor::Unavailable,
+    );
+    assert_eq!(clipboard.written, vec![text], "the selection copies");
+    assert!(
+        statuses.contains(&cosmic::iced::event::Status::Captured),
+        "the copy captures the press"
+    );
+}
+
+/// The Ctrl+C press: the key the wrapper's copy matches, held with the
+/// control modifier.
+fn copy_event() -> cosmic::iced::Event {
+    harness::key_press_event(
+        cosmic::iced::keyboard::Key::Character("c".into()),
+        cosmic::iced::keyboard::Modifiers::CTRL,
+        None,
+    )
+}
