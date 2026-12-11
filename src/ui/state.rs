@@ -107,16 +107,19 @@ pub struct App {
     /// (`"current / total"`). A scroll report and a submit both clear it,
     /// so the field returns to mirroring the (new) current page.
     jump_field: Option<String>,
-    /// The text selection on the main pane (task 169): `None` while
-    /// nothing is selected. A press-and-drag over a page's text sets
-    /// it; a press off the text clears it; the document swap wipes it
-    /// — a selection belongs to one document's one page.
+    /// The text selection on the main pane (tasks 169 and 171): `None`
+    /// while nothing is selected. A press-and-drag over the pages sets
+    /// it — a drag that runs past a page's edge extends it into the
+    /// next — as one slice per page it covers; a press off the text
+    /// clears it; the document swap wipes it — a selection belongs to
+    /// one document.
     selection: Option<crate::core::selection::Selection>,
     /// The press a selection drag extends (task 169): `(the page the
     /// drag started on, the anchor glyph's byte)`, while a drag is in
-    /// progress, `None` otherwise. The drag's focus is clamped to the
-    /// start page: dragging onto another page or off the text keeps
-    /// the last focus.
+    /// progress, `None` otherwise. The drag's focus follows it across
+    /// pages (task 171): onto another page's text or margin the
+    /// selection extends there; off every page it keeps the last
+    /// focus.
     selection_drag: Option<(usize, usize)>,
     /// The per-page text the selection reads (task 169), built lazily
     /// on a page's first pointer event: `None` while a page's text is
@@ -2470,29 +2473,29 @@ impl App {
             return;
         };
         self.selection_drag = Some((page, byte));
-        self.set_selection(page, byte, byte);
+        self.set_selection((page, byte), (page, byte));
     }
 
-    /// The main pane's selection drag (task 169): the wrapper's report
-    /// of a drag's movement, with the page under the cursor and the
-    /// point in the page's pixel space.
+    /// The main pane's selection drag (tasks 169 and 171): the wrapper's
+    /// report of a drag's movement, with the page under the cursor and
+    /// the point in the page's pixel space.
     ///
-    /// The focus follows the drag only while it stays on the page it
-    /// started on and over that page's text: a drag onto another page
-    /// or off the text is ignored, keeping the last focus (task 169's
-    /// clamp). A drag without a press on the text — the press was off
-    /// it, or the wrapper never saw one — extends nothing.
+    /// The focus follows the drag anywhere over the pages: on a page's
+    /// text, to the glyph under it; off the text but on the page, to the
+    /// page's nearest edge char — a drag into a margin extends the
+    /// selection to the page's first or last char. A drag onto another
+    /// page extends the selection across pages (task 171); dragging back
+    /// to the anchor's page shrinks it to that page. Off every page — a
+    /// gap, off the column — the focus keeps its last resolved position,
+    /// and a drag without a press on the text extends nothing.
     pub fn selection_drag(&mut self, page: Option<usize>, point: cosmic::iced::Point) {
         let Some((start, anchor)) = self.selection_drag else {
             return;
         };
-        if page != Some(start) {
-            return;
-        }
-        let Some((_, focus)) = self.hit_test(page, point) else {
+        let Some(focus) = self.hit_test_drag(page, point) else {
             return;
         };
-        self.set_selection(start, anchor, focus);
+        self.set_selection((start, anchor), focus);
     }
 
     /// The main pane's selection word (task 170): the wrapper's report
@@ -2525,7 +2528,7 @@ impl App {
             .and_then(|text| text.text().get(start..end))
             .and_then(|word| word.chars().next_back())
             .map_or(start, |c| end - c.len_utf8());
-        self.set_selection(page, start, last);
+        self.set_selection((page, start), (page, last));
         // The word ends any drag in progress: the pair's first press
         // started one, and no drag runs from a double-press (the
         // wrapper stops it there) — the stale drag ends here, the
@@ -2533,23 +2536,47 @@ impl App {
         self.selection_drag = None;
     }
 
-    /// The `(page, byte)` of the glyph under `point` (task 169), in
-    /// PDF points: the page-pixel point converted by the zoom — x
-    /// divided, y flipped against the page's pixel height (PDF's origin
-    /// is bottom-left, the pixels' top-left) — and hit against the
-    /// page's lazily-built text. `None` when `page` is `None` (off
-    /// every page), the page is unknown, or no glyph covers the point.
+    /// The `(page, byte)` of the glyph under `point` (task 169): the
+    /// page-pixel point converted to the page's PDF frame and hit
+    /// against the page's lazily-built text. `None` when `page` is
+    /// `None` (off every page), the page is unknown, or no glyph covers
+    /// the point.
     fn hit_test(
         &mut self,
         page: Option<usize>,
         point: cosmic::iced::Point,
     ) -> Option<(usize, usize)> {
         let page = page?;
-        let height = self.pages.get(page)?.height;
-        let x = point.x / self.zoom;
-        let y = (height as f32 - point.y) / self.zoom;
+        let (x, y) = self.pdf_point(page, point)?;
         let byte = self.page_text(page)?.char_at(x, y)?;
         Some((page, byte))
+    }
+
+    /// The `(page, byte)` a drag's focus resolves to (task 171): the
+    /// glyph under the point, or — off the text but on the page — the
+    /// page's nearest edge char, so a drag into a margin extends the
+    /// selection to the page's first or last char. `None` off every
+    /// page (the wrapper could not resolve the page — a gap, off the
+    /// column): the focus keeps its last resolved position.
+    fn hit_test_drag(
+        &mut self,
+        page: Option<usize>,
+        point: cosmic::iced::Point,
+    ) -> Option<(usize, usize)> {
+        let page = page?;
+        let (x, y) = self.pdf_point(page, point)?;
+        let text = self.page_text(page)?;
+        let byte = text.char_at(x, y).or_else(|| text.edge_byte(x, y))?;
+        Some((page, byte))
+    }
+
+    /// The page-pixel point in the page's PDF-point frame (task 169): x
+    /// divided by the zoom — y flipped against the page's pixel height
+    /// (PDF's origin is bottom-left, the pixels' top-left), the same
+    /// transform the highlights' mapping inverts.
+    fn pdf_point(&self, page: usize, point: cosmic::iced::Point) -> Option<(f32, f32)> {
+        let height = self.pages.get(page)?.height;
+        Some((point.x / self.zoom, (height as f32 - point.y) / self.zoom))
     }
 
     /// The page's lazily-built text (task 169), or `None` while no
@@ -2563,21 +2590,50 @@ impl App {
         Some(slot.get_or_insert_with(|| crate::core::selection::PageText::build(&document, page)))
     }
 
-    /// Record the selection covering the glyphs at `anchor` and
-    /// `focus` on `page` (task 169): the range, its text for the copy,
-    /// and the glyphs' boxes for the overlay — the page text sliced and
-    /// mapped once, here, so the view only draws what it is given.
-    fn set_selection(&mut self, page: usize, anchor: usize, focus: usize) {
-        let selection = self.page_text(page).map(|text| {
-            let range = text.range_between(anchor, focus);
-            crate::core::selection::Selection {
-                page,
-                text: text.slice(range.clone()).to_owned(),
-                rects: text.rects(range.clone()),
-                range,
+    /// Record the selection from `anchor` to `focus` — each a
+    /// `(page, byte)` (tasks 169 and 171): one slice per page the
+    /// range covers, from the anchor's page to the focus's page in
+    /// document order — the anchor's page from its byte to the page's
+    /// end, the pages between whole, the focus's page from its first
+    /// char to its byte — each page's text sliced and the glyphs' boxes
+    /// mapped once, here, so the view only draws what it is given. The
+    /// copy text is the pages' slices joined with a single newline
+    /// (task 171's rule). A page whose text will not extract
+    /// contributes no slice and no text.
+    fn set_selection(&mut self, anchor: (usize, usize), focus: (usize, usize)) {
+        // The lower page leads: an upward drag's focus opens the range.
+        let (start, end) = if anchor <= focus {
+            (anchor, focus)
+        } else {
+            (focus, anchor)
+        };
+        let mut pages = Vec::new();
+        let mut parts = Vec::new();
+        for page in start.0..=end.0 {
+            let Some(text) = self.page_text(page) else {
+                continue;
+            };
+            if text.text().is_empty() {
+                continue;
             }
-        });
-        self.selection = selection;
+            let range = if page == start.0 && page == end.0 {
+                text.range_between(start.1, end.1)
+            } else if page == start.0 {
+                start.1..text.text().len()
+            } else if page == end.0 {
+                text.range_between(0, end.1)
+            } else {
+                0..text.text().len()
+            };
+            parts.push(text.slice(range.clone()).to_owned());
+            pages.push(crate::core::selection::PageSelection {
+                page,
+                range: range.clone(),
+                rects: text.rects(range),
+            });
+        }
+        let text = parts.join("\n");
+        self.selection = Some(crate::core::selection::Selection { pages, text });
     }
 
     /// Drop the selection and any drag in progress (task 169): a press

@@ -26,22 +26,44 @@ pub struct Glyph {
     pub rect: Rect,
 }
 
-/// A dragged text selection on one page (task 169): where it is, what
-/// it covers, and what to copy.
+/// One page's slice of a dragged text selection (task 171): the page
+/// the slice lives on, the selected byte range in its text, and the
+/// selected glyphs' boxes. A selection that crosses pages carries one
+/// slice per page it covers.
 #[derive(Debug, PartialEq)]
-pub struct Selection {
-    /// The page the selection lives on (0-based).
+pub struct PageSelection {
+    /// The page the slice lives on (0-based).
     pub page: usize,
     /// The selected byte range in the page's text: the glyphs' own
     /// bytes, any separator spaces the range spans included (the copy
     /// slices the page's text with it).
     pub range: Range<usize>,
-    /// The selected text, for the copy.
-    pub text: String,
     /// The selected glyphs' boxes, in PDF points — the overlay's
     /// geometry, zoom-independent (the view maps it to pixels per
     /// frame, like the search highlights).
     pub rects: Vec<Rect>,
+}
+
+/// A dragged text selection (tasks 169 and 171): where it is, what it
+/// covers, and what to copy. The selection may cross pages — a drag
+/// that runs past a page's edge extends into the next one — as one
+/// slice per page it covers, and the copy joins the pages' text with
+/// the recorded rule (a single newline between them).
+#[derive(Debug, PartialEq)]
+pub struct Selection {
+    /// The page slices, in page order.
+    pub pages: Vec<PageSelection>,
+    /// The selected text — the pages' slices joined with the rule
+    /// (task 171: a single newline between the pages) — for the copy.
+    pub text: String,
+}
+
+impl Selection {
+    /// The slice on `page`, for that page's overlay (task 171): `None`
+    /// when the selection does not reach the page.
+    pub fn slice(&self, page: usize) -> Option<&PageSelection> {
+        self.pages.iter().find(|slice| slice.page == page)
+    }
 }
 
 /// A page's extractable text with its glyphs' boxes (task 169), in PDF
@@ -184,6 +206,61 @@ impl PageText {
         }
         rects
     }
+
+    /// The byte of the page's edge char nearest a point no glyph
+    /// covers (task 171): a drag into a page's margin extends the
+    /// selection to the page's first char above or left of its text and
+    /// to its last char below or right of it — the cross-page drag's
+    /// entry into a page whose text sits elsewhere. A point level with
+    /// the text within its span — a gap between two glyph boxes — has
+    /// no edge: the focus stays, and the drag's next movement lands on
+    /// the glyph beside it. `None` while the page carries no glyph
+    /// boxes (the empty page text, the rotated page's boxes), which
+    /// stay unselectable.
+    pub fn edge_byte(&self, x: f32, y: f32) -> Option<usize> {
+        // The text's bounding band, in PDF points: every glyph box's
+        // extent.
+        let mut band: Option<(f32, f32, f32, f32)> = None;
+        for span in &self.spans {
+            for glyph in &span.glyphs {
+                band = Some(match band {
+                    Some((min_x, min_y, max_x, max_y)) => (
+                        min_x.min(glyph.rect.x),
+                        min_y.min(glyph.rect.y),
+                        max_x.max(glyph.rect.x + glyph.rect.width),
+                        max_y.max(glyph.rect.y + glyph.rect.height),
+                    ),
+                    // The first glyph's box seeds the band.
+                    None => (
+                        glyph.rect.x,
+                        glyph.rect.y,
+                        glyph.rect.x + glyph.rect.width,
+                        glyph.rect.y + glyph.rect.height,
+                    ),
+                });
+            }
+        }
+        let (min_x, min_y, max_x, max_y) = band?;
+        let last = self.text.chars().next_back()?;
+        let last_byte = self.text.len() - last.len_utf8();
+        if y > max_y {
+            // Above the text: the page's first char.
+            Some(0)
+        } else if y < min_y {
+            // Below it: the page's last char.
+            Some(last_byte)
+        } else if x < min_x {
+            // Level with the text but left of it: the first char.
+            Some(0)
+        } else if x > max_x {
+            // Level with the text but right of it: the last char.
+            Some(last_byte)
+        } else {
+            // Level with the text within its span — a gap between two
+            // glyph boxes: no edge, the focus stays.
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -243,6 +320,74 @@ mod tests {
         assert_eq!(page.char_at(72.5, 790.0), None);
         // Past the span's end (the span is ~129.4 pt wide from x = 72).
         assert_eq!(page.char_at(400.0, 726.0), None);
+    }
+
+    #[test]
+    fn edge_byte_maps_a_margin_point_to_the_nearest_page_edge() {
+        let page = fixture(0);
+        // The text's band: the span at PDF (72, 720), 12 pt tall,
+        // ~129.4 pt wide — x from 72 to ~201.4, y from 720 to 732 (the
+        // char_at tests pin the line's hits and misses around it). The
+        // page's last char is the text's final byte.
+        let last = page.text().len() - 1;
+        // Above the text: the page's first char.
+        assert_eq!(page.edge_byte(100.0, 750.0), Some(0));
+        // Below it: the page's last char.
+        assert_eq!(page.edge_byte(100.0, 400.0), Some(last));
+        // Level with the text, left of it: the first char.
+        assert_eq!(page.edge_byte(10.0, 726.0), Some(0));
+        // Right of it: the last char.
+        assert_eq!(page.edge_byte(400.0, 726.0), Some(last));
+        // A page with no glyph boxes — the rotated fixture's — has no
+        // edge either: it stays unselectable.
+        assert_eq!(rotated_fixture().edge_byte(100.0, 726.0), None);
+    }
+
+    #[test]
+    fn a_gap_between_glyph_boxes_keeps_the_focus() {
+        // Two spans side by side: the searcher's separator rule joins
+        // them with a space, and the space carries no glyph box — a
+        // point level with the text in that gap is inside the band but
+        // covered by no glyph. The fixture's single spans have
+        // contiguous boxes, so this hand-built page pins the gap branch.
+        let page = PageText {
+            text: "ab cd".to_string(),
+            spans: vec![
+                Span {
+                    bytes: 0..2,
+                    glyphs: vec![
+                        Glyph {
+                            char: 'a',
+                            rect: Rect::new(72.0, 720.0, 6.0, 12.0),
+                        },
+                        Glyph {
+                            char: 'b',
+                            rect: Rect::new(78.0, 720.0, 6.0, 12.0),
+                        },
+                    ],
+                },
+                Span {
+                    bytes: 3..5,
+                    glyphs: vec![
+                        Glyph {
+                            char: 'c',
+                            rect: Rect::new(90.0, 720.0, 6.0, 12.0),
+                        },
+                        Glyph {
+                            char: 'd',
+                            rect: Rect::new(96.0, 720.0, 6.0, 12.0),
+                        },
+                    ],
+                },
+            ],
+        };
+        // In the separator's gap: level with the text, inside the
+        // band's span — no edge, the focus stays.
+        assert_eq!(page.edge_byte(87.0, 726.0), None);
+        // The margins still resolve around the gap: above the text, the
+        // first char; below it, the last (the text's final byte).
+        assert_eq!(page.edge_byte(87.0, 740.0), Some(0));
+        assert_eq!(page.edge_byte(87.0, 400.0), Some(4));
     }
 
     #[test]

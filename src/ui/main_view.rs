@@ -197,9 +197,10 @@ fn empty_hint<'a, M: 'a>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> 
 /// loading indicator that reserves the page's space while the
 /// background render is running. `zoom` is the pane's render scale,
 /// which the overlays are scaled by (task 059). `selection` is the
-/// text selection (task 169), highlighted only on its own page — and
-/// only over a rendered page: the overlay layers sit on the page
-/// image, and a pending page reserves its space without one.
+/// text selection (tasks 169 and 171), highlighted on the page's own
+/// slice when the selection reaches it — and only over a rendered
+/// page: the overlay layers sit on the page image, and a pending page
+/// reserves its space without one.
 fn page_element<'a, M: 'a>(
     page: &'a PageState,
     matches: &'a [Match],
@@ -217,7 +218,9 @@ fn page_element<'a, M: 'a>(
     // carry something; each canvas sits on top of the image at the same
     // size, so it is positioned exactly over the rendered page.
     let highlights = page_highlights(matches, index, page.height, zoom);
-    let selected = selection.filter(|selection| selection.page == index);
+    // The selection's slice on this page (task 171): `None` when the
+    // selection does not reach it.
+    let selected = selection.and_then(|selection| selection.slice(index));
     if highlights.is_empty() && selected.is_none() {
         return image.into();
     }
@@ -976,17 +979,27 @@ mod tests {
 
     #[test]
     fn main_view_with_a_selection() {
-        // The selection over page one (task 169): the pane builds with
-        // the selection's text and the page's rects — the overlay
-        // layer's inputs — without the view knowing the geometry.
+        // The selection over the pages (tasks 169 and 171): the pane
+        // builds with the selection's joined text and each page's own
+        // slice's rects — the overlay layers' inputs — without the view
+        // knowing the geometry.
         let pages = [rendered(1224, 1584), rendered(1224, 1584)];
         let matches: &[Match] = &[];
         let search = SearchState::default();
         let selection = crate::core::selection::Selection {
-            page: 0,
-            range: 0..7,
-            text: "Provoli".to_string(),
-            rects: vec![pdf_oxide::geometry::Rect::new(72.0, 720.0, 5.2, 12.0); 7],
+            pages: vec![
+                crate::core::selection::PageSelection {
+                    page: 0,
+                    range: 0..7,
+                    rects: vec![pdf_oxide::geometry::Rect::new(72.0, 720.0, 5.2, 12.0); 7],
+                },
+                crate::core::selection::PageSelection {
+                    page: 1,
+                    range: 0..2,
+                    rects: vec![pdf_oxide::geometry::Rect::new(72.0, 720.0, 5.2, 12.0); 2],
+                },
+            ],
+            text: "Provoli\nPr".to_string(),
         };
         let _pane = main_view(
             &pages,

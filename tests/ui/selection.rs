@@ -1,10 +1,13 @@
-//! Text selection tests (task 169): the selection model on the app
+//! Text selection tests (tasks 169–171): the selection model on the app
 //! state — the press anchors on the glyph under it, the drag extends
-//! the focus, a new press resets, a drag off the page or off the text
-//! keeps the last focus, and the document swap clears — the hit test's
-//! zoom conversion, the wrapper's press and drag through the real
-//! scrollable (the cursor translated into content space, the scroll and
-//! the zoom untouched), and the copy through the injected clipboard.
+//! the focus across pages (a drag into a margin extends to the page's
+//! nearest edge char, dragging back to the anchor's page shrinks the
+//! selection to it), a new press resets, and the document swap clears —
+//! the hit test's zoom conversion, the wrapper's press and drag through
+//! the real scrollable (the cursor translated into content space, the
+//! scroll and the zoom untouched), the double-press's word selection,
+//! and the copy through the injected clipboard (pages' slices joined
+//! with a single newline).
 
 use cosmic::iced::{ContentFit, Point, Rectangle, Size, Vector};
 use provoli::app::{self, Message};
@@ -36,11 +39,12 @@ fn selection_press_anchors_one_glyph() {
         .app
         .selection()
         .expect("the press anchors a selection");
-    assert_eq!(selection.page, 0);
+    assert_eq!(selection.pages.len(), 1, "one page's slice");
     assert_eq!(selection.text, "P", "the anchor's own glyph");
-    assert_eq!(selection.range, 0..1, "one glyph, both endpoints");
-    assert_eq!(selection.rects.len(), 1, "the glyph's box for the overlay");
-    assert_eq!(selection.rects[0].x, 72.0, "the fixture's span origin");
+    let slice = selection.slice(0).expect("the page's slice");
+    assert_eq!(slice.range, 0..1, "one glyph, both endpoints");
+    assert_eq!(slice.rects.len(), 1, "the glyph's box for the overlay");
+    assert_eq!(slice.rects[0].x, 72.0, "the fixture's span origin");
 }
 
 /// A drag extends the focus from the anchor (task 169): the selection
@@ -56,7 +60,7 @@ fn selection_drag_extends_the_focus() {
         .app
         .selection()
         .expect("the drag extends the selection");
-    assert_eq!(selection.page, 0);
+    assert_eq!(selection.pages.len(), 1, "one page's slice");
     assert!(
         selection.text.starts_with('P'),
         "the range starts at the anchor"
@@ -66,16 +70,17 @@ fn selection_drag_extends_the_focus() {
         "the focus passed the anchor: {:?}",
         selection.text
     );
+    let slice = selection.slice(0).expect("the page's slice");
     assert_eq!(
-        selection.range.start, 0,
+        slice.range.start, 0,
         "the range starts at the anchor's byte"
     );
     assert!(
-        !selection.rects.is_empty(),
+        !slice.rects.is_empty(),
         "the covered glyphs' boxes for the overlay"
     );
     assert!(
-        selection.rects.len() <= selection.text.chars().count(),
+        slice.rects.len() <= selection.text.chars().count(),
         "at most one rect per character"
     );
 
@@ -83,7 +88,7 @@ fn selection_drag_extends_the_focus() {
     // inclusive of both, in either order).
     harness.app.selection_drag(Some(0), GLYPH_P);
     let selection = harness.app.selection().expect("the selection stays");
-    assert_eq!(selection.range.start, 0);
+    assert_eq!(selection.slice(0).expect("the page's slice").range.start, 0);
     assert!(selection.text.starts_with('P'));
 }
 
@@ -113,7 +118,7 @@ fn selection_new_press_resets() {
         selection.text, "P",
         "the selection is the new anchor's glyph"
     );
-    assert_eq!(selection.range, 0..1);
+    assert_eq!(selection.slice(0).expect("the page's slice").range, 0..1);
 }
 
 /// A press off the text clears the selection (task 169): a gap between
@@ -144,34 +149,126 @@ fn selection_press_off_the_text_clears() {
     );
 }
 
-/// A drag clamps to the page it started on (task 169): a drag onto
-/// another page or off that page's text keeps the last focus.
+/// A drag across the page boundary extends the selection into the next
+/// page (task 171): the anchor's page selects whole from the anchor,
+/// the next page's slice runs from its first char to the focus, and the
+/// copy text joins the two pages' slices with a single newline.
 #[test]
-fn selection_drag_clamps_to_the_page() {
+fn selection_drag_crosses_pages() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // The anchor on page one's first glyph, the focus on page two's
+    // first glyph.
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(1), GLYPH_P);
+    let selection = harness.app.selection().expect("the drag crosses pages");
+    assert_eq!(selection.pages.len(), 2, "a slice per page");
+    let first = selection.slice(0).expect("page one's slice");
+    assert_eq!(first.range, 0..25, "page one selects whole from the anchor");
+    assert_eq!(first.rects.len(), 25, "one box per char");
+    let second = selection.slice(1).expect("page two's slice");
+    assert_eq!(second.range, 0..1, "page two selects up to the focus");
+    assert_eq!(second.rects.len(), 1, "the focus glyph's box");
+    assert_eq!(
+        selection.text, "Provoli fixture: page one\nP",
+        "the copy joins the pages with a single newline"
+    );
+}
+
+/// Dragging back to the anchor's page shrinks the selection to that
+/// page (task 171): the next page's slice drops once the focus leaves
+/// it, and the selection is the anchor page's range again.
+#[test]
+fn selection_drag_back_shrinks_to_one_page() {
     let mut harness = harness::Harness::boot("sample.pdf");
     harness::feed_task(&mut harness.app, harness.boot_task);
 
     harness.app.selection_press(Some(0), GLYPH_P);
-    harness.app.selection_drag(Some(0), GLYPH_MID);
-    let extended = harness.app.selection().expect("a selection").text.clone();
-
-    // Onto the other page: the fixture's page two carries text too, but
-    // the drag started on page one and stays clamped to it.
-    harness.app.selection_drag(Some(1), GLYPH_MID);
+    harness.app.selection_drag(Some(1), GLYPH_P);
     assert_eq!(
-        harness.app.selection().expect("the selection stays").text,
-        extended,
-        "a drag onto another page is ignored"
+        harness.app.selection().expect("a selection").pages.len(),
+        2,
+        "the drag crossed into page two"
     );
 
-    // Off the text on the same page: the last focus stays.
+    // The focus back on page one: the selection shrinks to it.
+    harness.app.selection_drag(Some(0), GLYPH_P);
+    let selection = harness.app.selection().expect("the selection stays");
+    assert_eq!(selection.pages.len(), 1, "one page's slice again");
+    assert!(selection.slice(1).is_none(), "page two's slice is gone");
+    assert_eq!(selection.slice(0).expect("the page's slice").range, 0..1);
+    assert_eq!(selection.text, "P");
+}
+
+/// A drag up from the top selects into the previous page (task 171):
+/// the anchor on the later page, the focus on the earlier one — the
+/// previous page's slice runs from the focus's byte, the anchor's page
+/// selects up to the anchor.
+#[test]
+fn selection_drag_up_selects_into_the_previous_page() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // The mid-line glyph's byte on page one, through the same hit test
+    // the drag runs (PDF (100, 726)).
+    let document = std::sync::Arc::new(
+        provoli::core::open::open_document(&harness::fixtures_dir().join("sample.pdf"))
+            .expect("the fixture opens"),
+    );
+    let text = provoli::core::selection::PageText::build(&document, 0);
+    let mid = text.char_at(100.0, 726.0).expect("the mid-line glyph");
+
+    // The anchor on page two's first glyph, the focus up on page one's
+    // mid-line glyph.
+    harness.app.selection_press(Some(1), GLYPH_P);
+    harness.app.selection_drag(Some(0), GLYPH_MID);
+    let selection = harness
+        .app
+        .selection()
+        .expect("the drag selects into the previous page");
+    assert_eq!(selection.pages.len(), 2, "a slice per page");
+    let first = selection.slice(0).expect("page one's slice");
+    assert_eq!(
+        first.range,
+        mid..25,
+        "the previous page's slice runs from the focus's byte"
+    );
+    let second = selection.slice(1).expect("page two's slice");
+    assert_eq!(second.range, 0..1, "the anchor's page selects up to it");
+    assert_eq!(
+        selection.text,
+        format!("{}\nP", text.slice(mid..25)),
+        "the join carries the pages' slices"
+    );
+}
+
+/// A drag into a page's margin extends the selection to the page's
+/// nearest edge char (task 171): the focus below the text lands on its
+/// last char, so the page selects whole — and the copy carries both
+/// pages' full text with the newline join.
+#[test]
+fn selection_drag_into_a_margin_extends_to_the_edge() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    // Page two's lower half: no glyph covers it (the fixture's text sits
+    // at the top), so the edge rule lands the focus on the page's last
+    // char.
     harness
         .app
-        .selection_drag(Some(0), Point::new(612.0, 792.0));
+        .selection_drag(Some(1), Point::new(612.0, 792.0));
+    let selection = harness.app.selection().expect("the margin extends");
+    assert_eq!(selection.pages.len(), 2, "a slice per page");
     assert_eq!(
-        harness.app.selection().expect("the selection stays").text,
-        extended,
-        "a drag off the text is ignored"
+        selection.slice(1).expect("page two's slice").range,
+        0..25,
+        "the page below the focus selects whole"
+    );
+    assert_eq!(
+        selection.text, "Provoli fixture: page one\nProvoli fixture: page two",
+        "the copy joins both pages' full text"
     );
 }
 
@@ -279,7 +376,7 @@ fn selection_press_drag_through_the_scrollable() {
         let _task = app::update(&mut harness.app, message);
     }
     let selection = harness.app.selection().expect("the selection landed");
-    assert_eq!(selection.page, 0);
+    assert_eq!(selection.pages.len(), 1, "one page's slice");
     assert!(
         selection.text.starts_with('P'),
         "the drag's focus passed the anchor: {:?}",
@@ -374,6 +471,29 @@ fn selection_ctrl_c_copies() {
     );
 }
 
+/// Ctrl+C copies a selection that crosses pages (task 171): the
+/// clipboard receives the pages' slices joined with the single-newline
+/// rule — the copy seam carries the join.
+#[test]
+fn selection_ctrl_c_copies_a_cross_page_selection() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(1), GLYPH_P);
+    let text = harness.app.selection().expect("a selection").text.clone();
+    assert_eq!(text, "Provoli fixture: page one\nP");
+
+    let mut clipboard = harness::MockClipboard::default();
+    let _statuses = harness::simulate_with_clipboard(
+        app::view(&harness.app),
+        &mut clipboard,
+        &[copy_event()],
+        cosmic::iced::mouse::Cursor::Unavailable,
+    );
+    assert_eq!(clipboard.written, vec![text], "the joined text copies");
+}
+
 /// A double-press on a word's glyph selects exactly that word (task
 /// 170): the text, the range, and the rects are the word's chars and
 /// glyph boxes — the space after the word excluded.
@@ -388,8 +508,9 @@ fn selection_word_selects_the_word() {
     harness.app.selection_word(Some(0), GLYPH_P);
     let selection = harness.app.selection().expect("the press anchors the word");
     assert_eq!(selection.text, "Provoli");
-    assert_eq!(selection.range, 0..7);
-    assert_eq!(selection.rects.len(), 7, "one box per char");
+    let slice = selection.slice(0).expect("the page's slice");
+    assert_eq!(slice.range, 0..7);
+    assert_eq!(slice.rects.len(), 7, "one box per char");
 
     // The mid-line glyph: whatever word it lands in, the selection is a
     // word run — no space inside, one rect per char.
@@ -405,7 +526,7 @@ fn selection_word_selects_the_word() {
         selection.text
     );
     assert_eq!(
-        selection.rects.len(),
+        selection.slice(0).expect("the page's slice").rects.len(),
         selection.text.chars().count(),
         "one box per char"
     );
@@ -502,7 +623,11 @@ fn double_press_selects_the_word() {
     }
     let selection = harness.app.selection().expect("the word is selected");
     assert_eq!(selection.text, "Provoli", "the word under the press");
-    assert_eq!(selection.range, 0..7, "the boundary neighbour excluded");
+    assert_eq!(
+        selection.slice(0).expect("the page's slice").range,
+        0..7,
+        "the boundary neighbour excluded"
+    );
 }
 
 /// The window point of a page-pixel point on the first page: the
