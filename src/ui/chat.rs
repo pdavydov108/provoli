@@ -21,7 +21,7 @@ use cosmic::iced::theme::{Base, Palette};
 use cosmic::iced::widget::markdown::{self, Settings, Style};
 use cosmic::iced::widget::tooltip::Position;
 use cosmic::iced::widget::{Checkbox, Column, Row, Scrollable, Space, button, text, tooltip};
-use cosmic::iced::{Length, Pixels};
+use cosmic::iced::{Background, Border, Color, Length, Pixels};
 use cosmic::widget::text_editor::{Action, Binding, KeyPress, Status};
 
 use super::properties::{panel_chrome_body, row_spacing};
@@ -131,6 +131,7 @@ pub fn panel<'a, M: 'a + Clone + 'static>(
                 // tests find the field by bounds instead.
                 cosmic::widget::TextEditor::new(state.content())
                     .placeholder(INPUT_PLACEHOLDER)
+                    .style(editor_style)
                     .on_action(on_action)
                     .key_binding(move |key_press| editor_key_binding(key_press, on_send))
                     .height(EDITOR_HEIGHT),
@@ -173,6 +174,48 @@ fn editor_key_binding<M>(key_press: KeyPress, on_send: impl Fn() -> M) -> Option
         return Some(Binding::Custom(on_send()));
     }
     Binding::from_key_press(key_press)
+}
+
+/// The editor's field chrome (task 176): the theme styles the editor as
+/// an opaque box — its text_editor Catalog arm fills with `bg_color` —
+/// while the single-line field this replaced wore the theme's flat
+/// field appearance: a 25%-alpha `small_widget` tint and a 1 px border
+/// (the divider at rest, `on` when hovered, the accent when focused).
+/// This override puts the flat look back, mirroring the theme's
+/// text_input Catalog arm (the vendored `theme/style/iced.rs`); a
+/// vendor patch is not the option (the recorded decision). The
+/// value/placeholder/selection colours stay the theme editor's own —
+/// identical to the text_input arm's.
+fn editor_style(theme: &cosmic::Theme, status: Status) -> cosmic::widget::text_editor::Style {
+    let cosmic = theme.cosmic();
+    let container = theme.current_container();
+    // The tint: the theme's small-widget colour at a quarter of its
+    // alpha — iced's `Color` carries the alpha channel, so the quarter
+    // is a struct update (our Cargo.toml has no `palette` dependency,
+    // and `WithAlpha` lives there).
+    let tint = Color {
+        a: 0.25,
+        ..Color::from(container.small_widget)
+    };
+    let border_colour = match status {
+        Status::Active | Status::Disabled => Color::from(container.component.divider),
+        Status::Hovered => Color::from(container.on),
+        Status::Focused { .. } => Color::from(cosmic.accent.base),
+    };
+    cosmic::widget::text_editor::Style {
+        background: Background::Color(tint),
+        border: Border {
+            radius: cosmic.corner_radii.radius_s.into(),
+            width: 1.0,
+            color: border_colour,
+        },
+        placeholder: Color {
+            a: 0.7,
+            ..Color::from(cosmic.palette.neutral_9)
+        },
+        value: Color::from(cosmic.palette.neutral_9),
+        selection: Color::from(cosmic.accent.base),
+    }
 }
 
 /// The session's history, oldest first (task 159): one row per turn.
@@ -367,6 +410,50 @@ mod tests {
         assert!(
             matches!(binding, Some(Binding::Paste)),
             "Ctrl+V is the clipboard paste"
+        );
+    }
+
+    /// The field chrome (task 176): the flat tint the old `TextInput`
+    /// wore — a quarter-alpha wash, never an opaque fill — and the 1 px
+    /// border with its per-status colour (divider at rest, `on` hovered,
+    /// accent focused).
+    #[test]
+    fn the_field_chrome_is_the_flat_tint() {
+        let theme = cosmic::theme::active();
+        let container = theme.current_container();
+        let tint = Color {
+            a: 0.25,
+            ..Color::from(container.small_widget)
+        };
+        for status in [Status::Active, Status::Hovered, Status::Disabled] {
+            let style = editor_style(&theme, status);
+            assert_eq!(
+                style.background,
+                Background::Color(tint),
+                "the tint is a quarter-alpha wash, not an opaque fill"
+            );
+            assert_eq!(style.border.width, 1.0, "the border stays 1 px");
+        }
+        assert_eq!(
+            editor_style(&theme, Status::Active).border.color,
+            Color::from(container.component.divider),
+            "the resting border is the divider"
+        );
+        assert_eq!(
+            editor_style(&theme, Status::Hovered).border.color,
+            Color::from(container.on),
+            "the hovered border is the container's on colour"
+        );
+        let focused = editor_style(&theme, Status::Focused { is_hovered: false });
+        assert_eq!(
+            focused.background,
+            Background::Color(tint),
+            "the focused field keeps the flat tint"
+        );
+        assert_eq!(
+            focused.border.color,
+            Color::from(theme.cosmic().accent.base),
+            "the focused border is the accent"
         );
     }
 }
