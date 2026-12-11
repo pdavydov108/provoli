@@ -1,0 +1,102 @@
+# Publish a tagged push as a downloadable .deb: build the project's own
+# package (`just deb`) and attach it to that tag's GitHub Release, so
+# every version is installable without a local build (`sudo apt install
+# ./provoli_X.Y.Z_amd64.deb`). The tag is the only way to cut a
+# release, and a guard keeps the tag and Cargo.toml in agreement, so no
+# two trees can ever ship the same version (the versioning rule,
+# rules.md). A `workflow_dispatch` entry builds the same .deb and
+# uploads it as a workflow artifact instead — the dry run that needs no
+# tag. The gate stays in ci.yml: tags are cut from master, where every
+# push already passed `just check`; this workflow builds, it does not
+# re-gate.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# The release upload writes with the run's own GITHUB_TOKEN — no
+# secrets needed.
+permissions:
+  contents: write
+
+# A new push to the same ref supersedes a still-running one, as in
+# ci.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deb:
+    name: build and publish the .deb
+    # Pinned, not `latest`, as in ci.yml: every runner fact this
+    # workflow relies on was verified against ubuntu-24.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      # The vendored platform (vendor/libcosmic) is a path dep with
+      # nested submodules — without them nothing compiles.
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The release build needs rustc and cargo only — the gate's
+      # rustfmt and clippy components are ci.yml's concern.
+      - uses: dtolnay/rust-toolchain@stable
+
+      # libxkbcommon (via libcosmic's `wayland` feature) is hard-linked
+      # into the binary; the image ships neither the dev symlink the
+      # link step needs nor the runtime library.
+      - name: Install libxkbcommon
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
+
+      # The build is a justfile recipe; `just` is not on the image.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      # Caches the cargo registry and target dir, keyed on the lockfile.
+      - uses: Swatinem/rust-cache@v2
+
+      # The guard (tag runs only, before the build, so a mismatched tag
+      # fails fast): the tag minus its `v` prefix must equal Cargo.toml's
+      # version, so a tag can never ship a .deb whose version disagrees
+      # with the tree it was cut from.
+      - name: Guard the tag against Cargo.toml's version
+        if: github.ref_type == 'tag'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          cargo="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "$tag" != "$cargo" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $cargo"
+            exit 1
+          fi
+
+      - name: just deb
+        run: just deb
+
+      # Tag runs: attach the .deb to the tag's Release. A re-run over an
+      # existing release uploads over it (--clobber) instead of failing.
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.deb --generate-notes
+          fi
+
+      # Dispatch runs: the dry run — the .deb as a workflow artifact, no
+      # release created.
+      - name: Upload the artifact
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: provoli-deb
+          path: dist/*.deb
