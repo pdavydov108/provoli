@@ -48,10 +48,11 @@ use super::{left_view, main_view};
 /// `on_zoom` reports the main pane's zoom changes — Ctrl+wheel over
 /// the main pane (the header menu's zoom rows, task 099, publish the
 /// header's own action instead);
-/// `on_selection_press` and `on_selection_drag` report the main
-/// pane's selection wrapper's press and drag over the pages (task
-/// 169) — the page under the cursor (`None` off every page) and the
-/// point in the page's pixel space.
+/// `on_selection_press`, `on_selection_drag`, and `on_selection_word`
+/// report the main pane's selection wrapper's press, drag, and
+/// double-press over the pages (tasks 169 and 170) — the page under
+/// the cursor (`None` off every page) and the point in the page's pixel
+/// space.
 // The app's view data plus one closure per interactive widget; a
 // parameter struct would hide the wiring this function exists to
 // show.
@@ -75,6 +76,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_selection_press: impl Fn(Option<usize>, Point) -> M + 'a,
     on_selection_drag: impl Fn(Option<usize>, Point) -> M + 'a,
+    on_selection_word: impl Fn(Option<usize>, Point) -> M + 'a,
     on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
 ) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
     // The view data, read off the app once (task 150: the old
@@ -109,6 +111,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let zoom_change = Rc::new(on_zoom);
     let selection_press = Rc::new(on_selection_press);
     let selection_drag = Rc::new(on_selection_drag);
+    let selection_word = Rc::new(on_selection_word);
 
     column![
         pane_grid::PaneGrid::new(app.pane_state(), move |_, role, _| match role {
@@ -150,6 +153,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
                 let zoom_change = Rc::clone(&zoom_change);
                 let selection_press = Rc::clone(&selection_press);
                 let selection_drag = Rc::clone(&selection_drag);
+                let selection_word = Rc::clone(&selection_word);
                 pane_grid::Content::new(main_view::main_view(
                     pages,
                     matches,
@@ -161,6 +165,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
                     move |change| zoom_change(change),
                     move |page, point| selection_press(page, point),
                     move |page, point| selection_drag(page, point),
+                    move |page, point| selection_word(page, point),
                 ))
             }
         })

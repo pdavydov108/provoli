@@ -50,10 +50,11 @@ const PENDING_PAGE_TEXT_COLOR: cosmic::iced::Color =
 /// render scale (task 059). `selection` is the text selection (task
 /// 169), highlighted in the selection color on its page. `on_zoom`
 /// reports a zoom change from the Ctrl+wheel wrapper;
-/// `on_selection_press` and `on_selection_drag` report the selection
-/// wrapper's press and drag over the pages (task 169): the page under
-/// the cursor (`None` off every page) and the point in the page's pixel
-/// space. While `search` is open, its result counter floats in the
+/// `on_selection_press`, `on_selection_drag`, and `on_selection_word`
+/// report the selection wrapper's press, drag, and double-press over
+/// the pages (tasks 169 and 170): the page under the cursor (`None` off
+/// every page) and the point in the page's pixel space. While `search`
+/// is open, its result counter floats in the
 /// pane's top corner (task 067). While no document is open
 /// (`has_document` is false), a centered muted hint floats over the
 /// pane (task 081) — the condition is the App's document state, not
@@ -77,6 +78,7 @@ pub fn main_view<'a, M: 'a>(
     on_zoom: impl Fn(Zoom) -> M + 'a,
     on_selection_press: impl Fn(Option<usize>, Point) -> M + 'a,
     on_selection_drag: impl Fn(Option<usize>, Point) -> M + 'a,
+    on_selection_word: impl Fn(Option<usize>, Point) -> M + 'a,
 ) -> cosmic::Element<'a, M> {
     let elements: Vec<cosmic::Element<'a, M>> = pages
         .iter()
@@ -96,6 +98,7 @@ pub fn main_view<'a, M: 'a>(
         selection_text,
         on_selection_press,
         on_selection_drag,
+        on_selection_word,
     ))
     .id(Pane::Main.id())
     .on_scroll(move |viewport: Viewport| {
@@ -474,11 +477,12 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for ZoomWheel<'_, M> {
 ///
 /// It publishes a press and each drag movement over the pages — the
 /// page under the cursor (`None` in the gaps and off the pages) and
-/// the point in the page's pixel space — and copies the selection on
-/// Ctrl+C. It captures nothing but that copy: the press, the drag, and
-/// the release reach the scrollable untouched, so the wheel-zoom, the
-/// scrollbar drag, and the scroll stay as they were. The cursor over
-/// the scrollbar band arrives levitating (the scrollable levitates it
+/// the point in the page's pixel space — a double-press as the word
+/// under the cursor (task 170), and copies the selection on Ctrl+C. It
+/// captures nothing but that copy: the press, the drag, and the release
+/// reach the scrollable untouched, so the wheel-zoom, the scrollbar
+/// drag, and the scroll stay as they were. The cursor over the
+/// scrollbar band arrives levitating (the scrollable levitates it
 /// there), so the wrapper skips it — the band never starts a selection.
 struct SelectionWrap<'a, M> {
     /// The wrapped column of pages.
@@ -495,18 +499,22 @@ struct SelectionWrap<'a, M> {
     on_press: Box<dyn Fn(Option<usize>, Point) -> M + 'a>,
     /// Reports a drag movement over the pages, as the press does.
     on_drag: Box<dyn Fn(Option<usize>, Point) -> M + 'a>,
+    /// Reports a double-press over the pages (task 170), as the press
+    /// does: the app selects the word under the cursor.
+    on_word: Box<dyn Fn(Option<usize>, Point) -> M + 'a>,
 }
 
 impl<'a, M> SelectionWrap<'a, M> {
     /// Wraps `child` (the pane's column of pages), publishing the press
-    /// and the drag movements over the pages and copying the selection
-    /// on Ctrl+C.
+    /// and the drag movements over the pages, the double-press as the
+    /// word under it, and copying the selection on Ctrl+C.
     pub fn new(
         child: impl Into<cosmic::Element<'a, M>>,
         pages: &'a [PageState],
         selection_text: Option<&'a str>,
         on_press: impl Fn(Option<usize>, Point) -> M + 'a,
         on_drag: impl Fn(Option<usize>, Point) -> M + 'a,
+        on_word: impl Fn(Option<usize>, Point) -> M + 'a,
     ) -> Self {
         Self {
             child: child.into(),
@@ -514,6 +522,7 @@ impl<'a, M> SelectionWrap<'a, M> {
             selection_text,
             on_press: Box::new(on_press),
             on_drag: Box::new(on_drag),
+            on_word: Box::new(on_word),
         }
     }
 }
@@ -525,13 +534,17 @@ impl<'a, M: 'a> From<SelectionWrap<'a, M>> for cosmic::Element<'a, M> {
 }
 
 /// The wrapper's tree state: whether the left button is held over the
-/// pages right now — the drag in progress. iced keeps it across view
-/// rebuilds; the release and the cursor's leaving the window both end
-/// it, and the scrollable never captures a release, so the flag cannot
-/// strand.
+/// pages right now — the drag in progress — and the last press's click
+/// (task 170), the fork's native double-press tracker's own input. iced
+/// keeps both across view rebuilds; the release and the cursor's leaving
+/// the window end the drag, and the click window (300 ms, 6 px) ends the
+/// double-press window on its own.
 struct SelectionState {
     /// The left button is held (a drag is in progress).
     pressed: bool,
+    /// The last left press, for the fork's double-press window (task
+    /// 170): `mouse::Click` classifies each press against it.
+    last_press: Option<mouse::Click>,
 }
 
 impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for SelectionWrap<'_, M> {
@@ -540,7 +553,10 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for SelectionWrap<'_, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(SelectionState { pressed: false })
+        tree::State::new(SelectionState {
+            pressed: false,
+            last_press: None,
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -604,14 +620,28 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for SelectionWrap<'_, M> {
             {
                 self.copy_selection(clipboard, shell);
             }
-            // The press anchors a selection drag (task 169): published,
-            // never captured — the scrollable below sees it as before.
+            // The press anchors a selection drag (task 169); a second
+            // press within the fork's double-press window selects the
+            // word under the cursor instead (task 170) — the native
+            // `mouse::Click` classification, the one the bookmark rows
+            // rename through. Published, never captured — the
+            // scrollable below sees them as before.
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-                if !shell.is_event_captured() && position.is_some() =>
+                if !shell.is_event_captured() =>
             {
-                state.pressed = true;
-                let (page, point) = self.hit_test(layout, position);
-                shell.publish((self.on_press)(page, point));
+                if let Some(position) = position {
+                    let click = mouse::Click::new(position, mouse::Button::Left, state.last_press);
+                    state.last_press = Some(click);
+                    let (page, point) = self.hit_test(layout, Some(position));
+                    if click.kind() == mouse::click::Kind::Double {
+                        // The word selects; no drag runs from it.
+                        state.pressed = false;
+                        shell.publish((self.on_word)(page, point));
+                    } else {
+                        state.pressed = true;
+                        shell.publish((self.on_press)(page, point));
+                    }
+                }
             }
             // The drag moves the focus (task 169), only while the
             // button is held and the cursor is over the pages.
@@ -879,6 +909,7 @@ mod tests {
             |_| (),
             |_, _| (),
             |_, _| (),
+            |_, _| (),
         );
     }
 
@@ -896,6 +927,7 @@ mod tests {
             true,
             |_, _| (),
             |_| (),
+            |_, _| (),
             |_, _| (),
             |_, _| (),
         );
@@ -918,6 +950,7 @@ mod tests {
             |_| (),
             |_, _| (),
             |_, _| (),
+            |_, _| (),
         );
     }
 
@@ -935,6 +968,7 @@ mod tests {
             true,
             |_, _| (),
             |_| (),
+            |_, _| (),
             |_, _| (),
             |_, _| (),
         );
@@ -965,6 +999,7 @@ mod tests {
             |_| (),
             |_, _| (),
             |_, _| (),
+            |_, _| (),
         );
     }
 
@@ -981,7 +1016,14 @@ mod tests {
         // builds around the pane's column, with the pages' sizes, the
         // selected text, and the press/drag callbacks.
         let pages = [rendered(1224, 1584)];
-        let _wrap = SelectionWrap::new(text("a page"), &pages, Some("sel"), |_, _| (), |_, _| ());
+        let _wrap = SelectionWrap::new(
+            text("a page"),
+            &pages,
+            Some("sel"),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+        );
     }
 
     #[test]
@@ -1013,7 +1055,14 @@ mod tests {
         // centered inside the element (scale 700/1224, the origin
         // (0, 339.1)), and the wrapper inverts exactly that (task 169).
         let pages = [rendered(1224, 1584)];
-        let wrap = SelectionWrap::new(text("a page"), &pages, None, |_, _| (), |_, _| ());
+        let wrap = SelectionWrap::new(
+            text("a page"),
+            &pages,
+            None,
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+        );
         let column = column_layout(vec![layout::Node::new(Size::new(700.0, 1584.0))], 1584.0);
         let layout = layout::Layout::new(&column);
 
@@ -1044,7 +1093,14 @@ mod tests {
         // page is narrower than the element, so it letterboxes on the
         // sides instead.
         let pages = [rendered(1224, 1584), rendered(612, 792)];
-        let wrap = SelectionWrap::new(text("a page"), &pages, None, |_, _| (), |_, _| ());
+        let wrap = SelectionWrap::new(
+            text("a page"),
+            &pages,
+            None,
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+        );
         let second = layout::Node::new(Size::new(700.0, 792.0)).move_to(Point::new(0.0, 1594.0));
         let column = column_layout(
             vec![layout::Node::new(Size::new(700.0, 1584.0)), second],

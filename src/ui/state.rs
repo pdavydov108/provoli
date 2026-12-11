@@ -2495,6 +2495,44 @@ impl App {
         self.set_selection(start, anchor, focus);
     }
 
+    /// The main pane's selection word (task 170): the wrapper's report
+    /// of a double-press over the main pane, with the page under the
+    /// cursor (`None` off every page) and the point in the page's pixel
+    /// space.
+    ///
+    /// A double-press on the text selects the word under it — the
+    /// run of non-space characters around the press, anchor and focus
+    /// at the word's first and last char — with the same overlay and
+    /// copy as the drag selection. A double-press off the text (a gap,
+    /// a space, off the page) clears, as a press does.
+    pub fn selection_word(&mut self, page: Option<usize>, point: cosmic::iced::Point) {
+        let Some((page, byte)) = self.hit_test(page, point) else {
+            self.clear_selection();
+            return;
+        };
+        let Some((start, end)) = self
+            .page_text(page)
+            .and_then(|text| word_range(text.text(), byte))
+        else {
+            self.clear_selection();
+            return;
+        };
+        // The anchor and the focus at the word's first and last char:
+        // `range_between` closes the range at the focus char's last
+        // byte, so the range is the word's chars and nothing else.
+        let last = self
+            .page_text(page)
+            .and_then(|text| text.text().get(start..end))
+            .and_then(|word| word.chars().next_back())
+            .map_or(start, |c| end - c.len_utf8());
+        self.set_selection(page, start, last);
+        // The word ends any drag in progress: the pair's first press
+        // started one, and no drag runs from a double-press (the
+        // wrapper stops it there) — the stale drag ends here, the
+        // invariant local to this method.
+        self.selection_drag = None;
+    }
+
     /// The `(page, byte)` of the glyph under `point` (task 169), in
     /// PDF points: the page-pixel point converted by the zoom — x
     /// divided, y flipped against the page's pixel height (PDF's origin
@@ -2548,6 +2586,29 @@ impl App {
         self.selection = None;
         self.selection_drag = None;
     }
+}
+
+/// The word run around `byte` in `text` (task 170): the maximal run of
+/// non-space characters containing it, as a `[start, end)` byte range.
+/// The page's text is the search's span-join (one space after a span
+/// unless it ends with one), so a word is a maximal run of non-space
+/// characters in it. `None` when `byte` is out of range or sits on a
+/// space — a double-press there selects nothing.
+fn word_range(text: &str, byte: usize) -> Option<(usize, usize)> {
+    let at = text.get(byte..)?.chars().next()?;
+    if at.is_whitespace() {
+        return None;
+    }
+    let start = text[..byte]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let end = text[byte..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(text.len(), |(i, _)| byte + i);
+    Some((start, end))
 }
 
 /// The pane split's ratio for the left pane's `width` in pixels (task
@@ -2668,7 +2729,7 @@ mod tests {
     use super::{
         App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, PageStep,
         Pane, SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
-        ZOOM_RESET, Zoom, left_width_ratio, parse_jump_page,
+        ZOOM_RESET, Zoom, left_width_ratio, parse_jump_page, word_range,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -2827,6 +2888,7 @@ mod tests {
             |_| (),
             |_, _| (),
             |_, _| (),
+            |_, _| (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2913,6 +2975,7 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
             |_, _| (),
             |_, _| (),
             |_| (),
@@ -3240,6 +3303,7 @@ mod tests {
             |_| (),
             |_, _| (),
             |_, _| (),
+            |_, _| (),
             |_| (),
         );
     }
@@ -3262,6 +3326,7 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
             |_, _| (),
             |_, _| (),
             |_| (),
@@ -3287,6 +3352,7 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
             |_, _| (),
             |_, _| (),
             |_| (),
@@ -3316,6 +3382,7 @@ mod tests {
             |_| (),
             |_, _| (),
             |_, _| (),
+            |_, _| (),
             |_| (),
         );
     }
@@ -3339,6 +3406,7 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
             |_, _| (),
             |_, _| (),
             |_| (),
@@ -5158,5 +5226,27 @@ mod tests {
         app.remove_bookmark(0).expect("the editing entry");
         assert_eq!(app.editing_bookmark(), None);
         assert_eq!(app.bookmark_draft(), "");
+    }
+
+    #[test]
+    fn word_range_expands_to_the_surrounding_word() {
+        // The word run (task 170): every byte of a word expands to the
+        // same maximal run of non-space characters — punctuation and
+        // all, the task's rule; a space — or a byte out of range —
+        // selects nothing.
+        let text = "Provoli fixture: page one";
+        assert_eq!(word_range(text, 0), Some((0, 7)));
+        for byte in [3, 6] {
+            assert_eq!(word_range(text, byte), Some((0, 7)), "byte {byte}");
+        }
+        for byte in [8, 11, 15] {
+            assert_eq!(word_range(text, byte), Some((8, 16)), "byte {byte}");
+        }
+        // The boundary neighbours: the spaces around the words, and the
+        // text's edges.
+        assert_eq!(word_range(text, 7), None);
+        assert_eq!(word_range(text, 16), None);
+        assert_eq!(word_range(text, text.len()), None);
+        assert_eq!(word_range(text, text.len() + 3), None);
     }
 }

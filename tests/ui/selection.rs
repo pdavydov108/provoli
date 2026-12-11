@@ -235,34 +235,14 @@ fn selection_press_drag_through_the_scrollable() {
     let mut sim = harness::view_simulator(&harness.app);
     let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
 
-    // The first page's element in content space: the column's first
-    // child, the page's full height at the default zoom.
-    let element = Rectangle::new(
-        Point::new(content.x, content.y),
-        Size::new(content.width, 1584.0),
-    );
-    // The page image is contain-fit and centered inside the element —
-    // the same fit the wrapper inverts — so a page-pixel point maps to
-    // the window through it.
-    let page_size = Size::new(1224.0, 1584.0);
-    let fit = ContentFit::Contain.fit(page_size, element.size());
-    let scale = fit.width / page_size.width;
-    let origin = Vector::new(
-        (element.width - fit.width) / 2.0,
-        (element.height - fit.height) / 2.0,
-    );
-    let window = |point: Point| {
-        element.position() + origin + Vector::new(point.x * scale, point.y * scale) - translation
-    };
-
     // The press over the first glyph, the drag to the mid-line glyph,
     // the release — each through the real event dispatch.
-    let press = window(GLYPH_P);
+    let press = window_point(content, translation, GLYPH_P);
     sim.point_at(press);
     sim.simulate([cosmic::iced::Event::Mouse(
         cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
     )]);
-    let drag = window(GLYPH_MID);
+    let drag = window_point(content, translation, GLYPH_MID);
     sim.point_at(drag);
     sim.simulate([cosmic::iced::Event::Mouse(
         cosmic::iced::mouse::Event::CursorMoved { position: drag },
@@ -333,19 +313,7 @@ fn selection_hit_test_under_a_scroll_offset() {
     // The same glyph, through the same contain-fit mapping — the window
     // point moved with the scroll, and the content-space cursor moved
     // with it, so the report is the same page-pixel point.
-    let element = Rectangle::new(
-        Point::new(content.x, content.y),
-        Size::new(content.width, 1584.0),
-    );
-    let page_size = Size::new(1224.0, 1584.0);
-    let fit = ContentFit::Contain.fit(page_size, element.size());
-    let scale = fit.width / page_size.width;
-    let origin = Vector::new(
-        (element.width - fit.width) / 2.0,
-        (element.height - fit.height) / 2.0,
-    );
-    let press = element.position() + origin + Vector::new(GLYPH_P.x * scale, GLYPH_P.y * scale)
-        - translation;
+    let press = window_point(content, translation, GLYPH_P);
     sim.point_at(press);
     sim.simulate([cosmic::iced::Event::Mouse(
         cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
@@ -404,6 +372,157 @@ fn selection_ctrl_c_copies() {
         statuses.contains(&cosmic::iced::event::Status::Captured),
         "the copy captures the press"
     );
+}
+
+/// A double-press on a word's glyph selects exactly that word (task
+/// 170): the text, the range, and the rects are the word's chars and
+/// glyph boxes — the space after the word excluded.
+#[test]
+fn selection_word_selects_the_word() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // The press over 'P' (byte 0): the word run is "Provoli", its
+    // seven glyphs' boxes; the space at byte 7 is the boundary
+    // neighbour, excluded.
+    harness.app.selection_word(Some(0), GLYPH_P);
+    let selection = harness.app.selection().expect("the press anchors the word");
+    assert_eq!(selection.text, "Provoli");
+    assert_eq!(selection.range, 0..7);
+    assert_eq!(selection.rects.len(), 7, "one box per char");
+
+    // The mid-line glyph: whatever word it lands in, the selection is a
+    // word run — no space inside, one rect per char.
+    harness.app.selection_word(Some(0), GLYPH_MID);
+    let selection = harness
+        .app
+        .selection()
+        .expect("the mid-line press anchors a word");
+    assert!(!selection.text.is_empty());
+    assert!(
+        !selection.text.chars().any(char::is_whitespace),
+        "the word carries no space: {:?}",
+        selection.text
+    );
+    assert_eq!(
+        selection.rects.len(),
+        selection.text.chars().count(),
+        "one box per char"
+    );
+}
+
+/// A double-press off the text selects nothing (task 170): bare page
+/// and off-page clear, as a press does — including a selection already
+/// there.
+#[test]
+fn selection_word_off_the_text_clears() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    harness.app.selection_word(Some(0), GLYPH_P);
+    assert!(harness.app.selection().is_some());
+
+    // A space inside the span: it carries a glyph box, so the hit test
+    // lands on it for real — and the word run around a space selects
+    // nothing (the lib test pins `word_range` on spaces; here the
+    // press lands on one).
+    let document = std::sync::Arc::new(
+        provoli::core::open::open_document(&harness::fixtures_dir().join("sample.pdf"))
+            .expect("the fixture opens"),
+    );
+    let text = provoli::core::selection::PageText::build(&document, 0);
+    let space = text
+        .rects(7..8)
+        .first()
+        .copied()
+        .expect("the space carries a glyph box");
+    harness.app.selection_word(
+        Some(0),
+        Point::new(
+            (space.x + space.width / 2.0) * 2.0,
+            (1584.0 - (space.y + space.height / 2.0)) * 2.0,
+        ),
+    );
+    assert!(harness.app.selection().is_none(), "a space selects nothing");
+
+    harness.app.selection_word(Some(0), GLYPH_P);
+    // The page's middle: no glyph covers it.
+    harness
+        .app
+        .selection_word(Some(0), Point::new(612.0, 792.0));
+    assert!(
+        harness.app.selection().is_none(),
+        "bare page selects nothing"
+    );
+
+    harness.app.selection_word(Some(0), GLYPH_P);
+    harness.app.selection_word(None, GLYPH_P);
+    assert!(
+        harness.app.selection().is_none(),
+        "a double-press off every page clears"
+    );
+}
+
+/// The double-press through the real scrollable (task 170): the pair
+/// of presses within the fork's double window reports the press and
+/// then the word — the second press in place of a drag start — and the
+/// selection lands on exactly the word under the pointer.
+#[test]
+fn double_press_selects_the_word() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    let mut sim = harness::view_simulator(&harness.app);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+    let press = window_point(content, translation, GLYPH_P);
+    sim.point_at(press);
+    for _ in 0..2 {
+        sim.simulate([cosmic::iced::Event::Mouse(
+            cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
+        )]);
+    }
+    let messages = sim.into_messages().collect::<Vec<_>>();
+
+    let [
+        Message::SelectionPress { .. },
+        Message::SelectionWord { page, point },
+    ] = messages.as_slice()
+    else {
+        panic!("the pair emits the press then the word, got {messages:?}",);
+    };
+    assert_eq!(*page, Some(0), "the page under the cursor");
+    assert!(
+        (point.x - GLYPH_P.x).abs() < 0.01 && (point.y - GLYPH_P.y).abs() < 0.01,
+        "the word's point round-trips into the page's pixel space: {point:?}"
+    );
+
+    // The real `update` turns the reports into the selection.
+    for message in messages {
+        let _task = app::update(&mut harness.app, message);
+    }
+    let selection = harness.app.selection().expect("the word is selected");
+    assert_eq!(selection.text, "Provoli", "the word under the press");
+    assert_eq!(selection.range, 0..7, "the boundary neighbour excluded");
+}
+
+/// The window point of a page-pixel point on the first page: the
+/// column's first child is the page's element in content space, and the
+/// page image is contain-fit and centered inside it — the same fit the
+/// wrapper inverts — so the page-pixel point maps to the window through
+/// it, less the scrollable's translation.
+fn window_point(content: Rectangle, translation: Vector, point: Point) -> Point {
+    let element = Rectangle::new(
+        Point::new(content.x, content.y),
+        Size::new(content.width, 1584.0),
+    );
+    let page_size = Size::new(1224.0, 1584.0);
+    let fit = ContentFit::Contain.fit(page_size, element.size());
+    let scale = fit.width / page_size.width;
+    let origin = Vector::new(
+        (element.width - fit.width) / 2.0,
+        (element.height - fit.height) / 2.0,
+    );
+    element.position() + origin + Vector::new(point.x * scale, point.y * scale) - translation
 }
 
 /// The Ctrl+C press: the key the wrapper's copy matches, held with the
