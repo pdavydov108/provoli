@@ -268,6 +268,20 @@ pub enum Message {
         page: Option<usize>,
         point: Point,
     },
+    /// A right-press over the main pane's pages (task 172): the page
+    /// under the cursor (`None` off every page), the point in the
+    /// page's pixel space, and the cursor's content-space position —
+    /// the selection wrapper's report; the state opens the selection's
+    /// context menu at the position when the press is over the
+    /// selection's rects, and closes it otherwise.
+    SelectionContextMenu {
+        page: Option<usize>,
+        point: Point,
+        at: Point,
+    },
+    /// The selection's context menu closed (task 172): the backdrop's
+    /// press or the Copy item's pick — both report the same close.
+    ContextMenuClosed,
     /// The cosmic header's surface channel (task 102): the header's menu
     /// bar reports its responsive state through it; the message is
     /// re-emitted as `cosmic::Action::Surface` for the runtime to
@@ -1588,6 +1602,20 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             app.selection_word(page, point);
             Task::none()
         }
+        // The selection wrapper's right-press (task 172): the state
+        // opens the context menu when the press lands on the
+        // selection's rects, and closes it otherwise — no task, nothing
+        // to render beyond the next frame's overlay.
+        Message::SelectionContextMenu { page, point, at } => {
+            app.selection_context_menu(page, point, at);
+            Task::none()
+        }
+        // The context menu's close (task 172): the backdrop's press or
+        // the Copy item's pick — both report the same close.
+        Message::ContextMenuClosed => {
+            app.context_menu_close();
+            Task::none()
+        }
         // The header's channel is intercepted by the `Application` impl
         // (task 102) before it reaches the app state — unreachable here.
         Message::Surface(_) => Task::none(),
@@ -1641,6 +1669,8 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
         |page, point| Message::SelectionPress { page, point },
         |page, point| Message::SelectionDrag { page, point },
         |page, point| Message::SelectionWord { page, point },
+        |page, point, at| Message::SelectionContextMenu { page, point, at },
+        || Message::ContextMenuClosed,
         Message::PaneResized,
     )
     .into();
@@ -2840,6 +2870,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
     }
@@ -2870,6 +2902,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         Ok(())

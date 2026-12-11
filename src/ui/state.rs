@@ -121,6 +121,12 @@ pub struct App {
     /// selection extends there; off every page it keeps the last
     /// focus.
     selection_drag: Option<(usize, usize)>,
+    /// The selection's context menu (task 172): `Some` — the
+    /// content-space point the menu opened at — while it is open,
+    /// `None` while closed. A right-press over the selection's rects
+    /// opens it there; a right-press anywhere else, the Copy item's
+    /// pick, or the document swap closes it.
+    context_menu: Option<cosmic::iced::Point>,
     /// The per-page text the selection reads (task 169), built lazily
     /// on a page's first pointer event: `None` while a page's text is
     /// unbuilt, `Some` once built — a failed extraction's empty page
@@ -834,6 +840,7 @@ impl App {
             jump_field: None,
             selection: None,
             selection_drag: None,
+            context_menu: None,
             page_texts: Vec::new(),
             pending_left_scroll: None,
             left_offsets: BTreeMap::new(),
@@ -2444,6 +2451,11 @@ impl App {
         }
         let document = self.document()?;
         self.zoom = target;
+        // The context menu's position is a content-space pixel point
+        // (task 172); a zoom changes the content's geometry, so the
+        // open menu's position goes stale with it — the menu closes
+        // with the geometry it opened over.
+        self.context_menu = None;
         let current = self.current_page;
         self.prepare_pages(&page_sizes(&document, target));
         // `prepare_pages` resets the synced page to the first.
@@ -2534,6 +2546,64 @@ impl App {
         // wrapper stops it there) — the stale drag ends here, the
         // invariant local to this method.
         self.selection_drag = None;
+    }
+
+    /// The selection's context menu (task 172), for the view: `Some` —
+    /// the content-space point the menu opened at — while it is open,
+    /// `None` while closed.
+    pub fn context_menu(&self) -> Option<cosmic::iced::Point> {
+        self.context_menu
+    }
+
+    /// The main pane's right-press (task 172): the wrapper's report of
+    /// a right-press over the main pane, with the page under the cursor
+    /// (`None` off every page), the point in the page's pixel space,
+    /// and the cursor's content-space position — where the menu opens.
+    ///
+    /// Over the selection's rects the context menu opens at the press —
+    /// or, already open, moves there; anywhere else — off the
+    /// selection's rects, off the text, off every page — it closes.
+    /// With no selection, nothing opens.
+    pub fn selection_context_menu(
+        &mut self,
+        page: Option<usize>,
+        point: cosmic::iced::Point,
+        at: cosmic::iced::Point,
+    ) {
+        if self.over_selection(page, point) {
+            self.context_menu = Some(at);
+        } else {
+            self.context_menu = None;
+        }
+    }
+
+    /// The context menu's close (task 172): the backdrop's press or the
+    /// Copy item's pick report it.
+    pub fn context_menu_close(&mut self) {
+        self.context_menu = None;
+    }
+
+    /// Whether the page-pixel `point` on `page` lands on the selection's
+    /// rects (task 172): the point converted to the page's PDF frame —
+    /// the same transform the hit test uses — and checked against the
+    /// page's slice's glyph boxes. `false` off every page, with no
+    /// selection, or off the selection's rects.
+    fn over_selection(&self, page: Option<usize>, point: cosmic::iced::Point) -> bool {
+        let Some(page) = page else {
+            return false;
+        };
+        let Some(slice) = self
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.slice(page))
+        else {
+            return false;
+        };
+        let Some((x, y)) = self.pdf_point(page, point) else {
+            return false;
+        };
+        let point = pdf_oxide::geometry::Point::new(x, y);
+        slice.rects.iter().any(|rect| rect.contains_point(&point))
     }
 
     /// The `(page, byte)` of the glyph under `point` (task 169): the
@@ -2636,11 +2706,14 @@ impl App {
         self.selection = Some(crate::core::selection::Selection { pages, text });
     }
 
-    /// Drop the selection and any drag in progress (task 169): a press
-    /// off the text lands here, as does the document swap's reset.
+    /// Drop the selection, any drag in progress, and the context menu
+    /// (tasks 169 and 172): a press off the text lands here, as does
+    /// the document swap's reset — the menu belongs to the selection,
+    /// and both to one document.
     fn clear_selection(&mut self) {
         self.selection = None;
         self.selection_drag = None;
+        self.context_menu = None;
     }
 }
 
@@ -2945,6 +3018,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -3034,6 +3109,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -3360,6 +3437,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
     }
@@ -3385,6 +3464,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
     }
@@ -3411,6 +3492,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         Ok(())
@@ -3439,6 +3522,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
     }
@@ -3465,6 +3550,8 @@ mod tests {
             |_, _| (),
             |_, _| (),
             |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         Ok(())

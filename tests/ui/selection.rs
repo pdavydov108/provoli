@@ -1,4 +1,4 @@
-//! Text selection tests (tasks 169–171): the selection model on the app
+//! Text selection tests (tasks 169–172): the selection model on the app
 //! state — the press anchors on the glyph under it, the drag extends
 //! the focus across pages (a drag into a margin extends to the page's
 //! nearest edge char, dragging back to the anchor's page shrinks the
@@ -6,12 +6,14 @@
 //! the hit test's zoom conversion, the wrapper's press and drag through
 //! the real scrollable (the cursor translated into content space, the
 //! scroll and the zoom untouched), the double-press's word selection,
-//! and the copy through the injected clipboard (pages' slices joined
-//! with a single newline).
+//! the copy through the injected clipboard (pages' slices joined
+//! with a single newline), and the selection's context menu (task 172:
+//! the right-press opens it at the cursor over the selection's rects,
+//! the Copy item writes through the same seam, the backdrop dismisses).
 
 use cosmic::iced::{ContentFit, Point, Rectangle, Size, Vector};
 use provoli::app::{self, Message};
-use provoli::ui::{Pane, Zoom};
+use provoli::ui::{Pane, Zoom, context_menu_copy_id};
 
 use crate::harness;
 
@@ -441,7 +443,7 @@ fn selection_ctrl_c_copies() {
 
     // No selection: the copy writes nothing and captures nothing.
     let mut clipboard = harness::MockClipboard::default();
-    let statuses = harness::simulate_with_clipboard(
+    let (statuses, _messages) = harness::simulate_with_clipboard(
         app::view(&harness.app),
         &mut clipboard,
         &[copy_event()],
@@ -458,7 +460,7 @@ fn selection_ctrl_c_copies() {
     harness.app.selection_drag(Some(0), GLYPH_MID);
     let text = harness.app.selection().expect("a selection").text.clone();
     let mut clipboard = harness::MockClipboard::default();
-    let statuses = harness::simulate_with_clipboard(
+    let (statuses, _messages) = harness::simulate_with_clipboard(
         app::view(&harness.app),
         &mut clipboard,
         &[copy_event()],
@@ -485,7 +487,7 @@ fn selection_ctrl_c_copies_a_cross_page_selection() {
     assert_eq!(text, "Provoli fixture: page one\nP");
 
     let mut clipboard = harness::MockClipboard::default();
-    let _statuses = harness::simulate_with_clipboard(
+    let (_statuses, _messages) = harness::simulate_with_clipboard(
         app::view(&harness.app),
         &mut clipboard,
         &[copy_event()],
@@ -658,4 +660,293 @@ fn copy_event() -> cosmic::iced::Event {
         cosmic::iced::keyboard::Modifiers::CTRL,
         None,
     )
+}
+
+/// The right-press: the button the wrapper's context-menu arm matches.
+fn right_press_event() -> cosmic::iced::Event {
+    cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonPressed(
+        cosmic::iced::mouse::Button::Right,
+    ))
+}
+
+/// The context menu opens where the right-click landed, and moves with
+/// it (task 172): the wrapper reports the raw right-press — the page,
+/// the page-pixel point, the cursor's content-space position — and the
+/// state decides over the selection's rects: over them the menu opens
+/// at the cursor, a second right-press moves it, and a right-press off
+/// the rects closes it.
+#[test]
+fn context_menu_opens_at_the_cursor_and_moves() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(0), GLYPH_MID);
+
+    // The right-press over the first glyph: exactly the open message,
+    // at the press's content-space position (the pane is at the top, so
+    // the window and the content points coincide — the expectation is
+    // written in content space either way).
+    let mut sim = harness::view_simulator(&harness.app);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+    let press = window_point(content, translation, GLYPH_P);
+    sim.point_at(press);
+    sim.simulate([right_press_event()]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::SelectionContextMenu { page, at, .. }] = messages.as_slice() else {
+        panic!("the right-press reports the context menu, got {messages:?}",);
+    };
+    assert_eq!(*page, Some(0), "the page under the cursor");
+    let expected = window_point(content, Vector::ZERO, GLYPH_P);
+    assert!(
+        at.distance(expected) < 0.01,
+        "the menu opens at the cursor: {at:?} vs {expected:?}"
+    );
+    let _task = app::update(
+        &mut harness.app,
+        messages.into_iter().next().expect("the message"),
+    );
+    let opened = harness.app.context_menu().expect("the state opens it");
+    assert!(opened.distance(expected) < 0.01, "opened at the cursor");
+
+    // The second right-press, over the mid-line glyph, while the menu is
+    // open: the press falls through the menu's pieces (the backdrop's
+    // close covers left presses only) to the wrapper, which reports it
+    // again — the state moves the menu to the new press.
+    let mut sim = harness::view_simulator(&harness.app);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+    let press = window_point(content, translation, GLYPH_MID);
+    sim.point_at(press);
+    sim.simulate([right_press_event()]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::SelectionContextMenu { page, at, .. }] = messages.as_slice() else {
+        panic!("the right-press while open reports again, got {messages:?}",);
+    };
+    assert_eq!(*page, Some(0), "the page under the cursor");
+    let expected = window_point(content, Vector::ZERO, GLYPH_MID);
+    assert!(
+        at.distance(expected) < 0.01,
+        "the move reports the new press"
+    );
+    let _task = app::update(
+        &mut harness.app,
+        messages.into_iter().next().expect("the message"),
+    );
+    let moved = harness.app.context_menu().expect("the menu stays open");
+    assert!(
+        moved.distance(expected) < 0.01,
+        "the menu moved to the new press"
+    );
+
+    // A right-press off the selection's rects — lower on the page,
+    // where no glyph of the selection is — closes it: the state's
+    // decision, re-pinned (the wrapper reports the raw hit either
+    // way). Not the page's middle: at the default zoom that lands
+    // below the window, where the cursor levitates off the scrollable
+    // and the wrapper reports nothing at all.
+    let mut sim = harness::view_simulator(&harness.app);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+    let press = window_point(content, translation, Point::new(612.0, 400.0));
+    sim.point_at(press);
+    sim.simulate([right_press_event()]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::SelectionContextMenu { page: Some(0), .. }]
+        ),
+        "the off-rects press still reports, got {messages:?}"
+    );
+    let _task = app::update(
+        &mut harness.app,
+        messages.into_iter().next().expect("the message"),
+    );
+    assert!(
+        harness.app.context_menu().is_none(),
+        "off the selection's rects, the menu closes"
+    );
+}
+
+/// A right-press with no selection opens nothing (task 172): the
+/// wrapper still reports the raw hit — reporting is its job — but the
+/// state has no rects to open over, so nothing opens.
+#[test]
+fn context_menu_with_no_selection_opens_nothing() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    let mut sim = harness::view_simulator(&harness.app);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+    let press = window_point(content, translation, GLYPH_P);
+    sim.point_at(press);
+    sim.simulate([right_press_event()]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    let [Message::SelectionContextMenu { page, .. }] = messages.as_slice() else {
+        panic!("the right-press reports the raw hit, got {messages:?}",);
+    };
+    assert_eq!(*page, Some(0), "the page under the cursor");
+    let _task = app::update(
+        &mut harness.app,
+        messages.into_iter().next().expect("the message"),
+    );
+    assert!(
+        harness.app.context_menu().is_none(),
+        "no selection, no menu"
+    );
+
+    // The menu stays closed: no Copy item to find.
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(
+        sim.find(context_menu_copy_id()).is_err(),
+        "no menu, no Copy item"
+    );
+}
+
+/// The Copy item's pick (task 172): a left press over the open menu's
+/// item writes the selected text through task 169's copy seam — the
+/// injected clipboard receives it — and reports the close, capturing:
+/// the backdrop behind does not report a second close, and the base
+/// tree stays untouched.
+#[test]
+fn context_menu_copy_picks_and_closes() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(0), GLYPH_MID);
+    let text = harness.app.selection().expect("a selection").text.clone();
+
+    // The right-click over the selection's rects opens the menu at the
+    // cursor (the open pinned in the test above; driven here to reach
+    // the open state).
+    let mut sim = harness::view_simulator(&harness.app);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+    let press = window_point(content, translation, GLYPH_MID);
+    sim.point_at(press);
+    sim.simulate([right_press_event()]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::SelectionContextMenu { page: Some(0), .. }]
+        ),
+        "the right-press opens the menu, got {messages:?}"
+    );
+    let _task = app::update(
+        &mut harness.app,
+        messages.into_iter().next().expect("the message"),
+    );
+    assert!(harness.app.context_menu().is_some(), "the menu is open");
+
+    // The Copy item is findable by its id while the menu is open —
+    // the id the tests select it by, the menu bar's fields' way.
+    // (Scoped: the simulator borrows the app, and the close below
+    // mutates it.)
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find(context_menu_copy_id()).is_ok(),
+            "the Copy item, by its id"
+        );
+    }
+
+    // The pick: the panel sits at the press's position — the pane is at
+    // the top, so the overlay's scroll correction is zero — and the
+    // press lands just inside the item's top-left corner.
+    let click = press + Vector::new(8.0, 8.0);
+    let mut clipboard = harness::MockClipboard::default();
+    let (statuses, messages) = harness::simulate_with_clipboard(
+        app::view(&harness.app),
+        &mut clipboard,
+        &[cosmic::iced::Event::Mouse(
+            cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
+        )],
+        cosmic::iced::mouse::Cursor::Available(click),
+    );
+    assert_eq!(
+        clipboard.written,
+        vec![text],
+        "the pick writes through the copy seam"
+    );
+    let [Message::ContextMenuClosed] = messages.as_slice() else {
+        panic!("the pick reports exactly the close, got {messages:?}",);
+    };
+    assert!(
+        statuses.contains(&cosmic::iced::event::Status::Captured),
+        "the pick captures"
+    );
+
+    // The close lands in the state: the menu is closed.
+    let _task = app::update(
+        &mut harness.app,
+        messages.into_iter().next().expect("the message"),
+    );
+    assert!(
+        harness.app.context_menu().is_none(),
+        "the pick closes the menu"
+    );
+}
+
+/// A press outside the menu closes it (task 172), per the popup
+/// idiom's dismissal (task 066's, re-pinned here): the press lands on
+/// the page, well clear of the panel — the backdrop's mouse area
+/// reports the close and captures, and nothing is copied.
+#[test]
+fn context_menu_closes_on_a_press_outside() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    harness.app.selection_press(Some(0), GLYPH_P);
+    harness.app.selection_drag(Some(0), GLYPH_MID);
+
+    // The open, as above.
+    let mut sim = harness::view_simulator(&harness.app);
+    let (_, content, translation) = harness::pane_scrollable(&mut sim, Pane::Main);
+    let press = window_point(content, translation, GLYPH_MID);
+    sim.point_at(press);
+    sim.simulate([right_press_event()]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::SelectionContextMenu { page: Some(0), .. }]
+        ),
+        "the right-press opens the menu, got {messages:?}"
+    );
+    let _task = app::update(
+        &mut harness.app,
+        messages.into_iter().next().expect("the message"),
+    );
+    assert!(harness.app.context_menu().is_some(), "the menu is open");
+
+    // The press outside: well clear of the panel (which spans a few
+    // dozen pixels from its top-left), over the page behind.
+    let click = press + Vector::new(200.0, 200.0);
+    let mut clipboard = harness::MockClipboard::default();
+    let (statuses, messages) = harness::simulate_with_clipboard(
+        app::view(&harness.app),
+        &mut clipboard,
+        &[cosmic::iced::Event::Mouse(
+            cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
+        )],
+        cosmic::iced::mouse::Cursor::Available(click),
+    );
+    let [Message::ContextMenuClosed] = messages.as_slice() else {
+        panic!("the backdrop reports exactly the close, got {messages:?}",);
+    };
+    assert!(
+        statuses.contains(&cosmic::iced::event::Status::Captured),
+        "the backdrop captures"
+    );
+    assert!(
+        clipboard.written.is_empty(),
+        "the outside press copies nothing"
+    );
+
+    // The close lands in the state: the menu is closed.
+    let _task = app::update(
+        &mut harness.app,
+        messages.into_iter().next().expect("the message"),
+    );
+    assert!(
+        harness.app.context_menu().is_none(),
+        "the outside press closes the menu"
+    );
 }

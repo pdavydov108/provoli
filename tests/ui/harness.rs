@@ -513,18 +513,19 @@ impl cosmic::iced::advanced::Clipboard for MockClipboard {
 }
 
 /// Drives `events` through the app's view with `clipboard` injected,
-/// returning the per-event statuses (task 169). `iced_test`'s
-/// `Simulator` hardcodes a null clipboard, so the copy tests drive the
-/// same view through `UserInterface::update` directly — built the way
-/// `Simulator::with_size` builds it (the same settings, the 1024x768
-/// size, the headless renderer), so the layout matches
-/// `view_simulator`'s.
+/// returning the per-event statuses and the messages the view produced
+/// (task 169; the messages since task 172, whose Copy pick reports the
+/// menu's close). `iced_test`'s `Simulator` hardcodes a null clipboard,
+/// so the copy tests drive the same view through
+/// `UserInterface::update` directly — built the way `Simulator::with_size`
+/// builds it (the same settings, the 1024x768 size, the headless
+/// renderer), so the layout matches `view_simulator`'s.
 pub fn simulate_with_clipboard(
     element: cosmic::Element<'_, Message>,
     clipboard: &mut MockClipboard,
     events: &[cosmic::iced::Event],
     cursor: cosmic::iced::mouse::Cursor,
-) -> Vec<cosmic::iced::event::Status> {
+) -> (Vec<cosmic::iced::event::Status>, Vec<Message>) {
     use cosmic::iced::core::renderer::Headless;
 
     let settings = cosmic::iced::Settings::default();
@@ -544,5 +545,5 @@ pub fn simulate_with_clipboard(
     );
     let mut messages = Vec::new();
     let (_state, statuses) = ui.update(events, cursor, &mut renderer, clipboard, &mut messages);
-    statuses
+    (statuses, messages)
 }

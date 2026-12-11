@@ -15,6 +15,7 @@ mod view;
 pub use left_view::{
     bookmark_edit_field_id, current_thumbnail_number_id, tab_button_id, tab_ink_nudge,
 };
+pub use main_view::context_menu_copy_id;
 pub use menu_bar::{jump_field_id, magnifier_button_id, search_field_id};
 // Re-export audit (task 151): a `pub` re-export needs an external
 // consumer — `src/app.rs` or the `tests/ui` crate. `SearchState`
