@@ -12,6 +12,7 @@ use cosmic::iced::futures::{StreamExt, stream};
 use cosmic::iced::widget::image::Handle;
 use cosmic::iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
 use cosmic::iced::{Point, Size, Subscription, Task};
+use cosmic::widget::text_editor;
 
 use crate::core;
 use crate::ui::{self, THUMBNAIL_SCALE};
@@ -176,10 +177,13 @@ pub enum Message {
     /// The user pressed the chat panel's × (task 159): close it; the
     /// history survives.
     ChatPanelClosed,
-    /// The user typed `text` into the chat panel's input field (task
-    /// 159): the app keeps the draft, the field renders it.
-    ChatInput {
-        text: String,
+    /// The user edited the chat panel's input field (task 175): the
+    /// field reports every edit as an [`Action`](text_editor::Action);
+    /// the app applies it to the content it owns — the field renders
+    /// that content, and the only other writer is the wholesale
+    /// install (the quote action's draft replacement).
+    ChatEdit {
+        action: text_editor::Action,
     },
     /// The user pressed the chat panel's Send (task 159): the typed
     /// turn joins the history and the seam's request goes out.
@@ -248,6 +252,44 @@ pub enum Message {
         key: cosmic::iced::keyboard::Key,
         modifiers: cosmic::iced::keyboard::Modifiers,
     },
+    /// A press over the main pane's pages (task 169): the page under
+    /// the cursor (`None` off every page) and the point in the page's
+    /// pixel space — the selection wrapper's press.
+    SelectionPress {
+        page: Option<usize>,
+        point: Point,
+    },
+    /// A drag over the main pane's pages (task 169), as the press: the
+    /// selection wrapper's drag movement.
+    SelectionDrag {
+        page: Option<usize>,
+        point: Point,
+    },
+    /// A double-press over the main pane's pages (task 170), as the
+    /// press: the selection wrapper's double-press, selecting the word
+    /// under the cursor.
+    SelectionWord {
+        page: Option<usize>,
+        point: Point,
+    },
+    /// A right-press over the main pane's pages (task 172): the page
+    /// under the cursor (`None` off every page), the point in the
+    /// page's pixel space, and the cursor's content-space position —
+    /// the selection wrapper's report; the state opens the selection's
+    /// context menu at the position when the press is over the
+    /// selection's rects, and closes it otherwise.
+    SelectionContextMenu {
+        page: Option<usize>,
+        point: Point,
+        at: Point,
+    },
+    /// The selection's context menu closed (task 172): the backdrop's
+    /// press or the Copy item's pick — both report the same close.
+    ContextMenuClosed,
+    /// The user quoted the selection into the chat draft (task 173):
+    /// the menu row's and the Ctrl+Shift+Q hotkey's message — the arm
+    /// appends the quote to the draft and opens the panel when closed.
+    QuoteSelection,
     /// The cosmic header's surface channel (task 102): the header's menu
     /// bar reports its responsive state through it; the message is
     /// re-emitted as `cosmic::Action::Surface` for the runtime to
@@ -301,6 +343,10 @@ pub(crate) enum HeaderAction {
     /// The "Chat panel" entry (task 159): open or close the chat
     /// panel — the session's chat overlay.
     Chat,
+    /// The "Quote selection" entry (task 173): quote the current
+    /// selection into the chat draft — disabled while no selection is
+    /// open, the row carrying the action either way.
+    Quote,
     /// The Help menu's "About provoli…" entry (task 153): open the
     /// build-info panel.
     About,
@@ -319,6 +365,7 @@ impl cosmic::widget::menu::Action for HeaderAction {
             HeaderAction::Recent(index) => Message::RecentOpened { index: *index },
             HeaderAction::DocumentProperties => Message::DocumentProperties,
             HeaderAction::Chat => Message::ChatPanelToggled,
+            HeaderAction::Quote => Message::QuoteSelection,
             HeaderAction::About => Message::About,
             HeaderAction::Zoom(change) => Message::Zoom { change: *change },
         }
@@ -342,8 +389,10 @@ pub fn menu_bar_id() -> cosmic::iced::id::Id {
 /// (task 137; behind "Open file…" since task 144), the recent files
 /// (newest first) in a "Recents" folder that opens on cursor hover,
 /// and — while a document is open — "Document properties…" (task
-/// 066) — then the View menu, the zoom rows moved out of the File
-/// menu (task 099) — then the Help menu, the "About provoli…" row
+/// 066) — then the chat panel's row (task 159) and the "Quote
+/// selection" row (task 173, disabled while no selection is open) —
+/// then the View menu, the zoom rows moved out of the File menu
+/// (task 099) — then the Help menu, the "About provoli…" row
 /// (task 153). Task 101's in-content rows, now typed on the header's
 /// [`HeaderAction`]; the widget's own `Item`s give the rows the menu's
 /// geometry, icons, and middle-ellipsis for free.
@@ -406,6 +455,22 @@ fn header_menu_items(
         None,
         HeaderAction::Chat,
     ));
+    // The quote row (task 173): quotes the selection into the chat
+    // draft. Disabled while no selection is open — there is nothing to
+    // quote then; the row keeps its place and its hotkey display.
+    if app.selection().is_some() {
+        file.push(Item::Button(
+            ui::menu_bar::QUOTE_SELECTION_TEXT.into(),
+            None,
+            HeaderAction::Quote,
+        ));
+    } else {
+        file.push(Item::ButtonDisabled(
+            ui::menu_bar::QUOTE_SELECTION_TEXT.into(),
+            None,
+            HeaderAction::Quote,
+        ));
+    }
     // The View menu (task 134): the zoom rows, moved out of the File
     // menu — always present.
     let view = vec![
@@ -445,8 +510,8 @@ fn header_menu_items(
 /// right-aligned, the identical path COSMIC Files' menus use. The
 /// hotkeys are `key_pressed`' (tasks 131–133) as the user presses them
 /// (`Character` keys, exactly Ctrl — the New window binding, task
-/// 137, exactly Ctrl+Shift); the ones without a menu row (Ctrl+F /
-/// Ctrl+L / F9) have no entry.
+/// 137, and the quote binding, task 173, exactly Ctrl+Shift); the ones
+/// without a menu row (Ctrl+F / Ctrl+L / F9) have no entry.
 fn header_key_binds() -> std::collections::HashMap<cosmic::widget::menu::KeyBind, HeaderAction> {
     use cosmic::iced::keyboard::Key;
     use cosmic::widget::menu::key_bind::Modifier;
@@ -463,6 +528,15 @@ fn header_key_binds() -> std::collections::HashMap<cosmic::widget::menu::KeyBind
                 key: Key::Character("n".into()),
             },
             HeaderAction::NewWindow,
+        ),
+        // The quote row's binding (task 173): "Ctrl + Shift + Q",
+        // exactly Ctrl+Shift — the New window binding's shape.
+        (
+            cosmic::widget::menu::KeyBind {
+                modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+                key: Key::Character("q".into()),
+            },
+            HeaderAction::Quote,
         ),
         (ctrl(Key::Character("o".into())), HeaderAction::OpenFile),
         (
@@ -1053,7 +1127,10 @@ fn jump_submitted(app: &mut ui::App, text: String) -> Task<Message> {
 /// Task 137 binds the new-window key — evince's Ctrl+Shift+N, exactly
 /// Ctrl+Shift (the letter's other modified presses stay unbound); the
 /// press dispatches the `NewWindowRequested` message, the menu row's
-/// own — the spawn is that arm's work. An unbound press does nothing.
+/// own — the spawn is that arm's work. Task 173 binds the quote key —
+/// Ctrl+Shift+Q, exactly Ctrl+Shift, the new-window binding's shape —
+/// dispatching the menu row's own `QuoteSelection` message. An unbound
+/// press does nothing.
 fn key_pressed(
     app: &mut ui::App,
     key: cosmic::iced::keyboard::Key,
@@ -1099,6 +1176,13 @@ fn key_pressed(
         // the spawn has one owner, the message's arm.
         (Key::Character("n"), modifiers) if modifiers == (Modifiers::CTRL | Modifiers::SHIFT) => {
             Task::done(Message::NewWindowRequested)
+        }
+        // The quote hotkey (task 173): Ctrl+Shift+Q, exactly Ctrl+Shift
+        // — the letter's other modified presses stay unbound. The
+        // dispatch is the menu row's own message: the quote has one
+        // owner, the message's arm.
+        (Key::Character("q"), modifiers) if modifiers == (Modifiers::CTRL | Modifiers::SHIFT) => {
+            Task::done(Message::QuoteSelection)
         }
         _ => Task::none(),
     }
@@ -1372,9 +1456,10 @@ fn chat_panel_closed(app: &mut ui::App) -> Task<Message> {
     Task::none()
 }
 
-/// The `ChatInput` arm: the input field's draft (task 159).
-fn chat_input_changed(app: &mut ui::App, text: String) -> Task<Message> {
-    app.chat_input_changed(text);
+/// The `ChatEdit` arm (task 175): the editor's edits — the app applies
+/// the action to the content it owns; the field renders the result.
+fn chat_edit(app: &mut ui::App, action: text_editor::Action) -> Task<Message> {
+    app.chat_edit(action);
     Task::none()
 }
 
@@ -1402,6 +1487,72 @@ fn chat_send(app: &mut ui::App) -> Task<Message> {
 fn chat_include_page_toggled(app: &mut ui::App) -> Task<Message> {
     app.chat_include_page_toggled();
     Task::none()
+}
+
+/// The `QuoteSelection` arm (task 173): the selection's quote goes
+/// into the chat draft — the panel opens when closed, so the quote
+/// lands where the user sees it, and the quote appends after a blank
+/// line: the draft the user had typed is never replaced, and an empty
+/// draft takes the quote alone. With no selection (or a page's text
+/// that will not extract) the action is a no-op — the panel and the
+/// draft stay as they are.
+fn quote_selection(app: &mut ui::App) -> Task<Message> {
+    let Some(quote) = selection_quote(app) else {
+        return Task::none();
+    };
+    if !app.chat_panel().open() {
+        app.chat_panel_toggled();
+    }
+    let draft = app.chat_panel().input();
+    let text = if draft.is_empty() {
+        quote
+    } else {
+        format!("{draft}\n\n{quote}")
+    };
+    app.chat_install_draft(&text);
+    Task::none()
+}
+
+/// The quote the action stages into the draft (task 173): the
+/// selection's per-page slices as `> `-prefixed lines — each page's
+/// text re-extracted with the searcher's rule, byte-identical to the
+/// text the selection's ranges slice (the invariant the page text and
+/// the searcher's share) — and the pages joined by a blank quoted
+/// line (the quote's recorded join; the copy's single newline is the
+/// copy's rule). `None` when there is no selection or a page's text
+/// will not extract: the action is a no-op then.
+fn selection_quote(app: &ui::App) -> Option<String> {
+    let selection = app.selection()?;
+    let document = app.document()?;
+    let mut lines: Vec<String> = Vec::new();
+    for (index, slice) in selection.pages.iter().enumerate() {
+        if index > 0 {
+            // The blank quoted line between the pages (task 173's
+            // recorded join).
+            lines.push(String::from(">"));
+        }
+        let text = match crate::core::search::page_text(&document, slice.page) {
+            Ok(text) => text,
+            Err(e) => {
+                tracing::warn!(%e, page = slice.page, "quote: page text extraction failed");
+                return None;
+            }
+        };
+        // The range is the selection's own slice of the page's text —
+        // the same text, so it is always in bounds and on a char
+        // boundary; the `None` keeps the arm total regardless.
+        let Some(slice_text) = text.get(slice.range.clone()) else {
+            tracing::warn!(
+                page = slice.page,
+                "quote: selection range outside the page text"
+            );
+            return None;
+        };
+        for line in slice_text.lines() {
+            lines.push(format!("> {line}"));
+        }
+    }
+    Some(lines.join("\n"))
 }
 
 /// The `ChatReplyArrived` arm (tasks 159, 165): the assistant's turn
@@ -1530,7 +1681,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::ChatSettingsClosed => chat_settings_closed(app),
         Message::ChatPanelToggled => chat_panel_toggled(app),
         Message::ChatPanelClosed => chat_panel_closed(app),
-        Message::ChatInput { text } => chat_input_changed(app, text),
+        Message::ChatEdit { action } => chat_edit(app, action),
         Message::ChatSend => chat_send(app),
         Message::ChatIncludePageToggled => chat_include_page_toggled(app),
         Message::ChatReplyArrived { generation, result } => {
@@ -1552,6 +1703,39 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::PaneResized(event) => pane_resized(app, event),
         Message::SaveDue => save_due(app),
         Message::Key { key, modifiers } => key_pressed(app, key, modifiers),
+        // The selection wrapper's press, drag, and double-press (tasks
+        // 169 and 170): the state converts the page-pixel point and
+        // drives the selection — no task, nothing to render beyond the
+        // next frame's overlay.
+        Message::SelectionPress { page, point } => {
+            app.selection_press(page, point);
+            Task::none()
+        }
+        Message::SelectionDrag { page, point } => {
+            app.selection_drag(page, point);
+            Task::none()
+        }
+        Message::SelectionWord { page, point } => {
+            app.selection_word(page, point);
+            Task::none()
+        }
+        // The selection wrapper's right-press (task 172): the state
+        // opens the context menu when the press lands on the
+        // selection's rects, and closes it otherwise — no task, nothing
+        // to render beyond the next frame's overlay.
+        Message::SelectionContextMenu { page, point, at } => {
+            app.selection_context_menu(page, point, at);
+            Task::none()
+        }
+        // The context menu's close (task 172): the backdrop's press or
+        // the Copy item's pick — both report the same close.
+        Message::ContextMenuClosed => {
+            app.context_menu_close();
+            Task::none()
+        }
+        // The quote-into-draft action (task 173): the menu row's and
+        // the Ctrl+Shift+Q hotkey's message.
+        Message::QuoteSelection => quote_selection(app),
         // The header's channel is intercepted by the `Application` impl
         // (task 102) before it reaches the app state — unreachable here.
         Message::Surface(_) => Task::none(),
@@ -1567,8 +1751,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// row's × (task 070), a pressed row (a single press navigates; the
 /// double the app times into the row's rename, task 094), and the editing
 /// row's field — its typed title, Enter (save) and Esc (cancel) (task
-/// 094) — the left pane's mode tabs (task 069), and the main pane's
-/// zoom; the properties popup's backdrop (task 066), the About panel's
+/// 094) — the left pane's mode tabs (task 069), the main pane's zoom,
+/// and the selection wrapper's press and drag over the main pane's
+/// pages (task 169); the properties popup's backdrop (task 066), the About panel's
 /// backdrop (task 153), and the chat settings dialog's backdrop (task
 /// 158) report their closes;
 /// all other messages come from the background render task or the header
@@ -1601,6 +1786,11 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
             viewport_height,
         },
         |change| Message::Zoom { change },
+        |page, point| Message::SelectionPress { page, point },
+        |page, point| Message::SelectionDrag { page, point },
+        |page, point| Message::SelectionWord { page, point },
+        |page, point, at| Message::SelectionContextMenu { page, point, at },
+        || Message::ContextMenuClosed,
         Message::PaneResized,
     )
     .into();
@@ -1613,7 +1803,7 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
     if app.chat_panel().open() {
         body_layers.push(ui::chat::panel(
             app.chat_panel(),
-            |text| Message::ChatInput { text },
+            |action| Message::ChatEdit { action },
             || Message::ChatSend,
             |uri| Message::ChatLinkClicked { uri },
             || Message::ChatIncludePageToggled,
@@ -2293,12 +2483,7 @@ mod tests {
         let backend = Arc::clone(&canned);
         app.set_chat_backend(backend);
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
         assert_eq!(app.chat_panel().history().len(), 2);
@@ -2326,6 +2511,139 @@ mod tests {
         }
     }
 
+    /// An app with sample.pdf open and a one-glyph selection on page
+    /// one (task 173's tests): the press anchors the fixture's first
+    /// glyph — the same point the integration tests pin
+    /// (tests/ui/selection.rs's `GLYPH_P`, at the default zoom 2.0) —
+    /// so the quote is exactly `"> P"`. The hit test needs no rendered
+    /// page: it builds the page's text from the document.
+    fn app_with_one_glyph_selection() -> Result<ui::App, core::open::OpenError> {
+        let path = fixture_path("sample.pdf");
+        let document = core::open::open_document(&path)?;
+        let mut app = ui::App::new();
+        app.load(Arc::new(document), &path);
+        app.selection_press(Some(0), Point::new(145.0, 132.0));
+        assert_eq!(
+            app.selection().expect("the press anchors").text,
+            "P",
+            "the one-glyph selection"
+        );
+        Ok(app)
+    }
+
+    /// The quote appends and never replaces (task 173): the draft the
+    /// user had typed stays ahead of the quote, the two joined by a
+    /// blank line — the `> `-prefixed selection joins the end, exactly
+    /// as typed text would. The quote builds from the selection's
+    /// per-page slices, not the copy's joined text.
+    #[test]
+    fn quote_appends_to_the_draft_after_a_blank_line() -> Result<(), core::open::OpenError> {
+        let mut app = app_with_one_glyph_selection()?;
+        app.chat_install_draft("hello");
+
+        let _task = update(&mut app, Message::QuoteSelection);
+
+        assert_eq!(
+            app.chat_panel().input(),
+            "hello\n\n> P",
+            "the typed text stays, the quote joins after a blank line"
+        );
+        Ok(())
+    }
+
+    /// The empty draft takes the quote alone (task 173): no blank
+    /// line — the quote is the draft, and the closed panel opened for
+    /// it so the quote lands where the user sees it.
+    #[test]
+    fn quote_becomes_the_draft_when_it_is_empty() -> Result<(), core::open::OpenError> {
+        let mut app = app_with_one_glyph_selection()?;
+
+        let _task = update(&mut app, Message::QuoteSelection);
+
+        assert!(app.chat_panel().open(), "the quote opens the closed panel");
+        assert_eq!(
+            app.chat_panel().input(),
+            "> P",
+            "the quote is the draft alone — no trailing blank"
+        );
+        Ok(())
+    }
+
+    /// The no-selection case (task 173): the action is a no-op — the
+    /// panel stays closed and the draft untouched. The row disables to
+    /// match; the menu tests pin that (task 173's menu assertions).
+    #[test]
+    fn quote_with_no_selection_is_a_no_op() {
+        let mut app = ui::App::new();
+
+        let task = update(&mut app, Message::QuoteSelection);
+
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the no-op commands nothing"
+        );
+        assert!(
+            !app.chat_panel().open(),
+            "the no-op does not open the panel"
+        );
+        assert_eq!(app.chat_panel().input(), "", "the draft is untouched");
+    }
+
+    /// The quote's page join (task 173, on task 171's cross-page
+    /// selection): each page's slice prefixed `> `, the pages joined
+    /// by a blank quoted line — the quote's recorded join, not the
+    /// copy's single newline. The selection: the anchor on page one's
+    /// first glyph, the focus on page two's — the same drag
+    /// tests/ui/selection.rs pins.
+    #[test]
+    fn quote_joins_pages_with_a_blank_quoted_line() -> Result<(), core::open::OpenError> {
+        let path = fixture_path("sample.pdf");
+        let document = core::open::open_document(&path)?;
+        let mut app = ui::App::new();
+        app.load(Arc::new(document), &path);
+        app.selection_press(Some(0), Point::new(145.0, 132.0));
+        app.selection_drag(Some(1), Point::new(145.0, 132.0));
+
+        let _task = update(&mut app, Message::QuoteSelection);
+
+        assert_eq!(
+            app.chat_panel().input(),
+            "> Provoli fixture: page one\n>\n> P",
+            "each page's slice prefixed, the pages joined by a blank quoted line"
+        );
+        Ok(())
+    }
+
+    /// The wire (task 173): after the quote, the send carries the
+    /// draft verbatim — the quote travels as the user's turn, no wire
+    /// change; the user turn renders plain (task 166), so the quote
+    /// reads as quoted lines in the history.
+    #[test]
+    fn quote_travels_verbatim_on_the_wire() -> Result<(), core::open::OpenError> {
+        let mut app = app_with_one_glyph_selection()?;
+        let canned = CannedBackend::new(CannedOutcome::Reply("canned reply".to_owned()));
+        let backend = Arc::clone(&canned);
+        app.set_chat_backend(backend);
+
+        let _task = update(&mut app, Message::QuoteSelection);
+        let message = drive_task(update(&mut app, Message::ChatSend));
+        let _task = update(&mut app, message);
+
+        let requests = canned.requests();
+        let [(history, _)] = requests.as_slice() else {
+            panic!("the send reached the backend once, got {}", requests.len());
+        };
+        let [turn] = history.as_slice() else {
+            panic!("the history carries the one turn, got {}", history.len());
+        };
+        assert_eq!(turn.role, core::llm::Role::User);
+        assert_eq!(
+            turn.text, "> P",
+            "the draft travels verbatim — quote and all"
+        );
+        Ok(())
+    }
+
     /// A second send while one is in flight is ignored (task 159):
     /// the pending send owns the turn — the arm produces no second
     /// task, so the first reply is the one that lands (the Send
@@ -2334,12 +2652,7 @@ mod tests {
     fn chat_send_while_pending_is_ignored() {
         let mut app = ui::App::new();
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply("one".to_owned())));
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "first".to_owned(),
-            },
-        );
+        app.chat_install_draft("first");
         // Undriven: the send is in flight (`pending`), as the runtime
         // holds it between the arm and the reply.
         let _in_flight = update(&mut app, Message::ChatSend);
@@ -2377,12 +2690,7 @@ mod tests {
         let backend = Arc::clone(&canned);
         app.set_chat_backend(backend);
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
 
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
@@ -2433,12 +2741,7 @@ mod tests {
         let backend = Arc::clone(&canned);
         app.set_chat_backend(backend);
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "ask".to_owned(),
-            },
-        );
+        app.chat_install_draft("ask");
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
         app
@@ -2610,12 +2913,7 @@ mod tests {
         let mut app = ui::App::new();
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Fail));
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
 
@@ -2623,12 +2921,7 @@ mod tests {
         assert_eq!(app.chat_panel().error(), Some("the model returned no text"));
         assert_eq!(app.chat_panel().history().len(), 1, "the user's turn stays");
         // The input stays usable: a new turn types and sends again.
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "again".to_owned(),
-            },
-        );
+        app.chat_install_draft("again");
         assert_eq!(app.chat_panel().input(), "again");
     }
 
@@ -2641,16 +2934,54 @@ mod tests {
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply(
             "unused".to_owned(),
         )));
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "   ".to_owned(),
-            },
-        );
+        app.chat_install_draft("   ");
         let task = update(&mut app, Message::ChatSend);
         assert!(cosmic::iced::runtime::task::into_stream(task).is_none());
         assert!(app.chat_panel().history().is_empty());
         assert!(!app.chat_panel().pending());
+    }
+
+    /// The typed draft (task 175): each keystroke arrives as an edit
+    /// action and applies to the content the app owns — the field
+    /// renders what `chat_edit` applies, so the draft reads back as
+    /// typed.
+    #[test]
+    fn chat_edits_apply_to_the_draft() {
+        let mut app = ui::App::new();
+        for c in "hi".chars() {
+            app.chat_edit(text_editor::Action::Edit(text_editor::Edit::Insert(c)));
+        }
+        assert_eq!(app.chat_panel().input(), "hi");
+    }
+
+    /// The newline edit (task 175): Shift+Enter's `Edit::Enter` breaks
+    /// the line at the cursor — the draft holds the newline, as typed.
+    #[test]
+    fn chat_edit_enter_breaks_the_line() {
+        let mut app = ui::App::new();
+        app.chat_edit(text_editor::Action::Edit(text_editor::Edit::Insert('a')));
+        app.chat_edit(text_editor::Action::Edit(text_editor::Edit::Enter));
+        assert_eq!(
+            app.chat_panel().input(),
+            "a\n",
+            "the line breaks at the cursor"
+        );
+    }
+
+    /// The paste preservation (task 175): a multiline paste arrives as
+    /// one `Edit::Paste` the content inserts whole — the newlines
+    /// survive, the owner's report of the single-line field's fix.
+    #[test]
+    fn chat_edit_paste_keeps_the_newlines() {
+        let mut app = ui::App::new();
+        app.chat_edit(text_editor::Action::Edit(text_editor::Edit::Paste(
+            Arc::new("one\ntwo".to_owned()),
+        )));
+        assert_eq!(
+            app.chat_panel().input(),
+            "one\ntwo",
+            "the pasted lines stay"
+        );
     }
 
     /// With the toggle on, the send snapshots the current page's text
@@ -2677,12 +3008,7 @@ mod tests {
         let document = core::open::open_document(&fixture_path("sample.pdf"))?;
         app.load(Arc::new(document), Path::new("sample.pdf"));
         assert!(app.chat_panel().open(), "the panel survives the swap");
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "what is this?".to_owned(),
-            },
-        );
+        app.chat_install_draft("what is this?");
 
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
@@ -2708,24 +3034,14 @@ mod tests {
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Fail));
         let _task = update(&mut app, Message::ChatPanelToggled);
         let _task = update(&mut app, Message::ChatIncludePageToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "what is this?".to_owned(),
-            },
-        );
+        app.chat_install_draft("what is this?");
         // The send fails: the turn is in the history, the error row shows.
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
         assert_eq!(app.chat_panel().history().len(), 1, "the turn joined");
         assert!(app.chat_panel().error().is_some(), "the error row shows");
         // A fresh draft typed after the failure — it drops too.
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "and this?".to_owned(),
-            },
-        );
+        app.chat_install_draft("and this?");
 
         let document = core::open::open_document(&fixture_path("sample.pdf"))?;
         app.load(Arc::new(document), Path::new("sample.pdf"));
@@ -2753,12 +3069,7 @@ mod tests {
         let mut app = ui::App::new();
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply("stale".to_owned())));
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
         // Undriven: the send is in flight, as the runtime holds it
         // between the arm and the reply (task 159's pattern).
         let message = update(&mut app, Message::ChatSend);
@@ -2797,6 +3108,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
     }
@@ -2824,6 +3140,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         Ok(())
@@ -3354,6 +3675,10 @@ mod tests {
             HeaderAction::DocumentProperties.message(),
             Message::DocumentProperties
         ));
+        assert!(matches!(
+            HeaderAction::Quote.message(),
+            Message::QuoteSelection
+        ));
         assert!(matches!(HeaderAction::About.message(), Message::About));
         assert!(matches!(
             HeaderAction::Zoom(ui::Zoom::In).message(),
@@ -3411,8 +3736,9 @@ mod tests {
     /// The File menu without a document and without recents (task
     /// 104's re-scope, the widget test's data-level successor):
     /// "Open file…", "New window" (task 144's order), then the "Chat
-    /// panel" row (task 159) — nothing else; the zoom rows sit in the
-    /// View menu (task 134).
+    /// panel" row (task 159), then the disabled "Quote selection" row
+    /// (task 173 — no selection is open) — nothing else; the zoom
+    /// rows sit in the View menu (task 134).
     #[test]
     fn file_menu_without_document_or_recents() {
         use cosmic::widget::menu::Item;
@@ -3431,12 +3757,18 @@ mod tests {
                 Item::Button(new, _, HeaderAction::NewWindow),
                 Item::Divider,
                 Item::Button(chat, _, HeaderAction::Chat),
+                Item::ButtonDisabled(quote, _, HeaderAction::Quote),
             ] => {
                 assert_eq!(open, ui::menu_bar::OPEN_FILE_TEXT);
                 assert_eq!(new, ui::menu_bar::NEW_WINDOW_TEXT);
                 assert_eq!(chat, ui::menu_bar::CHAT_PANEL_TEXT);
+                assert_eq!(quote, ui::menu_bar::QUOTE_SELECTION_TEXT);
             }
-            _ => panic!("no document, no recents: the open, new-window, and chat entries"),
+            _ => {
+                panic!(
+                    "no document, no recents: the open, new-window, chat entries, and the disabled quote row"
+                )
+            }
         }
         assert_view_menu(view);
         assert_help_menu(help);
@@ -3476,6 +3808,7 @@ mod tests {
                 Item::Folder(recents, children),
                 Item::Divider,
                 Item::Button(_, _, HeaderAction::Chat),
+                Item::ButtonDisabled(_, _, HeaderAction::Quote),
             ] => {
                 assert_eq!(recents, ui::menu_bar::RECENTS_TEXT);
                 match children.as_slice() {
@@ -3501,7 +3834,7 @@ mod tests {
             }
             _ => {
                 panic!(
-                    "with recents: the open and new-window entries, the Recents folder, the chat row"
+                    "with recents: the open and new-window entries, the Recents folder, the chat row, the disabled quote row"
                 )
             }
         }
@@ -3513,7 +3846,9 @@ mod tests {
     /// The File menu with a document open (task 104's re-scope):
     /// the "Document properties…" row stands behind the (absent
     /// here) recents — it is the only entry conditioned on the
-    /// document state; the zoom rows sit in the View menu (task 134).
+    /// document state; the quote row stays disabled while no
+    /// selection is open (task 173); the zoom rows sit in the View
+    /// menu (task 134).
     #[test]
     fn file_menu_lists_properties_with_a_document() -> Result<(), core::open::OpenError> {
         use cosmic::widget::menu::Item;
@@ -3536,13 +3871,15 @@ mod tests {
                 Item::Button(properties, _, HeaderAction::DocumentProperties),
                 Item::Divider,
                 Item::Button(chat, _, HeaderAction::Chat),
+                Item::ButtonDisabled(quote, _, HeaderAction::Quote),
             ] => {
                 assert_eq!(properties, ui::menu_bar::PROPERTIES_TEXT);
                 assert_eq!(chat, ui::menu_bar::CHAT_PANEL_TEXT);
+                assert_eq!(quote, ui::menu_bar::QUOTE_SELECTION_TEXT);
             }
             _ => {
                 panic!(
-                    "with a document: the open and new-window entries, the properties row, the chat row"
+                    "with a document: the open and new-window entries, the properties row, the chat row, the disabled quote row"
                 )
             }
         }
@@ -3551,10 +3888,58 @@ mod tests {
         Ok(())
     }
 
-    /// The header menus' key bindings (task 135): exactly the five
+    /// The quote row with a selection (task 173): enabled — a plain
+    /// Button again, its text and action unchanged. The row's whole
+    /// state is the selection's presence; the menu builds from it.
+    #[test]
+    fn quote_row_enabled_with_a_selection() -> Result<(), core::open::OpenError> {
+        use cosmic::widget::menu::Item;
+
+        let path = fixture_path("sample.pdf");
+        let document = core::open::open_document(&path)?;
+        let mut app = ui::App::new();
+        app.load(Arc::new(document), &path);
+        // The press anchors the fixture's first glyph — the same point
+        // the integration tests pin (tests/ui/selection.rs's GLYPH_P,
+        // at the default zoom 2.0). The hit test needs no rendered
+        // page: it builds the page's text from the document.
+        app.selection_press(Some(0), Point::new(145.0, 132.0));
+        assert_eq!(
+            app.selection().expect("the press anchors").text,
+            "P",
+            "the one-glyph selection"
+        );
+
+        let menu = header_menu_items(&app);
+        let [(_, items), (_, view), (_, help)] = menu.as_slice() else {
+            panic!("the File, View and Help menu roots");
+        };
+        match items.as_slice() {
+            [
+                Item::Button(_, _, HeaderAction::OpenFile),
+                Item::Button(_, _, HeaderAction::NewWindow),
+                Item::Divider,
+                Item::Button(_, _, HeaderAction::DocumentProperties),
+                Item::Divider,
+                Item::Button(_, _, HeaderAction::Chat),
+                Item::Button(quote, _, HeaderAction::Quote),
+            ] => {
+                assert_eq!(quote, ui::menu_bar::QUOTE_SELECTION_TEXT);
+            }
+            _ => {
+                panic!("with a selection: the quote row is an enabled Button")
+            }
+        }
+        assert_view_menu(view);
+        assert_help_menu(help);
+        Ok(())
+    }
+
+    /// The header menus' key bindings (task 135): exactly the six
     /// hotkeys with a menu row — Ctrl+Shift+N (the New window row,
-    /// task 137), Ctrl+O, Ctrl+=, Ctrl+-, Ctrl+0 — each mapping to its
-    /// row's action (the row's own action equality is what the widget
+    /// task 137), Ctrl+Shift+Q (the Quote selection row, task 173),
+    /// Ctrl+O, Ctrl+=, Ctrl+-, Ctrl+0 — each mapping to its row's
+    /// action (the row's own action equality is what the widget
     /// matches on). Ctrl+F / Ctrl+L / F9 have no menu row, so no
     /// entry.
     #[test]
@@ -3567,7 +3952,7 @@ mod tests {
             key,
         };
         let binds = header_key_binds();
-        assert_eq!(binds.len(), 5);
+        assert_eq!(binds.len(), 6);
         assert_eq!(
             binds.get(&cosmic::widget::menu::KeyBind {
                 modifiers: vec![Modifier::Ctrl, Modifier::Shift],
@@ -3575,6 +3960,14 @@ mod tests {
             }),
             Some(&HeaderAction::NewWindow),
             "the New window row's binding is exactly Ctrl+Shift+N"
+        );
+        assert_eq!(
+            binds.get(&cosmic::widget::menu::KeyBind {
+                modifiers: vec![Modifier::Ctrl, Modifier::Shift],
+                key: Key::Character("q".into()),
+            }),
+            Some(&HeaderAction::Quote),
+            "the Quote selection row's binding is exactly Ctrl+Shift+Q"
         );
         assert_eq!(
             binds.get(&ctrl(Key::Character("o".into()))),
@@ -4859,6 +5252,27 @@ mod tests {
         );
     }
 
+    /// The Ctrl+Shift+Q hotkey (task 173): dispatches the menu row's
+    /// own `QuoteSelection` message — the quote is that arm's work.
+    /// With no selection the arm is a no-op, so the press changes
+    /// nothing in this app.
+    #[test]
+    fn update_key_ctrl_shift_q_quotes_the_selection() {
+        let mut app = ui::App::new();
+
+        let task = update(&mut app, ctrl_shift_char('q'));
+        let messages = task_messages(task);
+        assert_eq!(messages.len(), 1, "the dispatch produces one message");
+        assert!(
+            matches!(messages[0], Message::QuoteSelection),
+            "the dispatched message is the quote action"
+        );
+        assert!(
+            !app.chat_panel().open(),
+            "the no-selection press changed nothing"
+        );
+    }
+
     /// The new window's process command (task 137): the current
     /// executable, no arguments — the child boots exactly as a shell
     /// launch does.
@@ -4890,10 +5304,11 @@ mod tests {
         );
     }
 
-    /// The action hotkeys' exact modifiers (tasks 133, 137): the
-    /// letters without Ctrl, the 'n' without either of the binding's
-    /// two modifiers (task 137's exactly-Ctrl+Shift), and F9 with a
-    /// modifier held are unbound — they do nothing.
+    /// The action hotkeys' exact modifiers (tasks 133, 137, 173): the
+    /// letters without Ctrl, the 'n' and 'q' without either of their
+    /// binding's two modifiers (the exactly-Ctrl+Shift of tasks 137
+    /// and 173), and F9 with a modifier held are unbound — they do
+    /// nothing.
     #[test]
     fn update_key_unbound_action_presses_do_nothing() {
         let mut app = ui::App::new();
@@ -4903,6 +5318,7 @@ mod tests {
             plain_char('l'),
             plain_char('o'),
             plain_char('n'),
+            plain_char('q'),
         ] {
             let task = update(&mut app, message);
             assert!(
@@ -4917,6 +5333,13 @@ mod tests {
         assert!(
             iced_test::runtime::task::into_stream(task).is_none(),
             "the unshifted Ctrl+N is unbound"
+        );
+        // The 'q' the same (task 173): Ctrl alone is unbound — the
+        // quote binding is exactly Ctrl+Shift+Q.
+        let task = update(&mut app, ctrl_char('q'));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the unshifted Ctrl+Q is unbound"
         );
         let task = update(
             &mut app,

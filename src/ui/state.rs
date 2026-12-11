@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use cosmic::iced::widget::image::Handle;
 use cosmic::iced::widget::pane_grid;
+use cosmic::widget::text_editor::{self, Content};
 
 use super::menu_bar;
 
@@ -107,6 +108,32 @@ pub struct App {
     /// (`"current / total"`). A scroll report and a submit both clear it,
     /// so the field returns to mirroring the (new) current page.
     jump_field: Option<String>,
+    /// The text selection on the main pane (tasks 169 and 171): `None`
+    /// while nothing is selected. A press-and-drag over the pages sets
+    /// it — a drag that runs past a page's edge extends it into the
+    /// next — as one slice per page it covers; a press off the text
+    /// clears it; the document swap wipes it — a selection belongs to
+    /// one document.
+    selection: Option<crate::core::selection::Selection>,
+    /// The press a selection drag extends (task 169): `(the page the
+    /// drag started on, the anchor glyph's byte)`, while a drag is in
+    /// progress, `None` otherwise. The drag's focus follows it across
+    /// pages (task 171): onto another page's text or margin the
+    /// selection extends there; off every page it keeps the last
+    /// focus.
+    selection_drag: Option<(usize, usize)>,
+    /// The selection's context menu (task 172): `Some` — the
+    /// content-space point the menu opened at — while it is open,
+    /// `None` while closed. A right-press over the selection's rects
+    /// opens it there; a right-press anywhere else, the Copy item's
+    /// pick, or the document swap closes it.
+    context_menu: Option<cosmic::iced::Point>,
+    /// The per-page text the selection reads (task 169), built lazily
+    /// on a page's first pointer event: `None` while a page's text is
+    /// unbuilt, `Some` once built — a failed extraction's empty page
+    /// text is cached too, so a failing page is extracted once, not on
+    /// every event. Wiped with the document.
+    page_texts: Vec<Option<crate::core::selection::PageText>>,
     /// The left pane's in-flight scroll command, as `(the offset the pane
     /// will settle on, the viewport height it was clamped with)` (task
     /// 019): `Some` from when a scroll is commanded until its
@@ -547,8 +574,10 @@ pub struct ChatPanelState {
     /// model's replies (task 166): the raw text plus, for the model's,
     /// the reply parsed as markdown.
     history: Vec<Turn>,
-    /// The input field's draft.
-    input: String,
+    /// The input field's draft (task 175): the editor's content — the
+    /// app owns it, the field renders it, and its edits apply as
+    /// actions through [`App::chat_edit`].
+    content: Content<cosmic::Renderer>,
     /// Whether sends attach the current page's extracted text (the
     /// toggle in the panel).
     include_page: bool,
@@ -575,9 +604,16 @@ impl ChatPanelState {
         &self.history
     }
 
-    /// The input field's draft.
-    pub fn input(&self) -> &str {
-        &self.input
+    /// The editor's content (task 175): the field renders this; its
+    /// edits apply through [`App::chat_edit`].
+    pub fn content(&self) -> &Content<cosmic::Renderer> {
+        &self.content
+    }
+
+    /// The input field's draft (task 175): the content's text — the
+    /// lines joined with newlines, as the field holds them.
+    pub fn input(&self) -> String {
+        self.content.text()
     }
 
     /// Whether sends attach the current page's text.
@@ -610,7 +646,7 @@ impl ChatPanelState {
     /// are the reader's and survive.
     fn document_changed(&mut self) {
         self.history.clear();
-        self.input.clear();
+        self.content = Content::new();
         self.error = None;
         self.pending = false;
         self.generation = self.generation.wrapping_add(1);
@@ -812,6 +848,10 @@ impl App {
             recents: Vec::new(),
             search: SearchState::default(),
             jump_field: None,
+            selection: None,
+            selection_drag: None,
+            context_menu: None,
+            page_texts: Vec::new(),
             pending_left_scroll: None,
             left_offsets: BTreeMap::new(),
             last_main_offset: 0.0,
@@ -832,7 +872,8 @@ impl App {
 
     /// Store the open document, for text search and bookmarks. A new
     /// document invalidates any previous results, so the search state is
-    /// reset to its default and the bookmarks are re-extracted: no result
+    /// reset to its default, the selection and its page texts are
+    /// dropped (task 169), and the bookmarks are re-extracted: no result
     /// state can span two documents. An extraction error is logged and
     /// holds no bookmarks.
     pub fn set_document(&mut self, document: Arc<crate::core::open::Document>) {
@@ -845,6 +886,12 @@ impl App {
         };
         self.document = Some(document);
         self.search = SearchState::default();
+        // The selection and its page texts belong to the outgoing
+        // document (task 169): the new document's pages start with no
+        // selection and unbuilt page texts.
+        self.selection = None;
+        self.selection_drag = None;
+        self.page_texts = Vec::new();
     }
 
     /// Load `document` (opened from `path`), replacing whatever is loaded
@@ -1128,10 +1175,19 @@ impl App {
         self.chat_panel.open = false;
     }
 
-    /// The input field's draft (task 159): the app keeps it, the field
-    /// renders it.
-    pub fn chat_input_changed(&mut self, text: String) {
-        self.chat_panel.input = text;
+    /// The chat editor's edits (task 175): the field reports every
+    /// edit as an action, and the app applies it to the content it
+    /// owns — the single source of truth the field renders.
+    pub fn chat_edit(&mut self, action: text_editor::Action) {
+        self.chat_panel.content.perform(action);
+    }
+
+    /// Installs the whole draft (task 175): the quote action stages
+    /// text wholesale — the editor's own edits arrive as actions
+    /// through [`App::chat_edit`], a wholesale install replaces the
+    /// content the field renders.
+    pub fn chat_install_draft(&mut self, text: &str) {
+        self.chat_panel.content = Content::with_text(text);
     }
 
     /// Flip the "include current page" toggle (task 159).
@@ -1152,7 +1208,7 @@ impl App {
         if self.chat_panel.pending {
             return None;
         }
-        let text = self.chat_panel.input.trim().to_owned();
+        let text = self.chat_panel.content.text().trim().to_owned();
         if text.is_empty() {
             return None;
         }
@@ -1177,7 +1233,7 @@ impl App {
             text,
             markdown: None,
         });
-        self.chat_panel.input.clear();
+        self.chat_panel.content = Content::new();
         self.chat_panel.error = None;
         self.chat_panel.pending = true;
         Some(crate::core::llm::Request {
@@ -2414,6 +2470,11 @@ impl App {
         }
         let document = self.document()?;
         self.zoom = target;
+        // The context menu's position is a content-space pixel point
+        // (task 172); a zoom changes the content's geometry, so the
+        // open menu's position goes stale with it — the menu closes
+        // with the geometry it opened over.
+        self.context_menu = None;
         let current = self.current_page;
         self.prepare_pages(&page_sizes(&document, target));
         // `prepare_pages` resets the synced page to the first.
@@ -2422,6 +2483,280 @@ impl App {
         let pages = self.request_rendering(Pane::Main, offset, self.viewport(Pane::Main));
         Some((pages, offset, document))
     }
+
+    /// The main pane's text selection (task 169), for the overlay and
+    /// the copy; `None` while nothing is selected.
+    pub fn selection(&self) -> Option<&crate::core::selection::Selection> {
+        self.selection.as_ref()
+    }
+
+    /// The main pane's selection press (task 169): the wrapper's report
+    /// of a press over the main pane, with the page under the cursor
+    /// (`None` off every page) and the point in the page's pixel space.
+    ///
+    /// A press on a page's text anchors the selection there — one
+    /// glyph, the press's own — and starts a drag from it; a press off
+    /// the text (a gap, off the page, a page that will not extract)
+    /// clears the selection and any drag in progress.
+    pub fn selection_press(&mut self, page: Option<usize>, point: cosmic::iced::Point) {
+        let Some((page, byte)) = self.hit_test(page, point) else {
+            self.clear_selection();
+            return;
+        };
+        self.selection_drag = Some((page, byte));
+        self.set_selection((page, byte), (page, byte));
+    }
+
+    /// The main pane's selection drag (tasks 169 and 171): the wrapper's
+    /// report of a drag's movement, with the page under the cursor and
+    /// the point in the page's pixel space.
+    ///
+    /// The focus follows the drag anywhere over the pages: on a page's
+    /// text, to the glyph under it; off the text but on the page, to the
+    /// page's nearest edge char — a drag into a margin extends the
+    /// selection to the page's first or last char. A drag onto another
+    /// page extends the selection across pages (task 171); dragging back
+    /// to the anchor's page shrinks it to that page. Off every page — a
+    /// gap, off the column — the focus keeps its last resolved position,
+    /// and a drag without a press on the text extends nothing.
+    pub fn selection_drag(&mut self, page: Option<usize>, point: cosmic::iced::Point) {
+        let Some((start, anchor)) = self.selection_drag else {
+            return;
+        };
+        let Some(focus) = self.hit_test_drag(page, point) else {
+            return;
+        };
+        self.set_selection((start, anchor), focus);
+    }
+
+    /// The main pane's selection word (task 170): the wrapper's report
+    /// of a double-press over the main pane, with the page under the
+    /// cursor (`None` off every page) and the point in the page's pixel
+    /// space.
+    ///
+    /// A double-press on the text selects the word under it — the
+    /// run of non-space characters around the press, anchor and focus
+    /// at the word's first and last char — with the same overlay and
+    /// copy as the drag selection. A double-press off the text (a gap,
+    /// a space, off the page) clears, as a press does.
+    pub fn selection_word(&mut self, page: Option<usize>, point: cosmic::iced::Point) {
+        let Some((page, byte)) = self.hit_test(page, point) else {
+            self.clear_selection();
+            return;
+        };
+        let Some((start, end)) = self
+            .page_text(page)
+            .and_then(|text| word_range(text.text(), byte))
+        else {
+            self.clear_selection();
+            return;
+        };
+        // The anchor and the focus at the word's first and last char:
+        // `range_between` closes the range at the focus char's last
+        // byte, so the range is the word's chars and nothing else.
+        let last = self
+            .page_text(page)
+            .and_then(|text| text.text().get(start..end))
+            .and_then(|word| word.chars().next_back())
+            .map_or(start, |c| end - c.len_utf8());
+        self.set_selection((page, start), (page, last));
+        // The word ends any drag in progress: the pair's first press
+        // started one, and no drag runs from a double-press (the
+        // wrapper stops it there) — the stale drag ends here, the
+        // invariant local to this method.
+        self.selection_drag = None;
+    }
+
+    /// The selection's context menu (task 172), for the view: `Some` —
+    /// the content-space point the menu opened at — while it is open,
+    /// `None` while closed.
+    pub fn context_menu(&self) -> Option<cosmic::iced::Point> {
+        self.context_menu
+    }
+
+    /// The main pane's right-press (task 172): the wrapper's report of
+    /// a right-press over the main pane, with the page under the cursor
+    /// (`None` off every page), the point in the page's pixel space,
+    /// and the cursor's content-space position — where the menu opens.
+    ///
+    /// Over the selection's rects the context menu opens at the press —
+    /// or, already open, moves there; anywhere else — off the
+    /// selection's rects, off the text, off every page — it closes.
+    /// With no selection, nothing opens.
+    pub fn selection_context_menu(
+        &mut self,
+        page: Option<usize>,
+        point: cosmic::iced::Point,
+        at: cosmic::iced::Point,
+    ) {
+        if self.over_selection(page, point) {
+            self.context_menu = Some(at);
+        } else {
+            self.context_menu = None;
+        }
+    }
+
+    /// The context menu's close (task 172): the backdrop's press or the
+    /// Copy item's pick report it.
+    pub fn context_menu_close(&mut self) {
+        self.context_menu = None;
+    }
+
+    /// Whether the page-pixel `point` on `page` lands on the selection's
+    /// rects (task 172): the point converted to the page's PDF frame —
+    /// the same transform the hit test uses — and checked against the
+    /// page's slice's glyph boxes. `false` off every page, with no
+    /// selection, or off the selection's rects.
+    fn over_selection(&self, page: Option<usize>, point: cosmic::iced::Point) -> bool {
+        let Some(page) = page else {
+            return false;
+        };
+        let Some(slice) = self
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.slice(page))
+        else {
+            return false;
+        };
+        let Some((x, y)) = self.pdf_point(page, point) else {
+            return false;
+        };
+        let point = pdf_oxide::geometry::Point::new(x, y);
+        slice.rects.iter().any(|rect| rect.contains_point(&point))
+    }
+
+    /// The `(page, byte)` of the glyph under `point` (task 169): the
+    /// page-pixel point converted to the page's PDF frame and hit
+    /// against the page's lazily-built text. `None` when `page` is
+    /// `None` (off every page), the page is unknown, or no glyph covers
+    /// the point.
+    fn hit_test(
+        &mut self,
+        page: Option<usize>,
+        point: cosmic::iced::Point,
+    ) -> Option<(usize, usize)> {
+        let page = page?;
+        let (x, y) = self.pdf_point(page, point)?;
+        let byte = self.page_text(page)?.char_at(x, y)?;
+        Some((page, byte))
+    }
+
+    /// The `(page, byte)` a drag's focus resolves to (task 171): the
+    /// glyph under the point, or — off the text but on the page — the
+    /// page's nearest edge char, so a drag into a margin extends the
+    /// selection to the page's first or last char. `None` off every
+    /// page (the wrapper could not resolve the page — a gap, off the
+    /// column): the focus keeps its last resolved position.
+    fn hit_test_drag(
+        &mut self,
+        page: Option<usize>,
+        point: cosmic::iced::Point,
+    ) -> Option<(usize, usize)> {
+        let page = page?;
+        let (x, y) = self.pdf_point(page, point)?;
+        let text = self.page_text(page)?;
+        let byte = text.char_at(x, y).or_else(|| text.edge_byte(x, y))?;
+        Some((page, byte))
+    }
+
+    /// The page-pixel point in the page's PDF-point frame (task 169): x
+    /// divided by the zoom — y flipped against the page's pixel height
+    /// (PDF's origin is bottom-left, the pixels' top-left), the same
+    /// transform the highlights' mapping inverts.
+    fn pdf_point(&self, page: usize, point: cosmic::iced::Point) -> Option<(f32, f32)> {
+        let height = self.pages.get(page)?.height;
+        Some((point.x / self.zoom, (height as f32 - point.y) / self.zoom))
+    }
+
+    /// The page's lazily-built text (task 169), or `None` while no
+    /// document is loaded. The first call for a page extracts it; a
+    /// failed extraction caches the empty page text, so a failing page
+    /// is extracted once, not on every pointer event.
+    fn page_text(&mut self, page: usize) -> Option<&crate::core::selection::PageText> {
+        let document = self.document()?;
+        self.page_texts.resize_with(page + 1, || None);
+        let slot = self.page_texts.get_mut(page)?;
+        Some(slot.get_or_insert_with(|| crate::core::selection::PageText::build(&document, page)))
+    }
+
+    /// Record the selection from `anchor` to `focus` — each a
+    /// `(page, byte)` (tasks 169 and 171): one slice per page the
+    /// range covers, from the anchor's page to the focus's page in
+    /// document order — the anchor's page from its byte to the page's
+    /// end, the pages between whole, the focus's page from its first
+    /// char to its byte — each page's text sliced and the glyphs' boxes
+    /// mapped once, here, so the view only draws what it is given. The
+    /// copy text is the pages' slices joined with a single newline
+    /// (task 171's rule). A page whose text will not extract
+    /// contributes no slice and no text.
+    fn set_selection(&mut self, anchor: (usize, usize), focus: (usize, usize)) {
+        // The lower page leads: an upward drag's focus opens the range.
+        let (start, end) = if anchor <= focus {
+            (anchor, focus)
+        } else {
+            (focus, anchor)
+        };
+        let mut pages = Vec::new();
+        let mut parts = Vec::new();
+        for page in start.0..=end.0 {
+            let Some(text) = self.page_text(page) else {
+                continue;
+            };
+            if text.text().is_empty() {
+                continue;
+            }
+            let range = if page == start.0 && page == end.0 {
+                text.range_between(start.1, end.1)
+            } else if page == start.0 {
+                start.1..text.text().len()
+            } else if page == end.0 {
+                text.range_between(0, end.1)
+            } else {
+                0..text.text().len()
+            };
+            parts.push(text.slice(range.clone()).to_owned());
+            pages.push(crate::core::selection::PageSelection {
+                page,
+                range: range.clone(),
+                rects: text.rects(range),
+            });
+        }
+        let text = parts.join("\n");
+        self.selection = Some(crate::core::selection::Selection { pages, text });
+    }
+
+    /// Drop the selection, any drag in progress, and the context menu
+    /// (tasks 169 and 172): a press off the text lands here, as does
+    /// the document swap's reset — the menu belongs to the selection,
+    /// and both to one document.
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selection_drag = None;
+        self.context_menu = None;
+    }
+}
+
+/// The word run around `byte` in `text` (task 170): the maximal run of
+/// non-space characters containing it, as a `[start, end)` byte range.
+/// The page's text is the search's span-join (one space after a span
+/// unless it ends with one), so a word is a maximal run of non-space
+/// characters in it. `None` when `byte` is out of range or sits on a
+/// space — a double-press there selects nothing.
+fn word_range(text: &str, byte: usize) -> Option<(usize, usize)> {
+    let at = text.get(byte..)?.chars().next()?;
+    if at.is_whitespace() {
+        return None;
+    }
+    let start = text[..byte]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let end = text[byte..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(text.len(), |(i, _)| byte + i);
+    Some((start, end))
 }
 
 /// The pane split's ratio for the left pane's `width` in pixels (task
@@ -2542,7 +2877,7 @@ mod tests {
     use super::{
         App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, PageStep,
         Pane, SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
-        ZOOM_RESET, Zoom, left_width_ratio, parse_jump_page,
+        ZOOM_RESET, Zoom, left_width_ratio, parse_jump_page, word_range,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -2699,6 +3034,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -2785,6 +3125,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         let mut ui = simulator(element);
@@ -3108,6 +3453,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
     }
@@ -3130,6 +3480,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
     }
@@ -3153,6 +3508,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         Ok(())
@@ -3178,6 +3538,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
     }
@@ -3201,6 +3566,11 @@ mod tests {
             || (),
             |_, _| (),
             |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
             |_| (),
         );
         Ok(())
@@ -5018,5 +5388,27 @@ mod tests {
         app.remove_bookmark(0).expect("the editing entry");
         assert_eq!(app.editing_bookmark(), None);
         assert_eq!(app.bookmark_draft(), "");
+    }
+
+    #[test]
+    fn word_range_expands_to_the_surrounding_word() {
+        // The word run (task 170): every byte of a word expands to the
+        // same maximal run of non-space characters — punctuation and
+        // all, the task's rule; a space — or a byte out of range —
+        // selects nothing.
+        let text = "Provoli fixture: page one";
+        assert_eq!(word_range(text, 0), Some((0, 7)));
+        for byte in [3, 6] {
+            assert_eq!(word_range(text, byte), Some((0, 7)), "byte {byte}");
+        }
+        for byte in [8, 11, 15] {
+            assert_eq!(word_range(text, byte), Some((8, 16)), "byte {byte}");
+        }
+        // The boundary neighbours: the spaces around the words, and the
+        // text's edges.
+        assert_eq!(word_range(text, 7), None);
+        assert_eq!(word_range(text, 16), None);
+        assert_eq!(word_range(text, text.len()), None);
+        assert_eq!(word_range(text, text.len() + 3), None);
     }
 }

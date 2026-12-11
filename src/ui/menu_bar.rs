@@ -346,6 +346,10 @@ pub const OPEN_FILE_TEXT: &str = "Open file…";
 pub const PROPERTIES_TEXT: &str = "Document properties…";
 /// The chat panel's menu row (task 159).
 pub const CHAT_PANEL_TEXT: &str = "Chat panel";
+/// The "Quote selection" row (task 173): quotes the current selection
+/// into the chat panel's draft — behind the chat row, disabled while
+/// no selection is open.
+pub const QUOTE_SELECTION_TEXT: &str = "Quote selection";
 /// The "About provoli…" entry's text (task 153), the Help menu's row.
 /// The ellipsis: the action opens a panel — like "Open file…" and
 /// "Document properties…", unlike the immediately-completing

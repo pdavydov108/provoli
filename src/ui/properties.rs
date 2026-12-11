@@ -15,11 +15,13 @@
 //! report it a second time.
 //!
 //! The overlay wrapper ([`Popup`]), the backdrop ([`popup_backdrop`]),
-//! and the panel chrome ([`panel_chrome`], [`panel_chrome_body`]) are
-//! `pub(super)`: the About panel (task 153, `super::about`) and the
-//! chat settings dialog (task 158, `super::chat_settings`) build
-//! through the same pieces, so the three popups share the close paths
-//! and read alike.
+//! the panel chrome ([`panel_chrome`], [`panel_chrome_body`]), the
+//! panel's overlay ([`PanelOverlay`]), and the panel fill
+//! ([`PANEL_COLOR`]) are `pub(super)`: the About panel (task 153,
+//! `super::about`), the chat settings dialog (task 158,
+//! `super::chat_settings`), and the selection's context menu (task
+//! 172, `super::main_view`) build through the same pieces, so the
+//! popups share the close paths and read alike.
 
 use cosmic::Element;
 use cosmic::iced::advanced::widget::Operation;
@@ -250,6 +252,7 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for Popup<'_, M> {
                         PanelOverlay {
                             content: panel,
                             tree: panel_tree,
+                            position: Point::ORIGIN,
                         },
                     ))))
                     .collect(),
@@ -259,14 +262,19 @@ impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for Popup<'_, M> {
     }
 }
 
-/// The panel's overlay: forwards the overlay machinery to the panel's
-/// backdrop. The backdrop is laid out against the viewport, at the
-/// viewport's origin.
-struct PanelOverlay<'a, 'b, M> {
-    /// The panel's backdrop (the full-viewport mouse area).
-    content: &'b mut cosmic::Element<'a, M>,
-    /// The backdrop's widget tree.
-    tree: &'b mut Tree,
+/// The panel's overlay, shared (task 172): forwards the overlay
+/// machinery to a popup piece, laid out against the viewport at
+/// `position` — the properties popup's backdrop at the viewport's
+/// origin, the context menu's (task 172) panel at the right-press's
+/// position and its backdrop at the origin.
+pub(super) struct PanelOverlay<'a, 'b, M> {
+    /// The panel's piece (the backdrop's mouse area, or the menu's
+    /// panel).
+    pub(super) content: &'b mut cosmic::Element<'a, M>,
+    /// The piece's widget tree.
+    pub(super) tree: &'b mut Tree,
+    /// Where the piece sits in the viewport.
+    pub(super) position: Point,
 }
 
 impl<'a, 'b, M> overlay::Overlay<M, cosmic::Theme, cosmic::Renderer> for PanelOverlay<'a, 'b, M> {
@@ -278,7 +286,7 @@ impl<'a, 'b, M> overlay::Overlay<M, cosmic::Theme, cosmic::Renderer> for PanelOv
                 renderer,
                 &layout::Limits::new(Size::ZERO, bounds),
             )
-            .move_to(Point::ORIGIN)
+            .move_to(self.position)
     }
 
     fn draw(
@@ -501,8 +509,9 @@ fn panel_padding() -> f32 {
     cosmic::theme::spacing().space_xs as f32
 }
 /// The panel's background: one step lighter than the pane, so the panel
-/// reads as floating above it.
-const PANEL_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
+/// reads as floating above it. Shared with the context menu's panel
+/// (task 172), so the popups read alike.
+pub(super) const PANEL_COLOR: Color = Color::from_rgb8(0x3a, 0x3a, 0x3a);
 /// A row's label width: enough for "File size" at the label size.
 /// Shared with the chat settings dialog's field rows (task 158), so
 /// the panels' label columns line up alike.

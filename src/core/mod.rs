@@ -15,6 +15,7 @@ pub mod recents;
 pub mod render;
 pub mod search;
 pub mod secrets;
+pub mod selection;
 pub mod state;
 pub mod user_bookmarks;
 

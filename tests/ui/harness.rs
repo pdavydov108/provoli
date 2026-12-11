@@ -490,3 +490,60 @@ pub fn press_bookmarks_tab(app: &mut App) {
         },
     );
 }
+
+/// A clipboard mock for the copy tests (task 169): records the text
+/// written to it, in order. The app's runtime injects the platform's
+/// clipboard and `iced_test`'s `Simulator` a null one, so the copy
+/// tests drive the view through `UserInterface::update` directly with
+/// this mock instead (`simulate_with_clipboard`).
+#[derive(Default)]
+pub struct MockClipboard {
+    /// The text written so far, in order.
+    pub written: Vec<String>,
+}
+
+impl cosmic::iced::advanced::Clipboard for MockClipboard {
+    fn read(&self, _kind: cosmic::iced::advanced::clipboard::Kind) -> Option<String> {
+        None
+    }
+
+    fn write(&mut self, _kind: cosmic::iced::advanced::clipboard::Kind, contents: String) {
+        self.written.push(contents);
+    }
+}
+
+/// Drives `events` through the app's view with `clipboard` injected,
+/// returning the per-event statuses and the messages the view produced
+/// (task 169; the messages since task 172, whose Copy pick reports the
+/// menu's close). `iced_test`'s `Simulator` hardcodes a null clipboard,
+/// so the copy tests drive the same view through
+/// `UserInterface::update` directly — built the way `Simulator::with_size`
+/// builds it (the same settings, the 1024x768 size, the headless
+/// renderer), so the layout matches `view_simulator`'s.
+pub fn simulate_with_clipboard(
+    element: cosmic::Element<'_, Message>,
+    clipboard: &mut MockClipboard,
+    events: &[cosmic::iced::Event],
+    cursor: cosmic::iced::mouse::Cursor,
+) -> (Vec<cosmic::iced::event::Status>, Vec<Message>) {
+    use cosmic::iced::core::renderer::Headless;
+
+    let settings = cosmic::iced::Settings::default();
+    let font = cosmic::iced::Font::with_name("Fira Sans");
+    let backend = std::env::var("ICED_TEST_BACKEND").ok();
+    let mut renderer = cosmic::iced::futures::executor::block_on(cosmic::Renderer::new(
+        font,
+        settings.default_text_size,
+        backend.as_deref(),
+    ))
+    .expect("Create new headless renderer");
+    let mut ui = cosmic::iced::runtime::UserInterface::build(
+        element,
+        cosmic::iced::Size::new(1024.0, 768.0),
+        cosmic::iced::runtime::user_interface::Cache::default(),
+        &mut renderer,
+    );
+    let mut messages = Vec::new();
+    let (_state, statuses) = ui.update(events, cursor, &mut renderer, clipboard, &mut messages);
+    (statuses, messages)
+}

@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use cosmic::iced::widget::pane_grid;
 use cosmic::iced::widget::{Column, column, container};
-use cosmic::iced::{Background, Color, Length};
+use cosmic::iced::{Background, Color, Length, Point};
 
 use super::state::{App, LeftMode, MIN_LEFT_PANE_WIDTH, Pane, Zoom};
 use super::{left_view, main_view};
@@ -47,7 +47,15 @@ use super::{left_view, main_view};
 /// editing, focused;
 /// `on_zoom` reports the main pane's zoom changes — Ctrl+wheel over
 /// the main pane (the header menu's zoom rows, task 099, publish the
-/// header's own action instead).
+/// header's own action instead);
+/// `on_selection_press`, `on_selection_drag`, and `on_selection_word`
+/// report the main pane's selection wrapper's press, drag, and
+/// double-press over the pages (tasks 169 and 170) — the page under
+/// the cursor (`None` off every page) and the point in the page's pixel
+/// space; `on_context_menu` reports the wrapper's right-press for the
+/// selection's context menu (task 172) — the same report plus the
+/// cursor's content-space position, where the menu opens — and
+/// `on_context_menu_close` the menu's close.
 // The app's view data plus one closure per interactive widget; a
 // parameter struct would hide the wiring this function exists to
 // show.
@@ -69,6 +77,11 @@ pub fn panes_row<'a, M: 'a + Clone>(
     on_bookmark_edit_cancel: impl Fn() -> M + 'a,
     on_main_scroll: impl Fn(f32, f32) -> M + 'a,
     on_zoom: impl Fn(Zoom) -> M + 'a,
+    on_selection_press: impl Fn(Option<usize>, Point) -> M + 'a,
+    on_selection_drag: impl Fn(Option<usize>, Point) -> M + 'a,
+    on_selection_word: impl Fn(Option<usize>, Point) -> M + 'a,
+    on_context_menu: impl Fn(Option<usize>, Point, Point) -> M + 'a,
+    on_context_menu_close: impl Fn() -> M + 'a,
     on_pane_resize: impl Fn(pane_grid::ResizeEvent) -> M + 'a,
 ) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
     // The view data, read off the app once (task 150: the old
@@ -81,6 +94,8 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let user_bookmark_draft = app.bookmark_draft();
     let pages = app.pages();
     let matches = app.search().matches();
+    let selection = app.selection();
+    let context_menu = app.context_menu();
     let search = app.search();
     let has_document = app.document().is_some();
     let zoom = app.zoom();
@@ -100,6 +115,11 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let bookmark_edit_cancel = Rc::new(on_bookmark_edit_cancel);
     let main_scroll = Rc::new(on_main_scroll);
     let zoom_change = Rc::new(on_zoom);
+    let selection_press = Rc::new(on_selection_press);
+    let selection_drag = Rc::new(on_selection_drag);
+    let selection_word = Rc::new(on_selection_word);
+    let context_menu_press = Rc::new(on_context_menu);
+    let context_menu_close = Rc::new(on_context_menu_close);
 
     column![
         pane_grid::PaneGrid::new(app.pane_state(), move |_, role, _| match role {
@@ -139,14 +159,26 @@ pub fn panes_row<'a, M: 'a + Clone>(
             Pane::Main => {
                 let scroll = Rc::clone(&main_scroll);
                 let zoom_change = Rc::clone(&zoom_change);
+                let selection_press = Rc::clone(&selection_press);
+                let selection_drag = Rc::clone(&selection_drag);
+                let selection_word = Rc::clone(&selection_word);
+                let context_menu_press = Rc::clone(&context_menu_press);
+                let context_menu_close = Rc::clone(&context_menu_close);
                 pane_grid::Content::new(main_view::main_view(
                     pages,
                     matches,
+                    selection,
                     zoom,
                     search,
                     has_document,
+                    context_menu,
                     move |offset, viewport_height| scroll(offset, viewport_height),
                     move |change| zoom_change(change),
+                    move |page, point| selection_press(page, point),
+                    move |page, point| selection_drag(page, point),
+                    move |page, point| selection_word(page, point),
+                    move |page, point, at| context_menu_press(page, point, at),
+                    move || context_menu_close(),
                 ))
             }
         })
