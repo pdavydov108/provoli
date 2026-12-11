@@ -5,6 +5,7 @@
 # Provoli
 
 [![CI](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml/badge.svg)](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml)
+[![Built with Qwen](https://img.shields.io/badge/built_with-Qwen-6C4CF1?style=flat-square)](https://chat.qwen.ai/)
 
 A simple reader for the Linux desktop, built for the
 [COSMIC desktop](https://system76.com/cosmic). The name provoli
@@ -122,6 +123,11 @@ just visual  # build, launch, screenshot, kill — for UI changes
 The repo works through small tasks (`tasks/`), each verified by
 `just check` before it lands; `docs/agents/` holds the workflow rules
 and the architecture notes.
+
+The code and tests themselves are written by an agent running a local
+Qwen model (27B parameters, llama.cpp): the owner files the tasks,
+reviews the diffs, and cuts the releases. The Built-with-Qwen badge
+credits the model that wrote the diffs — the review is human.
 
 ## License
 
