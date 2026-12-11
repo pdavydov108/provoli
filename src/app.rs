@@ -15,7 +15,7 @@ use cosmic::iced::{Point, Size, Subscription, Task};
 use cosmic::widget::text_editor;
 
 use crate::core;
-use crate::ui::{self, THUMBNAIL_SCALE};
+use crate::ui;
 
 /// A page, a thumbnail, the user's scroll, a clicked thumbnail, the
 /// search field, the left pane's mode tab (task 069), the file menu
@@ -229,6 +229,17 @@ pub enum Message {
     WindowMoved {
         position: Point,
     },
+    /// A window opened (task 177): ask the runtime for its scale factor —
+    /// the initial density, which the compositor may never report as a
+    /// `Rescaled` event. The query's answer is [`Message::ScaleFactor`].
+    WindowOpened {
+        id: cosmic::iced::window::Id,
+    },
+    /// The window's scale factor (task 177): the display density moved —
+    /// the `Opened` query's answer, or the compositor's `Rescaled`. The
+    /// rasters re-render at the factor times the logical scales; the
+    /// layout stays in logical space.
+    ScaleFactor(f32),
     /// The user dragged the pane divider (task 064): the grid reports the
     /// split's new ratio; the app moves the split to it and persists the
     /// resulting left-pane width.
@@ -778,9 +789,17 @@ pub fn window_size() -> Size {
 /// impl wires it into the runtime.
 pub(crate) fn subscription(app: &ui::App) -> Subscription<Message> {
     let mut subscriptions = vec![
-        cosmic::iced::window::events().filter_map(|(_id, event)| match event {
+        cosmic::iced::window::events().filter_map(|(id, event)| match event {
             cosmic::iced::window::Event::Resized(size) => Some(Message::WindowResized { size }),
             cosmic::iced::window::Event::Moved(position) => Some(Message::WindowMoved { position }),
+            // Task 177: the window's first report asks for its scale
+            // factor — the initial density, which the compositor may
+            // never report as a `Rescaled` (integer scaling, X11) —
+            // and later `Rescaled`s carry the factor's changes (a
+            // monitor move). The runtime registers the window before it
+            // pushes `Opened`, so the query always resolves.
+            cosmic::iced::window::Event::Opened { .. } => Some(Message::WindowOpened { id }),
+            cosmic::iced::window::Event::Rescaled(factor) => Some(Message::ScaleFactor(factor)),
             _ => None,
         }),
         cosmic::iced::time::every(SAVE_INTERVAL).map(|_| Message::SaveDue),
@@ -1087,7 +1106,10 @@ fn zoom(app: &mut ui::App, change: ui::Zoom) -> Task<Message> {
     // document is part of `set_zoom`'s result — it cannot be
     // absent here).
     let scroll = command_scroll(ui::Pane::Main.id(), offset);
-    Task::batch([scroll, render_task(doc, ui::Pane::Main, app.zoom(), pages)])
+    Task::batch([
+        scroll,
+        render_task(doc, ui::Pane::Main, app.render_scale(ui::Pane::Main), pages),
+    ])
 }
 
 /// The `JumpField` arm: show the typed text in the jump field.
@@ -1601,6 +1623,40 @@ fn window_moved(app: &mut ui::App, position: Point) -> Task<Message> {
     Task::none()
 }
 
+/// The `WindowOpened` arm (task 177): ask the runtime for the window's
+/// scale factor — the initial density, which the compositor may never
+/// report as a `Rescaled` event. The runtime registers the window
+/// before it delivers `Opened`, so the query resolves; its answer is
+/// the [`Message::ScaleFactor`] message.
+fn window_opened(id: cosmic::iced::window::Id) -> Task<Message> {
+    cosmic::iced::window::scale_factor(id).map(Message::ScaleFactor)
+}
+
+/// The `ScaleFactor` arm (task 177): the window's display density
+/// moved — or was first reported. Re-raster both panes at the factor
+/// times the logical scales; a no-op when the factor did not move or no
+/// document is open (the factor is recorded either way, so a later
+/// load renders at it).
+fn scale_factor(app: &mut ui::App, factor: f32) -> Task<Message> {
+    let Some((doc, main_pages, left_pages)) = app.set_scale_factor(factor) else {
+        return Task::none();
+    };
+    Task::batch([
+        render_task(
+            Arc::clone(&doc),
+            ui::Pane::Main,
+            app.render_scale(ui::Pane::Main),
+            main_pages,
+        ),
+        render_task(
+            doc,
+            ui::Pane::Left,
+            app.render_scale(ui::Pane::Left),
+            left_pages,
+        ),
+    ])
+}
+
 /// The `PaneResized` arm: move the split to the reported ratio,
 /// persisting the resulting left-pane width.
 fn pane_resized(
@@ -1700,6 +1756,8 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::FilePickerCancelled => Task::none(),
         Message::WindowResized { size } => window_resized(app, size),
         Message::WindowMoved { position } => window_moved(app, position),
+        Message::WindowOpened { id } => window_opened(id),
+        Message::ScaleFactor(factor) => scale_factor(app, factor),
         Message::PaneResized(event) => pane_resized(app, event),
         Message::SaveDue => save_due(app),
         Message::Key { key, modifiers } => key_pressed(app, key, modifiers),
@@ -1876,8 +1934,18 @@ fn first_render(app: &mut ui::App, doc: Arc<core::open::Document>) -> Task<Messa
     let main_pages = app.request_rendering(ui::Pane::Main, 0.0, None);
     let left_pages = app.request_rendering(ui::Pane::Left, 0.0, None);
     Task::batch(vec![
-        render_task(Arc::clone(&doc), ui::Pane::Main, app.zoom(), main_pages),
-        render_task(doc, ui::Pane::Left, THUMBNAIL_SCALE, left_pages),
+        render_task(
+            Arc::clone(&doc),
+            ui::Pane::Main,
+            app.render_scale(ui::Pane::Main),
+            main_pages,
+        ),
+        render_task(
+            doc,
+            ui::Pane::Left,
+            app.render_scale(ui::Pane::Left),
+            left_pages,
+        ),
     ])
 }
 
@@ -1887,7 +1955,9 @@ fn first_render(app: &mut ui::App, doc: Arc<core::open::Document>) -> Task<Messa
 /// and each lands as soon as its render finishes — not in document order.
 /// Pages that fail to render are logged and skipped (their placeholder
 /// stays pending). `scale` is the caller's: the main pane renders at the
-/// user's zoom, the left pane at `THUMBNAIL_SCALE` (task 059).
+/// user's zoom, the left pane at `THUMBNAIL_SCALE` (task 059) — each
+/// times the window's scale factor, so the rasters match physical pixels
+/// (task 177).
 fn render_task(
     doc: Arc<core::open::Document>,
     pane: ui::Pane,
@@ -1943,13 +2013,10 @@ fn scrolled_task(
         // page, nearest first. A report cannot name pages while no
         // document is loaded.
         app.document().map(|doc| {
-            let scale = match pane {
-                // The main pane renders at the user's zoom; the
-                // thumbnails never do (task 059).
-                ui::Pane::Main => app.zoom(),
-                ui::Pane::Left => THUMBNAIL_SCALE,
-            };
-            render_task(doc, pane, scale, pages)
+            // The main pane renders at the user's zoom, the thumbnails
+            // never do (task 059) — both times the window's scale
+            // factor (task 177), so the rasters match physical pixels.
+            render_task(doc, pane, app.render_scale(pane), pages)
         })
     };
     match (sync_task, render_task) {
@@ -1971,6 +2038,7 @@ fn render_message(pane: ui::Pane, index: usize, page: core::render::PageImage) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::THUMBNAIL_SCALE;
     use std::sync::Mutex;
 
     /// The bookmark store file is shared between the parallel lib
@@ -3509,6 +3577,83 @@ mod tests {
             "a step at the clamp asks for nothing"
         );
         Ok(())
+    }
+
+    /// Task 177: the `ScaleFactor` arm re-fires the renders at the new
+    /// density — the fixture's viewport in both panes, at the factor
+    /// times the logical scales (the main pane's zoom, the thumbnails'
+    /// `THUMBNAIL_SCALE`).
+    #[test]
+    fn update_scale_factor_rerenders_both_panes() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = boot_with(&fixture_path("sample.pdf"));
+        // The factor arrives with the window's first report — its
+        // `Opened` query's answer, or the compositor's first
+        // `Rescaled`: the viewport re-renders at 1.25× the logical
+        // scales, the layout staying in logical space.
+        let task = update(&mut app, Message::ScaleFactor(1.25));
+        let messages = task_messages(task);
+        assert_eq!(
+            page_indices_of(&messages)
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([0, 1]),
+            "the main pane's pages re-render at the new density"
+        );
+        assert_eq!(
+            thumbnail_indices_of(&messages)
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([0, 1]),
+            "the thumbnails re-render at the new density too"
+        );
+        assert_eq!(app.scale_factor(), 1.25);
+        Ok(())
+    }
+
+    /// Task 177: an unchanged factor is a no-op — the window's `Opened`
+    /// query and the compositor's first `Rescaled` can both name the
+    /// factor already in place, and a repeat must not re-render.
+    #[test]
+    fn update_scale_factor_unchanged_is_a_noop() -> Result<(), core::open::OpenError> {
+        let (mut app, _boot) = boot_with(&fixture_path("sample.pdf"));
+        let task = update(&mut app, Message::ScaleFactor(1.0));
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the unchanged factor asks for nothing"
+        );
+        Ok(())
+    }
+
+    /// Task 177: the window's `Opened` report asks the runtime for the
+    /// window's scale factor — the initial factor, which the compositor
+    /// may never report as a `Rescaled` event (integer scaling, X11).
+    /// The query's answer is the `ScaleFactor` message; headlessly the
+    /// channel stays empty, so the task carries no message — and never
+    /// hangs: the action's drop ends the oneshot's stream.
+    #[test]
+    fn update_window_opened_asks_for_the_scale_factor() {
+        let mut app = ui::App::new();
+        // The query task exists — not `Task::none()`.
+        let probe = update(
+            &mut app,
+            Message::WindowOpened {
+                id: cosmic::iced::window::Id::RESERVED,
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(probe).is_some(),
+            "the query task exists"
+        );
+        // Headlessly the channel stays empty: the task completes with
+        // no message — the action's drop ends the oneshot's stream, so
+        // nothing hangs.
+        let task = update(
+            &mut app,
+            Message::WindowOpened {
+                id: cosmic::iced::window::Id::RESERVED,
+            },
+        );
+        assert!(task_messages(task).is_empty(), "no answer headlessly");
     }
 
     #[test]

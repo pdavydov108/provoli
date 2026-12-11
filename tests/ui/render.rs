@@ -63,6 +63,46 @@ fn ui_open_renders_pages() {
     );
 }
 
+/// Task 177: the window's scale factor arriving (the `Opened` query's
+/// answer, or the compositor's `Rescaled`) re-rasters both panes at the
+/// new density — and the layout stays in logical space, so the pane's
+/// content does not change size.
+#[test]
+fn ui_scale_factor_change_rerenders_at_the_same_layout() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // The layout before the change: the two-page column at the logical
+    // zoom. The simulator's borrow of the app ends with its scope — the
+    // update below needs the app mutably.
+    let before = {
+        let mut sim = harness::view_simulator(&harness.app);
+        let (content, _) = harness::pane_content(&mut sim, Pane::Main);
+        content.height
+    };
+
+    // The factor arrives: both panes re-raster at 1.25× the logical
+    // scales.
+    let task = app::update(&mut harness.app, Message::ScaleFactor(1.25));
+    let rendered = harness::feed_task(&mut harness.app, task);
+    assert_eq!(
+        page_indices(&rendered),
+        BTreeSet::from([0, 1]),
+        "the main pane re-rasters at the new density"
+    );
+    assert_eq!(
+        thumbnail_indices(&rendered),
+        BTreeSet::from([0, 1]),
+        "the thumbnails re-raster too"
+    );
+    assert_eq!(harness.app.scale_factor(), 1.25);
+
+    // The layout did not move: the slots keep their logical sizes.
+    let mut sim = harness::view_simulator(&harness.app);
+    let (content, _) = harness::pane_content(&mut sim, Pane::Main);
+    assert_eq!(content.height, before, "the layout stays in logical space");
+}
+
 /// Scrolling the main view keeps the left view on the same page: the
 /// scroll report turns into a command for the left pane, that command's
 /// confirmation is deduped (no sync loop), and a left-pane user scroll

@@ -45,6 +45,12 @@ pub struct App {
     /// `DEFAULT_ZOOM` by `load`, unless the document has a stored zoom, which
     /// `load` restores first (task 063).
     zoom: f32,
+    /// The window's scale factor (task 177): the display density the
+    /// rasters are multiplied by, so one raster pixel maps to one
+    /// physical pixel. 1.0 until the window reports its factor (its
+    /// `Opened` query's answer, or a `Rescaled`); the layout stays in
+    /// logical space — only the raster density changes.
+    scale_factor: f32,
     /// The open document, kept for text search and bookmarks. `None`
     /// while none is loaded; the background render task holds the other
     /// `Arc`.
@@ -856,6 +862,7 @@ impl App {
             left_offsets: BTreeMap::new(),
             last_main_offset: 0.0,
             zoom: DEFAULT_ZOOM,
+            scale_factor: 1.0,
             requested_pages: BTreeSet::new(),
             requested_thumbnails: BTreeSet::new(),
             document_path: None,
@@ -2381,6 +2388,26 @@ impl App {
         self.zoom
     }
 
+    /// The window's scale factor (task 177): the display density the
+    /// rasters are multiplied by — 1.0 until the window reports its
+    /// factor. `pub` for the UI integration tests, as `zoom` above.
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// The render scale of `pane`'s pages (task 177): the pane's logical
+    /// scale — the main pane's zoom, the thumbnails' `THUMBNAIL_SCALE` —
+    /// times the window's scale factor, so a raster pixel maps to one
+    /// physical pixel on a scaled display. The layout stays in logical
+    /// space: this is the density rasters are drawn at, never a slot's
+    /// size.
+    pub fn render_scale(&self, pane: Pane) -> f32 {
+        match pane {
+            Pane::Main => self.zoom * self.scale_factor,
+            Pane::Left => THUMBNAIL_SCALE * self.scale_factor,
+        }
+    }
+
     /// The pages shown in the main pane, in document order — the read
     /// path for `view::panes_row` (task 152); the field stays private.
     /// `pub(in crate::ui)`, not the siblings' `pub`: nothing outside
@@ -2482,6 +2509,57 @@ impl App {
         let offset = self.page_tops(Pane::Main)[current];
         let pages = self.request_rendering(Pane::Main, offset, self.viewport(Pane::Main));
         Some((pages, offset, document))
+    }
+
+    /// Apply the window's new scale factor (task 177): the display
+    /// density moved — the window's first report (`Opened`'s query's
+    /// answer) or a monitor move (`Rescaled`).
+    ///
+    /// Re-prepares both panes at the same logical slot sizes — the
+    /// layout does not move, only the rasters' density does — keeping
+    /// the current page (the `set_zoom` precedent), and re-requests both
+    /// viewports at the new density, returning them with the document so
+    /// the caller's render task needs no second lookup. The left pane
+    /// re-renders only in the previews' mode: in the Bookmarks and
+    /// Outline modes its viewport is in that content's space, so a
+    /// scroll report's is nothing there either (see `on_scrolled`).
+    ///
+    /// `None` when the factor did not move — the window's `Opened` query
+    /// and the compositor's first `Rescaled` can both name the factor in
+    /// place — or while no document is loaded. The factor is recorded
+    /// either way: a document that loads later renders at it (`render_scale`).
+    pub fn set_scale_factor(
+        &mut self,
+        factor: f32,
+    ) -> Option<(Arc<crate::core::open::Document>, Vec<usize>, Vec<usize>)> {
+        if factor == self.scale_factor {
+            return None;
+        }
+        self.scale_factor = factor;
+        // `document()` hands out an owned `Arc` clone — the render task
+        // holds the other half.
+        let document = self.document()?;
+        // The slots' logical sizes do not change: fresh slots at the same
+        // sizes drop the old-density images and the requested sets, and
+        // keep the synced page — the `set_zoom` precedent.
+        let current = self.current_page;
+        self.prepare_pages(&page_sizes(&document, self.zoom));
+        self.prepare_thumbnails(&page_sizes(&document, THUMBNAIL_SCALE));
+        self.current_page = current;
+        let main_pages =
+            self.request_rendering(Pane::Main, self.last_main_offset, self.viewport(Pane::Main));
+        // The left pane's last-known position: its own reports, or the
+        // top while its sync has not reported yet.
+        let left_pages = if self.left_mode == LeftMode::Pages {
+            self.request_rendering(
+                Pane::Left,
+                self.left_offset(LeftMode::Pages),
+                self.viewport(Pane::Left),
+            )
+        } else {
+            Vec::new()
+        };
+        Some((document, main_pages, left_pages))
     }
 
     /// The main pane's text selection (task 169), for the overlay and
@@ -2876,8 +2954,8 @@ mod tests {
     use super::super::view::panes_row;
     use super::{
         App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, PageStep,
-        Pane, SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
-        ZOOM_RESET, Zoom, left_width_ratio, parse_jump_page, word_range,
+        Pane, SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SCALE,
+        THUMBNAIL_SPACING, ZOOM_RESET, Zoom, left_width_ratio, parse_jump_page, word_range,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -5024,6 +5102,110 @@ mod tests {
             DEFAULT_ZOOM,
             "a new document without a stored layout starts at the default zoom"
         );
+        Ok(())
+    }
+
+    /// Task 177: the render scale is the pane's logical scale times the
+    /// window's scale factor — the raster density that maps one raster
+    /// pixel onto one physical pixel. The factor starts at 1.0 (no
+    /// window reported yet), so the render scales start at the logical
+    /// ones.
+    #[test]
+    fn render_scale_multiplies_the_window_scale_factor() -> Result<(), crate::core::open::OpenError>
+    {
+        let mut app = many_pages_app()?;
+        assert_eq!(app.scale_factor(), 1.0, "no window reported yet");
+        assert_eq!(app.render_scale(Pane::Main), DEFAULT_ZOOM);
+        assert_eq!(app.render_scale(Pane::Left), THUMBNAIL_SCALE);
+
+        // The owner's display runs at 1.25×: the rasters densify, the
+        // logical scales do not.
+        let _ = app.set_scale_factor(1.25);
+        assert_eq!(app.scale_factor(), 1.25);
+        assert_eq!(app.render_scale(Pane::Main), DEFAULT_ZOOM * 1.25);
+        assert_eq!(app.render_scale(Pane::Left), THUMBNAIL_SCALE * 1.25);
+        Ok(())
+    }
+
+    /// Task 177: without a document the factor is still recorded — the
+    /// window opens before any document renders — and there is nothing
+    /// to re-render.
+    #[test]
+    fn set_scale_factor_without_a_document_records_only() {
+        let mut app = App::new();
+        assert!(app.set_scale_factor(1.25).is_none());
+        assert_eq!(app.scale_factor(), 1.25);
+        assert_eq!(app.render_scale(Pane::Main), DEFAULT_ZOOM * 1.25);
+    }
+
+    /// Task 177: an unchanged factor is a no-op — the window's `Opened`
+    /// query and the compositor's first `Rescaled` can both name the
+    /// factor already in place, and a repeat must not re-render.
+    #[test]
+    fn set_scale_factor_with_the_same_factor_is_a_noop() -> Result<(), crate::core::open::OpenError>
+    {
+        let mut app = many_pages_app()?;
+        assert!(app.set_scale_factor(1.25).is_some());
+        assert!(
+            app.set_scale_factor(1.25).is_none(),
+            "the repeat asks nothing"
+        );
+        assert_eq!(app.scale_factor(), 1.25);
+        Ok(())
+    }
+
+    /// Task 177: the factor change re-prepares both panes at the same
+    /// logical slot sizes — the layout does not move — keeps the
+    /// current page, and re-requests both viewports at the new density.
+    #[test]
+    fn set_scale_factor_rerenders_both_panes_at_the_same_layout()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = many_pages_app()?;
+        let tops = app.page_tops(Pane::Main);
+        // The user scrolled the main pane to the top of page 5 with an
+        // 800 px viewport: page 5 alone is visible.
+        let _ = app.on_scrolled(Pane::Main, tops[5], 800.0);
+        assert_eq!(app.current_page(), 5);
+
+        let (_, main_pages, left_pages) = app
+            .set_scale_factor(2.0)
+            .expect("the factor moves, the document is loaded");
+
+        assert_eq!(app.scale_factor(), 2.0);
+        assert_eq!(
+            app.current_page(),
+            5,
+            "the synced page survives the re-prepare"
+        );
+        assert_eq!(
+            app.page_tops(Pane::Main)[1] - app.page_tops(Pane::Main)[0],
+            tops[1] - tops[0],
+            "the slots keep their logical sizes: the layout does not move"
+        );
+        // The main viewport's range is re-requested, nearest first: the
+        // visible page, then its buffer neighbours (5 ± 2) — the zoom's
+        // convention.
+        assert_eq!(main_pages, vec![5, 4, 6, 3, 7]);
+        // The left pane re-renders its previews too: it never reported
+        // (its sync is in flight), so its last-known position is the
+        // top — the previews at the top, plus the buffer.
+        assert_eq!(left_pages, vec![0, 1, 2]);
+        Ok(())
+    }
+
+    /// Task 177: the left pane in the Bookmarks mode is in that
+    /// content's space, not the previews' — the factor change re-renders
+    /// no thumbnails there, as a scroll report requests none.
+    #[test]
+    fn set_scale_factor_in_the_other_modes_renders_no_thumbnails()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = many_pages_app()?;
+        let _ = app.set_left_mode(LeftMode::Bookmarks);
+        let (_, main_pages, left_pages) = app
+            .set_scale_factor(2.0)
+            .expect("the factor moves, the document is loaded");
+        assert!(!main_pages.is_empty(), "the main pane still re-renders");
+        assert!(left_pages.is_empty(), "the bookmarks are not previews");
         Ok(())
     }
 
