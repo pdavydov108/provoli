@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use cosmic::iced::widget::image::Handle;
 use cosmic::iced::widget::pane_grid;
+use cosmic::widget::text_editor::{self, Content};
 
 use super::menu_bar;
 
@@ -573,8 +574,10 @@ pub struct ChatPanelState {
     /// model's replies (task 166): the raw text plus, for the model's,
     /// the reply parsed as markdown.
     history: Vec<Turn>,
-    /// The input field's draft.
-    input: String,
+    /// The input field's draft (task 175): the editor's content — the
+    /// app owns it, the field renders it, and its edits apply as
+    /// actions through [`App::chat_edit`].
+    content: Content<cosmic::Renderer>,
     /// Whether sends attach the current page's extracted text (the
     /// toggle in the panel).
     include_page: bool,
@@ -601,9 +604,16 @@ impl ChatPanelState {
         &self.history
     }
 
-    /// The input field's draft.
-    pub fn input(&self) -> &str {
-        &self.input
+    /// The editor's content (task 175): the field renders this; its
+    /// edits apply through [`App::chat_edit`].
+    pub fn content(&self) -> &Content<cosmic::Renderer> {
+        &self.content
+    }
+
+    /// The input field's draft (task 175): the content's text — the
+    /// lines joined with newlines, as the field holds them.
+    pub fn input(&self) -> String {
+        self.content.text()
     }
 
     /// Whether sends attach the current page's text.
@@ -636,7 +646,7 @@ impl ChatPanelState {
     /// are the reader's and survive.
     fn document_changed(&mut self) {
         self.history.clear();
-        self.input.clear();
+        self.content = Content::new();
         self.error = None;
         self.pending = false;
         self.generation = self.generation.wrapping_add(1);
@@ -1165,10 +1175,19 @@ impl App {
         self.chat_panel.open = false;
     }
 
-    /// The input field's draft (task 159): the app keeps it, the field
-    /// renders it.
-    pub fn chat_input_changed(&mut self, text: String) {
-        self.chat_panel.input = text;
+    /// The chat editor's edits (task 175): the field reports every
+    /// edit as an action, and the app applies it to the content it
+    /// owns — the single source of truth the field renders.
+    pub fn chat_edit(&mut self, action: text_editor::Action) {
+        self.chat_panel.content.perform(action);
+    }
+
+    /// Installs the whole draft (task 175): the quote action stages
+    /// text wholesale — the editor's own edits arrive as actions
+    /// through [`App::chat_edit`], a wholesale install replaces the
+    /// content the field renders.
+    pub fn chat_install_draft(&mut self, text: &str) {
+        self.chat_panel.content = Content::with_text(text);
     }
 
     /// Flip the "include current page" toggle (task 159).
@@ -1189,7 +1208,7 @@ impl App {
         if self.chat_panel.pending {
             return None;
         }
-        let text = self.chat_panel.input.trim().to_owned();
+        let text = self.chat_panel.content.text().trim().to_owned();
         if text.is_empty() {
             return None;
         }
@@ -1214,7 +1233,7 @@ impl App {
             text,
             markdown: None,
         });
-        self.chat_panel.input.clear();
+        self.chat_panel.content = Content::new();
         self.chat_panel.error = None;
         self.chat_panel.pending = true;
         Some(crate::core::llm::Request {

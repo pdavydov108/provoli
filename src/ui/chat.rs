@@ -16,13 +16,13 @@
 //! so the panel reads like the document-properties panel and the About
 //! panel.
 
+use cosmic::iced::keyboard::{Key, key::Named};
 use cosmic::iced::theme::{Base, Palette};
 use cosmic::iced::widget::markdown::{self, Settings, Style};
 use cosmic::iced::widget::tooltip::Position;
-use cosmic::iced::widget::{
-    Checkbox, Column, Row, Scrollable, Space, TextInput, button, text, tooltip,
-};
+use cosmic::iced::widget::{Checkbox, Column, Row, Scrollable, Space, button, text, tooltip};
 use cosmic::iced::{Length, Pixels};
+use cosmic::widget::text_editor::{Action, Binding, KeyPress, Status};
 
 use super::properties::{panel_chrome_body, row_spacing};
 use super::state::{ChatPanelState, Turn};
@@ -56,19 +56,27 @@ const SEND_TEXT: &str = "Send";
 /// own markdown widget defaults to 16 px, design.md's Type section sets
 /// the app's at 14. Headings scale from it automatically.
 const MARKDOWN_TEXT_SIZE: Pixels = Pixels(14.0);
+/// The editor's fixed height (task 175): five lines of the app's 14 px
+/// text at the field's default 1.4 line height — 5 × 14 × 1.4 = 98 px
+/// of text — plus the field's 5 px padding on each edge. A longer draft
+/// scrolls inside the field; the field never grows (no auto-grow).
+const EDITOR_HEIGHT: Pixels = Pixels(5.0 * 14.0 * 1.4 + 10.0);
 
-/// The chat panel (task 159): `state`'s history, input, toggle, and
-/// the pending/error rows, in the shared chrome, right-docked over the
-/// panes. One closure per interactive widget — the same shape
-/// [`super::chat_settings::popup`] carries.
+/// The chat panel (task 159): `state`'s history, the multiline editor
+/// (task 175), the toggle, and the pending/error rows, in the shared
+/// chrome, right-docked over the panes. One closure per interactive
+/// widget — the same shape [`super::chat_settings::popup`] carries.
+/// `on_send` is `Copy`: the editor's key binding and the Send button
+/// share it, and the binding (stored in the widget, `'a`) owns a copy.
+/// `M` is `'static`: the vendored editor wrapper's builder requires it.
 #[allow(
     clippy::too_many_arguments,
     reason = "the panel's state plus one closure per interactive widget"
 )]
-pub fn panel<'a, M: 'a + Clone>(
+pub fn panel<'a, M: 'a + Clone + 'static>(
     state: &'a ChatPanelState,
-    on_input: impl Fn(String) -> M + 'a,
-    on_send: impl Fn() -> M + 'a,
+    on_action: impl Fn(Action) -> M + 'a,
+    on_send: impl Fn() -> M + Copy + 'a,
     // `Clone`: the history clones it per row — each row's markdown
     // widget owns its link-click closure, so none of them borrows the
     // panel's frame (the other closures move into their one widget).
@@ -112,10 +120,20 @@ pub fn panel<'a, M: 'a + Clone>(
         Row::new()
             .spacing(row_spacing())
             .push(
-                TextInput::new(INPUT_PLACEHOLDER, state.input())
-                    .width(Length::Fill)
-                    .on_input(on_input)
-                    .on_submit(on_send()),
+                // The multiline editor (task 175): the app owns the
+                // content, the field renders it, and every edit
+                // arrives as an action. The width defaults to fill;
+                // the height is the fixed five lines. No id: the
+                // wrapper's tree delegates `id()` to the inner editor,
+                // so a named id lands on both trees and the runtime's
+                // named-state cache mis-pairs them across frames (the
+                // vendored wrapper's bug; task 175's Notes) — the
+                // tests find the field by bounds instead.
+                cosmic::widget::TextEditor::new(state.content())
+                    .placeholder(INPUT_PLACEHOLDER)
+                    .on_action(on_action)
+                    .key_binding(move |key_press| editor_key_binding(key_press, on_send))
+                    .height(EDITOR_HEIGHT),
             )
             .push(
                 button(text(SEND_TEXT))
@@ -135,6 +153,26 @@ pub fn panel<'a, M: 'a + Clone>(
             .push(Space::new().width(Length::Fill))
             .push(panel),
     )
+}
+
+/// The editor's key binding (task 175): a bare Enter — focused, no
+/// modifiers — sends: the custom binding carries the send message,
+/// which the widget publishes straight to the app. Every other press
+/// delegates to the default binding (`Binding::from_key_press`): a
+/// custom binding *replaces* the catalog entirely, so the delegation
+/// is what keeps Shift+Enter's newline, the clipboard bindings, and
+/// the motions working. `None` — an unfocused press, or one the
+/// default binding does not claim (the app's hotkeys, delivered as
+/// control characters) — leaves the press unconsumed, so the app's
+/// own key handling sees it (task 130's capture, task 173's quote).
+fn editor_key_binding<M>(key_press: KeyPress, on_send: impl Fn() -> M) -> Option<Binding<M>> {
+    if matches!(key_press.status, Status::Focused { .. })
+        && key_press.key == Key::Named(Named::Enter)
+        && key_press.modifiers.is_empty()
+    {
+        return Some(Binding::Custom(on_send()));
+    }
+    Binding::from_key_press(key_press)
 }
 
 /// The session's history, oldest first (task 159): one row per turn.
@@ -200,5 +238,135 @@ fn message_row<'a, M: 'a + Clone>(
                 .push(column),
         ),
         Role::Assistant => cosmic::Element::from(column),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Message;
+    use cosmic::iced::core::SmolStr;
+    use cosmic::iced::keyboard::{Modifiers, key::NativeCode};
+
+    /// A key press in the shape the widget reports it: `key` and
+    /// `modified_key` alike (the harness's press shape — the physical
+    /// key unidentified), `status` as given.
+    fn press(key: Key, modifiers: Modifiers, text: Option<&str>, status: Status) -> KeyPress {
+        KeyPress {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: cosmic::iced::keyboard::key::Physical::Unidentified(
+                NativeCode::Unidentified,
+            ),
+            modifiers,
+            text: text.map(SmolStr::new_inline),
+            status,
+        }
+    }
+
+    fn focused_enter(modifiers: Modifiers) -> KeyPress {
+        press(
+            Key::Named(Named::Enter),
+            modifiers,
+            None,
+            Status::Focused { is_hovered: false },
+        )
+    }
+
+    /// Task 175's core: a bare Enter — focused, no modifiers — is the
+    /// send: the binding carries the send message for the widget to
+    /// publish.
+    #[test]
+    fn bare_enter_sends() {
+        let binding = editor_key_binding(focused_enter(Modifiers::empty()), || Message::ChatSend);
+        assert!(
+            matches!(binding, Some(Binding::Custom(Message::ChatSend))),
+            "a bare Enter carries the send message"
+        );
+    }
+
+    /// Shift+Enter is the newline: the press delegates to the default
+    /// binding, whose Enter arm breaks the line (the `modified_key`
+    /// arm matches before any text branch).
+    #[test]
+    fn shift_enter_delegates_to_the_newline_binding() {
+        let binding = editor_key_binding(focused_enter(Modifiers::SHIFT), || Message::ChatSend);
+        assert!(
+            matches!(binding, Some(Binding::Enter)),
+            "Shift+Enter delegates to the default binding's newline"
+        );
+    }
+
+    /// An unfocused field claims no Enter: the press stays for the
+    /// app's own handling (the default binding's status guard).
+    #[test]
+    fn an_unfocused_enter_is_left_to_the_app() {
+        let binding = editor_key_binding(
+            press(
+                Key::Named(Named::Enter),
+                Modifiers::empty(),
+                None,
+                Status::Active,
+            ),
+            || Message::ChatSend,
+        );
+        assert!(binding.is_none(), "an unfocused field claims no Enter");
+    }
+
+    /// Task 173's pin survives the swap: Ctrl+Shift+Q — delivered as
+    /// the control character `\u{11}` — is not the editor's; the press
+    /// stays unconsumed so the app's quote hotkey fires.
+    #[test]
+    fn the_quote_hotkey_passes_through() {
+        let binding = editor_key_binding(
+            press(
+                Key::Character(SmolStr::new_inline("q")),
+                Modifiers::CTRL | Modifiers::SHIFT,
+                Some("\u{11}"),
+                Status::Focused { is_hovered: false },
+            ),
+            || Message::ChatSend,
+        );
+        assert!(binding.is_none(), "the hotkey passes the focused field by");
+    }
+
+    /// A plain letter types: the default binding's text branch inserts
+    /// it.
+    #[test]
+    fn a_plain_letter_types() {
+        let binding = editor_key_binding(
+            press(
+                Key::Character(SmolStr::new_inline("x")),
+                Modifiers::empty(),
+                Some("x"),
+                Status::Focused { is_hovered: false },
+            ),
+            || Message::ChatSend,
+        );
+        assert!(
+            matches!(binding, Some(Binding::Insert('x'))),
+            "the letter inserts through the default binding"
+        );
+    }
+
+    /// Ctrl+V is the clipboard paste (task 175's preservation): the
+    /// default binding's combination arm claims it, so a pasted
+    /// multiline draft arrives as one `Edit::Paste` the content
+    /// inserts whole.
+    #[test]
+    fn ctrl_v_pastes() {
+        let binding = editor_key_binding(
+            press(
+                Key::Character(SmolStr::new_inline("v")),
+                Modifiers::CTRL,
+                None,
+                Status::Focused { is_hovered: false },
+            ),
+            || Message::ChatSend,
+        );
+        assert!(
+            matches!(binding, Some(Binding::Paste)),
+            "Ctrl+V is the clipboard paste"
+        );
     }
 }

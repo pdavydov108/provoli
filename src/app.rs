@@ -12,6 +12,7 @@ use cosmic::iced::futures::{StreamExt, stream};
 use cosmic::iced::widget::image::Handle;
 use cosmic::iced::widget::operation::{AbsoluteOffset, focus, scroll_to};
 use cosmic::iced::{Point, Size, Subscription, Task};
+use cosmic::widget::text_editor;
 
 use crate::core;
 use crate::ui::{self, THUMBNAIL_SCALE};
@@ -176,10 +177,13 @@ pub enum Message {
     /// The user pressed the chat panel's × (task 159): close it; the
     /// history survives.
     ChatPanelClosed,
-    /// The user typed `text` into the chat panel's input field (task
-    /// 159): the app keeps the draft, the field renders it.
-    ChatInput {
-        text: String,
+    /// The user edited the chat panel's input field (task 175): the
+    /// field reports every edit as an [`Action`](text_editor::Action);
+    /// the app applies it to the content it owns — the field renders
+    /// that content, and the only other writer is the wholesale
+    /// install (the quote action's draft replacement).
+    ChatEdit {
+        action: text_editor::Action,
     },
     /// The user pressed the chat panel's Send (task 159): the typed
     /// turn joins the history and the seam's request goes out.
@@ -1452,9 +1456,10 @@ fn chat_panel_closed(app: &mut ui::App) -> Task<Message> {
     Task::none()
 }
 
-/// The `ChatInput` arm: the input field's draft (task 159).
-fn chat_input_changed(app: &mut ui::App, text: String) -> Task<Message> {
-    app.chat_input_changed(text);
+/// The `ChatEdit` arm (task 175): the editor's edits — the app applies
+/// the action to the content it owns; the field renders the result.
+fn chat_edit(app: &mut ui::App, action: text_editor::Action) -> Task<Message> {
+    app.chat_edit(action);
     Task::none()
 }
 
@@ -1498,13 +1503,13 @@ fn quote_selection(app: &mut ui::App) -> Task<Message> {
     if !app.chat_panel().open() {
         app.chat_panel_toggled();
     }
-    let draft = app.chat_panel().input().to_owned();
+    let draft = app.chat_panel().input();
     let text = if draft.is_empty() {
         quote
     } else {
         format!("{draft}\n\n{quote}")
     };
-    app.chat_input_changed(text);
+    app.chat_install_draft(&text);
     Task::none()
 }
 
@@ -1676,7 +1681,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::ChatSettingsClosed => chat_settings_closed(app),
         Message::ChatPanelToggled => chat_panel_toggled(app),
         Message::ChatPanelClosed => chat_panel_closed(app),
-        Message::ChatInput { text } => chat_input_changed(app, text),
+        Message::ChatEdit { action } => chat_edit(app, action),
         Message::ChatSend => chat_send(app),
         Message::ChatIncludePageToggled => chat_include_page_toggled(app),
         Message::ChatReplyArrived { generation, result } => {
@@ -1798,7 +1803,7 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
     if app.chat_panel().open() {
         body_layers.push(ui::chat::panel(
             app.chat_panel(),
-            |text| Message::ChatInput { text },
+            |action| Message::ChatEdit { action },
             || Message::ChatSend,
             |uri| Message::ChatLinkClicked { uri },
             || Message::ChatIncludePageToggled,
@@ -2478,12 +2483,7 @@ mod tests {
         let backend = Arc::clone(&canned);
         app.set_chat_backend(backend);
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
         assert_eq!(app.chat_panel().history().len(), 2);
@@ -2539,12 +2539,7 @@ mod tests {
     #[test]
     fn quote_appends_to_the_draft_after_a_blank_line() -> Result<(), core::open::OpenError> {
         let mut app = app_with_one_glyph_selection()?;
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
 
         let _task = update(&mut app, Message::QuoteSelection);
 
@@ -2657,12 +2652,7 @@ mod tests {
     fn chat_send_while_pending_is_ignored() {
         let mut app = ui::App::new();
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply("one".to_owned())));
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "first".to_owned(),
-            },
-        );
+        app.chat_install_draft("first");
         // Undriven: the send is in flight (`pending`), as the runtime
         // holds it between the arm and the reply.
         let _in_flight = update(&mut app, Message::ChatSend);
@@ -2700,12 +2690,7 @@ mod tests {
         let backend = Arc::clone(&canned);
         app.set_chat_backend(backend);
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
 
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
@@ -2756,12 +2741,7 @@ mod tests {
         let backend = Arc::clone(&canned);
         app.set_chat_backend(backend);
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "ask".to_owned(),
-            },
-        );
+        app.chat_install_draft("ask");
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
         app
@@ -2933,12 +2913,7 @@ mod tests {
         let mut app = ui::App::new();
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Fail));
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
 
@@ -2946,12 +2921,7 @@ mod tests {
         assert_eq!(app.chat_panel().error(), Some("the model returned no text"));
         assert_eq!(app.chat_panel().history().len(), 1, "the user's turn stays");
         // The input stays usable: a new turn types and sends again.
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "again".to_owned(),
-            },
-        );
+        app.chat_install_draft("again");
         assert_eq!(app.chat_panel().input(), "again");
     }
 
@@ -2964,16 +2934,54 @@ mod tests {
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply(
             "unused".to_owned(),
         )));
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "   ".to_owned(),
-            },
-        );
+        app.chat_install_draft("   ");
         let task = update(&mut app, Message::ChatSend);
         assert!(cosmic::iced::runtime::task::into_stream(task).is_none());
         assert!(app.chat_panel().history().is_empty());
         assert!(!app.chat_panel().pending());
+    }
+
+    /// The typed draft (task 175): each keystroke arrives as an edit
+    /// action and applies to the content the app owns — the field
+    /// renders what `chat_edit` applies, so the draft reads back as
+    /// typed.
+    #[test]
+    fn chat_edits_apply_to_the_draft() {
+        let mut app = ui::App::new();
+        for c in "hi".chars() {
+            app.chat_edit(text_editor::Action::Edit(text_editor::Edit::Insert(c)));
+        }
+        assert_eq!(app.chat_panel().input(), "hi");
+    }
+
+    /// The newline edit (task 175): Shift+Enter's `Edit::Enter` breaks
+    /// the line at the cursor — the draft holds the newline, as typed.
+    #[test]
+    fn chat_edit_enter_breaks_the_line() {
+        let mut app = ui::App::new();
+        app.chat_edit(text_editor::Action::Edit(text_editor::Edit::Insert('a')));
+        app.chat_edit(text_editor::Action::Edit(text_editor::Edit::Enter));
+        assert_eq!(
+            app.chat_panel().input(),
+            "a\n",
+            "the line breaks at the cursor"
+        );
+    }
+
+    /// The paste preservation (task 175): a multiline paste arrives as
+    /// one `Edit::Paste` the content inserts whole — the newlines
+    /// survive, the owner's report of the single-line field's fix.
+    #[test]
+    fn chat_edit_paste_keeps_the_newlines() {
+        let mut app = ui::App::new();
+        app.chat_edit(text_editor::Action::Edit(text_editor::Edit::Paste(
+            Arc::new("one\ntwo".to_owned()),
+        )));
+        assert_eq!(
+            app.chat_panel().input(),
+            "one\ntwo",
+            "the pasted lines stay"
+        );
     }
 
     /// With the toggle on, the send snapshots the current page's text
@@ -3000,12 +3008,7 @@ mod tests {
         let document = core::open::open_document(&fixture_path("sample.pdf"))?;
         app.load(Arc::new(document), Path::new("sample.pdf"));
         assert!(app.chat_panel().open(), "the panel survives the swap");
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "what is this?".to_owned(),
-            },
-        );
+        app.chat_install_draft("what is this?");
 
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
@@ -3031,24 +3034,14 @@ mod tests {
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Fail));
         let _task = update(&mut app, Message::ChatPanelToggled);
         let _task = update(&mut app, Message::ChatIncludePageToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "what is this?".to_owned(),
-            },
-        );
+        app.chat_install_draft("what is this?");
         // The send fails: the turn is in the history, the error row shows.
         let message = drive_task(update(&mut app, Message::ChatSend));
         let _task = update(&mut app, message);
         assert_eq!(app.chat_panel().history().len(), 1, "the turn joined");
         assert!(app.chat_panel().error().is_some(), "the error row shows");
         // A fresh draft typed after the failure — it drops too.
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "and this?".to_owned(),
-            },
-        );
+        app.chat_install_draft("and this?");
 
         let document = core::open::open_document(&fixture_path("sample.pdf"))?;
         app.load(Arc::new(document), Path::new("sample.pdf"));
@@ -3076,12 +3069,7 @@ mod tests {
         let mut app = ui::App::new();
         app.set_chat_backend(CannedBackend::new(CannedOutcome::Reply("stale".to_owned())));
         let _task = update(&mut app, Message::ChatPanelToggled);
-        let _task = update(
-            &mut app,
-            Message::ChatInput {
-                text: "hello".to_owned(),
-            },
-        );
+        app.chat_install_draft("hello");
         // Undriven: the send is in flight, as the runtime holds it
         // between the arm and the reply (task 159's pattern).
         let message = update(&mut app, Message::ChatSend);

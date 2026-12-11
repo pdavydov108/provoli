@@ -1,7 +1,10 @@
-//! Key-plumbing tests: the focused field's suppression, the page-navigation hotkeys, Ctrl+O, and the action hotkeys with a focused field.
+//! Key-plumbing tests: the focused field's suppression, the
+//! page-navigation hotkeys, Ctrl+O, the action hotkeys with a focused
+//! field, and the chat editor's Enter and Shift+Enter (task 175).
 
 use crate::harness;
 use crate::harness::{jump_field_content, key_press_message, key_press_task};
+use cosmic::widget::text_editor::{Action, Edit};
 use iced_test::runtime;
 use iced_test::selector::{Candidate, Selector, Text};
 use provoli::app::{self, Message};
@@ -316,22 +319,25 @@ fn ui_action_hotkeys_fire_even_with_a_focused_field() {
     assert!(!harness.app.left_visible(), "the pane is hidden");
 }
 
-/// The chat panel's input field: the text input candidate past the
-/// header's rows (`bounds.y > 300` — the panel's field sits at the
-/// right dock's foot, the header's jump field is the only other text
-/// input, and `find` stops at the first match) — task 173's silence
-/// test. The candidate's state is never probed: the vendored field
-/// leaves `text()` a `todo!()` (the harness's `text_match` docs). The
-/// threshold separates the two fields' rows — the jump field sits in
-/// the header's first ~48px, the panel's field at the window's foot.
+/// The chat panel's input field: the editor's focusable candidate
+/// (task 175) — the field is a multiline `TextEditor` now, so it
+/// reports `Candidate::Focusable` rather than a `TextInput` candidate.
+/// It carries no id (the vendored wrapper's named-state bug, task
+/// 175's Notes), so the selector tells it apart by size: the editor
+/// is the fixed five-line field (~108 px tall), while the only other
+/// focusables are the header's jump field (~32–48 px) and the panel's
+/// checkbox (~24 px) — a `> 80` height picks the editor alone. Task
+/// 173's silence test. The candidate's state is never probed: the
+/// vendored field leaves `text()` a `todo!()` (the harness's
+/// `text_match` docs).
 fn chat_input_target() -> impl Selector<Output = Text> {
     move |candidate: Candidate<'_>| match candidate {
-        Candidate::TextInput {
+        Candidate::Focusable {
             id,
             bounds,
             visible_bounds,
             ..
-        } if bounds.y > 300.0 => Some(Text::Input {
+        } if bounds.size().height > 80.0 => Some(Text::Input {
             id: id.cloned(),
             bounds,
             visible_bounds,
@@ -425,5 +431,113 @@ fn ui_quote_hotkey_fires_with_a_focused_chat_input() {
         harness.app.chat_panel().input(),
         "> P",
         "the hotkey quoted the selection into the draft"
+    );
+}
+
+/// A plain letter press — the shape the editor types with (task 175):
+/// a character key carrying its own character as text, no modifiers.
+fn letter_press(c: char) -> cosmic::iced::Event {
+    let typed = cosmic::iced::core::SmolStr::new_inline(&c.to_string());
+    harness::key_press_event(
+        cosmic::iced::keyboard::Key::Character(typed.clone()),
+        cosmic::iced::keyboard::Modifiers::empty(),
+        Some(typed),
+    )
+}
+
+/// An Enter press — `modifiers` as given; Enter types no text.
+fn enter_press(modifiers: cosmic::iced::keyboard::Modifiers) -> cosmic::iced::Event {
+    harness::key_press_event(
+        cosmic::iced::keyboard::Key::Named(cosmic::iced::keyboard::key::Named::Enter),
+        modifiers,
+        None,
+    )
+}
+
+/// The editor's Enter, end to end (task 175): with the field focused,
+/// a bare Enter is the send — the editor's key binding carries the
+/// send message, and driving the reported messages lands the typed
+/// turn in the history and clears the draft. The letters type through
+/// the field's own edits first: each press is captured and reported as
+/// a `ChatEdit` action the app applies to the content it owns.
+#[test]
+fn ui_bare_enter_sends_the_typed_draft() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let _task = app::update(&mut harness.app, Message::ChatPanelToggled);
+
+    let mut sim = harness::frame_simulator(&harness.app);
+    // Focus the field by clicking its centre — the same raw-event
+    // click the quote test above uses.
+    let target = sim.find(chat_input_target()).expect("the chat editor");
+    sim.point_at(target.bounds().center());
+    let _statuses = sim.simulate(iced_test::simulator::click());
+
+    // Type "hi", then the bare Enter.
+    let _statuses = sim.simulate([letter_press('h'), letter_press('i')]);
+    let _statuses = sim.simulate([enter_press(cosmic::iced::keyboard::Modifiers::empty())]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+
+    // Drive every reported message through the real update — the
+    // send's task stays undriven, as the runtime would hold it.
+    for message in &messages {
+        let _task = app::update(&mut harness.app, message.clone());
+    }
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::ChatSend)),
+        "the bare Enter reports the send, got {messages:?}"
+    );
+    assert_eq!(
+        harness.app.chat_panel().history().len(),
+        1,
+        "the typed turn lands in the history"
+    );
+    assert_eq!(
+        harness.app.chat_panel().input(),
+        "",
+        "the send clears the draft"
+    );
+}
+
+/// The editor's Shift+Enter, end to end (task 175): the newline — the
+/// press delegates to the default binding, which breaks the line, and
+/// the app applies the edit: the draft gains the newline and no send
+/// fires.
+#[test]
+fn ui_shift_enter_inserts_a_newline() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let _task = app::update(&mut harness.app, Message::ChatPanelToggled);
+
+    let mut sim = harness::frame_simulator(&harness.app);
+    let target = sim.find(chat_input_target()).expect("the chat editor");
+    sim.point_at(target.bounds().center());
+    let _statuses = sim.simulate(iced_test::simulator::click());
+
+    let _statuses = sim.simulate([enter_press(cosmic::iced::keyboard::Modifiers::SHIFT)]);
+    let messages = sim.into_messages().collect::<Vec<_>>();
+    for message in &messages {
+        let _task = app::update(&mut harness.app, message.clone());
+    }
+    assert!(
+        !messages
+            .iter()
+            .any(|message| matches!(message, Message::ChatSend)),
+        "Shift+Enter does not send, got {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|message| matches!(
+            message,
+            Message::ChatEdit { action }
+                if matches!(action, Action::Edit(Edit::Enter))
+        )),
+        "Shift+Enter reports the newline edit, got {messages:?}"
+    );
+    assert_eq!(
+        harness.app.chat_panel().input(),
+        "\n",
+        "the draft gains the newline"
     );
 }
