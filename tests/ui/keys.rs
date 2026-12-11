@@ -3,6 +3,7 @@
 use crate::harness;
 use crate::harness::{jump_field_content, key_press_message, key_press_task};
 use iced_test::runtime;
+use iced_test::selector::{Candidate, Selector, Text};
 use provoli::app::{self, Message};
 use provoli::ui::jump_field_id;
 
@@ -313,4 +314,116 @@ fn ui_action_hotkeys_fire_even_with_a_focused_field() {
     // The pane toggles.
     let _task = app::update(&mut harness.app, key_report(&f9, f9_status));
     assert!(!harness.app.left_visible(), "the pane is hidden");
+}
+
+/// The chat panel's input field: the text input candidate past the
+/// header's rows (`bounds.y > 300` — the panel's field sits at the
+/// right dock's foot, the header's jump field is the only other text
+/// input, and `find` stops at the first match) — task 173's silence
+/// test. The candidate's state is never probed: the vendored field
+/// leaves `text()` a `todo!()` (the harness's `text_match` docs). The
+/// threshold separates the two fields' rows — the jump field sits in
+/// the header's first ~48px, the panel's field at the window's foot.
+fn chat_input_target() -> impl Selector<Output = Text> {
+    move |candidate: Candidate<'_>| match candidate {
+        Candidate::TextInput {
+            id,
+            bounds,
+            visible_bounds,
+            ..
+        } if bounds.y > 300.0 => Some(Text::Input {
+            id: id.cloned(),
+            bounds,
+            visible_bounds,
+        }),
+        _ => None,
+    }
+}
+
+/// The quote hotkey against the focused chat input (task 173): the
+/// binding's silence rule — Ctrl+Shift+Q reaches the app even while
+/// the chat panel's input field is focused. The backend delivers the
+/// press as the control character `\u{11}` — xkbcommon's C0
+/// transformation applies to Ctrl+Shift+letters too (verified against
+/// the linked libxkbcommon 1.13.1: both Ctrl+Q and Ctrl+Shift+Q
+/// deliver `\u{11}`) — and the focused field captures only non-control
+/// text and the keys it handles, so the press passes through. The
+/// reported press is the menu row's own message, and its arm lands the
+/// quote in the draft.
+#[test]
+fn ui_quote_hotkey_fires_with_a_focused_chat_input() {
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // The selection to quote — the fixture's first glyph, the same
+    // point tests/ui/selection.rs pins, at the default zoom 2.0.
+    harness
+        .app
+        .selection_press(Some(0), cosmic::iced::Point::new(145.0, 132.0));
+
+    // The chat panel open: its input field is in the tree.
+    let _task = app::update(&mut harness.app, Message::ChatPanelToggled);
+    assert!(harness.app.chat_panel().open());
+
+    // Focus the field, then prove the focus: the plain letter is the
+    // field's own input (Captured, as the jump field's test pins),
+    // while the Ctrl+Shift+Q press — delivered as the control
+    // character `\u{11}` — is ignored by the focused field.
+    let plain_x = harness::key_press_event(
+        cosmic::iced::keyboard::Key::Character(cosmic::iced::core::SmolStr::new_inline("x")),
+        cosmic::iced::keyboard::Modifiers::empty(),
+        Some(cosmic::iced::core::SmolStr::new_inline("x")),
+    );
+    let quote_event = harness::key_press_event(
+        cosmic::iced::keyboard::Key::Character(cosmic::iced::core::SmolStr::new_inline("q")),
+        cosmic::iced::keyboard::Modifiers::CTRL | cosmic::iced::keyboard::Modifiers::SHIFT,
+        Some(cosmic::iced::core::SmolStr::new_inline("\u{11}")),
+    );
+    let (plain_status, quote_status) = {
+        let mut sim = harness::frame_simulator(&harness.app);
+        // Focus the field by clicking its centre. The click goes
+        // through the raw events, not `Simulator::click`: the
+        // candidate's visible bounds are clipped away — the vendored
+        // traversal leaks the panes' scrollable viewports to the
+        // Stack's later children (the scrollable candidate feeds after
+        // its siblings, `vendor/libcosmic/iced/widget/src/scrollable.rs`'s
+        // operate) — while mouse routing needs only the cursor
+        // position over the widget's bounds.
+        let target = sim.find(chat_input_target()).expect("the chat input");
+        sim.point_at(target.bounds().center());
+        let _statuses = sim.simulate(iced_test::simulator::click());
+        let mut pressed = |event: &cosmic::iced::Event| {
+            sim.simulate([event.clone()])
+                .first()
+                .copied()
+                .expect("the simulated press has a status")
+        };
+        (pressed(&plain_x), pressed(&quote_event))
+    };
+    assert_eq!(
+        plain_status,
+        cosmic::iced::event::Status::Captured,
+        "the focused field types its own plain letter — the click focused it"
+    );
+    assert_eq!(
+        quote_status,
+        cosmic::iced::event::Status::Ignored,
+        "the focused chat input does not capture the hotkey — \\u{{11}} is a control character"
+    );
+
+    // The reported press reaches the app as the menu row's own
+    // message, and the arm's work is the quote in the draft.
+    let task = app::update(&mut harness.app, key_report(&quote_event, quote_status));
+    let messages = harness::task_messages(task);
+    let [Message::QuoteSelection] = messages.as_slice() else {
+        panic!("the press dispatches the quote action, got {messages:?}");
+    };
+    for message in messages {
+        let _task = app::update(&mut harness.app, message);
+    }
+    assert_eq!(
+        harness.app.chat_panel().input(),
+        "> P",
+        "the hotkey quoted the selection into the draft"
+    );
 }
