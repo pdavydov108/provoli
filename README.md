@@ -6,9 +6,11 @@
 
 [![CI](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml/badge.svg)](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml)
 
-A PDF viewer for the Linux desktop, built for the COSMIC desktop
-(wayland-first). A single binary, written in Rust, on the iced UI
-toolkit (the libcosmic fork).
+A simple reader for the Linux desktop, built for the 
+[COSMIC desktop](https://system76.com/cosmic). The name provoli 
+comes from greek Προβολή (projection, view). A single binary, 
+written in Rust, on the iced UI ([libcosmic](https://github.com/pop-os/libcosmic) 
+version).
 
 <p align="center">
   <img src="assets/screenshot.png" alt="Provoli with a document open">
@@ -16,17 +18,19 @@ toolkit (the libcosmic fork).
 
 ## Features
 
-- Two panes: the document next to page thumbnails, bookmarks, or the
-  outline — the side pane toggles with F9
-- Page navigation, a jump-to-page field, zoom, and in-document search
+- Minimalistic design that follow COSMIC DE style as much as possible
+- [PDF oxide](https://github.com/yfedoseev/pdf_oxide) as PDF parser
+- Searching, jump-to-page, zoom, etc
 - Bookmarks, saved per document, and a remembered window layout
-- Independent windows side by side (Ctrl+Shift+N)
+- Two panes (evince style): the document next to page thumbnails, bookmarks, or the
+  outline.
+- Any LLM provider or agent integration (OpenAI API connector)
 
 ## Build
 
 Building needs a Rust toolchain new enough for edition 2024 (1.85 or
 newer), a C compiler with cmake (the TLS stack's aws-lc compiles C at
-build time), and the system libxkbcommon's development files
+build time, hopefully this will disappear in the future), and the system libxkbcommon's development files
 (Debian/Ubuntu: `libxkbcommon-dev`).
 
 The vendored platform (`vendor/libcosmic`) is a git submodule with
@@ -49,15 +53,6 @@ the Wayland/EGL/Vulkan stack (libwayland-client, libwayland-egl,
 libEGL, libvulkan) is dlopen'd at runtime — any COSMIC desktop carries
 it, and the .deb declares every piece in its `Depends`.
 
-## Run
-
-```sh
-./target/release/provoli path/to/document.pdf
-```
-
-Without an argument the app opens with an empty view; Ctrl+O opens a
-file from a picker.
-
 ## Install
 
 **As a .deb** — the recipe builds the package under `dist/` and
@@ -72,12 +67,6 @@ just deb-install
 The package installs the desktop entry — whose `MimeType` field lists
 PDFs — and the hicolor icon tree, so provoli appears in the app list
 with its own icon and as a candidate opener for PDF files.
-
-**As a bare binary** — no packaging, just the executable:
-
-```sh
-install -Dm755 target/release/provoli "$HOME/.local/bin/provoli"
-```
 
 ## Shortcuts
 
