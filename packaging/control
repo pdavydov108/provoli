@@ -14,6 +14,14 @@ Installed-Size: ${size}
 Section: utils
 Priority: optional
 Depends: ${shlibs:Depends}, libwayland-client0 (>= 1.24.0), libwayland-egl1 (>= 1.24.0), libegl1 (>= 1.7.0), libvulkan1 (>= 1.4.341.0)
+# The file picker (rfd) talks to xdg-desktop-portal over D-Bus and
+# falls back to zenity; with neither, "Open file…" is a silent no-op
+# (the desktop entry's %f and the command line still work). The D-Bus
+# runtime deps are invisible to dpkg-shlibdeps, so the recommendation
+# is declared here: xdg-desktop-portal-gtk is the universal portal
+# backend for the file chooser (it pulls the portal core in), and
+# zenity is rfd's fallback.
+Recommends: xdg-desktop-portal-gtk | zenity
 Description: PDF viewer for the Linux desktop: single binary, written in Rust, COSMIC UI
  Provoli is a PDF viewer for the Linux desktop, built for the COSMIC
  desktop: a single binary, written in Rust, on the iced UI toolkit

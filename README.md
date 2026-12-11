@@ -6,28 +6,47 @@
 
 [![CI](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml/badge.svg)](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml)
 
-A PDF viewer for the Linux desktop, built for the COSMIC desktop
-(wayland-first). A single binary, written in Rust, on the iced UI
-toolkit (the libcosmic fork).
+A simple reader for the Linux desktop, built for the
+[COSMIC desktop](https://system76.com/cosmic). The name provoli
+comes from Greek Προβολή (projection, view). A single binary,
+written in Rust, on the iced UI toolkit (the
+[libcosmic](https://github.com/pop-os/libcosmic) fork).
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="Provoli with a document open">
+  <img src="assets/minimal.png" alt="Provoli with a document open">
 </p>
 
 ## Features
 
-- Two panes: the document next to page thumbnails, bookmarks, or the
-  outline — the side pane toggles with F9
-- Page navigation, a jump-to-page field, zoom, and in-document search
+- Minimalistic design that follows COSMIC DE style as much as possible
+- [PDF oxide](https://github.com/yfedoseev/pdf_oxide) as PDF parser
+- Searching, jump-to-page, zoom, etc
 - Bookmarks, saved per document, and a remembered window layout
-- Independent windows side by side (Ctrl+Shift+N)
+- Two panes (evince style): the document next to page thumbnails, bookmarks, or the
+  outline
+- Text selection: drag across pages, double-click a word, copy it, or
+  quote it into the chat draft
+- Integration with any LLM provider or agent (OpenAI API connector)
+
+<p align="center">
+  <img src="assets/bookmarks.png" alt="Bookmarks window">
+</p>
+
+<p align="center">
+  <img src="assets/llm_chat.png" alt="Local LLM chat">
+</p>
+
+<p align="center">
+  <img src="assets/searching.png" alt="Searching in the document">
+</p>
 
 ## Build
 
 Building needs a Rust toolchain new enough for edition 2024 (1.85 or
 newer), a C compiler with cmake (the TLS stack's aws-lc compiles C at
-build time), and the system libxkbcommon's development files
-(Debian/Ubuntu: `libxkbcommon-dev`).
+build time, hopefully this will disappear in the future), and the
+system's libxkbcommon development files (Debian/Ubuntu:
+`libxkbcommon-dev`).
 
 The vendored platform (`vendor/libcosmic`) is a git submodule with
 nested submodules of its own (`iced`, `cosmic-icons`) — a plain clone
@@ -43,20 +62,14 @@ cargo build --release
 On an existing clone, `git submodule update --init --recursive` fetches
 the nested submodules.
 
-The binary lands at `target/release/provoli`. It hard-links only the C
-runtime (libc, libm, libgcc_s) and libxkbcommon (`libxkbcommon.so.0`);
-the Wayland/EGL/Vulkan stack (libwayland-client, libwayland-egl,
-libEGL, libvulkan) is dlopen'd at runtime — any COSMIC desktop carries
-it, and the .deb declares every piece in its `Depends`.
-
-## Run
-
-```sh
-./target/release/provoli path/to/document.pdf
-```
-
-Without an argument the app opens with an empty view; Ctrl+O opens a
-file from a picker.
+The binary lands at `target/release/provoli`. The app is Wayland
+only — no X11 backend is built in — so it needs a Wayland session:
+COSMIC, GNOME, KDE, or any wlroots-based compositor. It links against
+only the C runtime (libc, libm, libgcc_s) and libxkbcommon
+(`libxkbcommon.so.0`); the Wayland/EGL/Vulkan stack
+(libwayland-client, libwayland-egl, libEGL, libvulkan) is dlopen'd at
+runtime — any Wayland desktop carries it — and the .deb declares every
+piece in its `Depends`.
 
 ## Install
 
@@ -73,11 +86,10 @@ The package installs the desktop entry — whose `MimeType` field lists
 PDFs — and the hicolor icon tree, so provoli appears in the app list
 with its own icon and as a candidate opener for PDF files.
 
-**As a bare binary** — no packaging, just the executable:
-
-```sh
-install -Dm755 target/release/provoli "$HOME/.local/bin/provoli"
-```
+The file picker runs through xdg-desktop-portal, falling back to
+zenity; the package recommends xdg-desktop-portal-gtk or zenity, and
+most desktops already carry one. With neither installed, open files
+from the command line instead: `provoli path/to/document.pdf`.
 
 ## Shortcuts
 
@@ -85,6 +97,8 @@ install -Dm755 target/release/provoli "$HOME/.local/bin/provoli"
 | --- | --- |
 | Ctrl+O | Open a file |
 | Ctrl+Shift+N | New window |
+| Ctrl+Shift+Q | Quote the selection into the chat draft |
+| Ctrl+C | Copy the selection |
 | Page Up / Page Down | Previous / next page |
 | Ctrl+Home / Ctrl+End | First / last page |
 | Ctrl+= / Ctrl+- | Zoom in / out |
