@@ -1,5 +1,6 @@
 //! The app's core: pdf processing (bookmarks, open, properties,
-//! render, search) plus app persistence (recents, state,
+//! render, search), the EPUB book seam (epub, task 178) plus app
+//! persistence (recents, state,
 //! user_bookmarks, the chat's settings), the LLM seam (llm) and the
 //! API key's store (secrets), separated from the UI.
 //!
@@ -7,6 +8,7 @@
 
 pub mod bookmarks;
 pub mod chat;
+pub mod epub;
 pub mod fingerprint;
 pub mod llm;
 pub mod open;

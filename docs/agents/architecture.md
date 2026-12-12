@@ -21,6 +21,10 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
   extracted text and the per-glyph boxes behind the point-to-char hit
   test and the selected range's rect list — the same per-glyph mapping
   the search highlights live under,
+  the EPUB book (`epub`, task 178: rbook parsing behind the seam —
+  metadata, the nav-or-NCX table of contents, and the spine's chapters
+  as extracted text, the XHTML tokenized with quick-xml; no rbook type
+  leaves the module),
   the chat's settings (`chat`, task 158: the base URL and the model,
   persisted as `chat.yaml` on the same `store` mechanics — never the
   API key), the LLM client (`llm`, task 157): any OpenAI-compatible
@@ -46,4 +50,5 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
 - libcosmic (the cosmic iced fork) for user interface
 - tracing for logs
 - pdf_oxide for pdf parsing, search and rendering
+- rbook for epub parsing (task 178)
 

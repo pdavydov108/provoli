@@ -5047,7 +5047,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "provoli"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-openai",
  "futures",
@@ -5056,6 +5056,8 @@ dependencies = [
  "libcosmic",
  "noyalib",
  "pdf_oxide",
+ "quick-xml 0.42.0",
+ "rbook",
  "rfd",
  "secrecy",
  "serde",
@@ -5319,6 +5321,19 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "rbook"
+version = "0.7.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18226351005cb509907125c78cacb90ad69fa34a0fefe51ef97d69bb26c2d63a"
+dependencies = [
+ "indexmap 2.14.2",
+ "percent-encoding",
+ "quick-xml 0.42.0",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]

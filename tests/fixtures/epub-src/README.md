@@ -1,0 +1,36 @@
+# EPUB fixture sources
+
+The sources of the two EPUB fixtures in the parent directory
+(`tests/fixtures/`), kept here so the fixtures stay rebuildable —
+an `.epub` is a zip, and the binaries alone say nothing.
+
+- `epub3/` → `book.epub` — an EPUB 3 package: the table of contents
+  is a `nav.xhtml` document (`properties="nav"`).
+- `epub2-ncx/` → `book-ncx.epub` — the same book as an EPUB 2
+  package: no nav document, the TOC is a legacy `toc.ncx`
+  (`<spine toc="ncx">`).
+
+Both chapters carry character references (`&nbsp;`, `&amp;`,
+`&#8212;`) so the text extraction's entity handling is exercised
+end to end.
+
+## Rebuilding
+
+From this directory, with the `zip` CLI (the EPUB spec requires the
+`mimetype` entry first and *stored*, never deflated — hence the
+`-0`):
+
+```sh
+cd epub3
+rm -f ../../book.epub
+zip -q -X -0 ../../book.epub mimetype
+zip -q -r -X ../../book.epub META-INF OEBPS
+
+cd ../epub2-ncx
+rm -f ../../book-ncx.epub
+zip -q -X -0 ../../book-ncx.epub mimetype
+zip -q -r -X ../../book-ncx.epub META-INF OEBPS
+```
+
+`zip` updates an existing archive instead of replacing it — that is
+why each build removes the old one first.
