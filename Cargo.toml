@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.9.15"
+version = "0.9.16"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb control-field limit (task 139);
 # packaging/control's short `Description:` mirrors it by hand —
@@ -99,3 +99,52 @@ iced_test = { path = "vendor/libcosmic/iced/test" }
 # is compiled through it) — no new crates, the task 062 `serde`
 # precedent.
 futures = "0.3"
+# --- task 180: the blitz rendering spike (dev-only) -------------------
+# The EPUB rendering candidate (M26 go/no-go): blitz parses and lays
+# out XHTML chapters, anyrender_vello_cpu rasterizes them to RGBA on
+# the CPU. Everything pins `=0.3.0-beta.7` — plain resolution picks
+# the 0.2.x stable line, and the 0.3 members version-lock each other
+# exactly. Dev-only: nothing in src/ touches the stack, so the app
+# binary is unchanged; a go decision moves these to [dependencies].
+# Full rationale in memory/decisions.md (task 180 addendum).
+blitz-html = "=0.3.0-beta.7"
+# The document itself. Defaults trimmed to the headless-raster set:
+# svg (inline figures), woff (@font-face woff/woff2), system-fonts
+# (the fontdb fallback stack); accessibility/file-input/custom-widget/
+# text-transform-icu stay off.
+blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["svg", "woff", "system-fonts"] }
+# paint_scene: resolved document -> anyrender draw commands. Default
+# `svg` feature kept (anyrender_svg decodes png/gif/jpeg/webp in SVG).
+blitz-paint = "=0.3.0-beta.7"
+# NetProvider/NetHandler/Viewport types for the zip resource resolver.
+blitz-traits = "=0.3.0-beta.7"
+# The rasterizer pair, version-forced: blitz-paint beta.7 needs
+# anyrender ^0.16, and of anyrender_vello_cpu only 0.20 pairs that
+# with vello_cpu ^0.5. `multithreading` (rayon) off — the benchmark's
+# first pass is single-threaded, fair against tiny-skia.
+anyrender = "0.16"
+anyrender_vello_cpu = "0.20"
+# peniko's `Fill` and its re-exported kurbo (`Affine`, `Rect`) for the
+# white-background fill — anyrender does not re-export them. Already
+# in the tree via anyrender; the direct dep adds no package.
+peniko = "0.6"
+# parley 0.14's font system (fontique) finds the system faces through
+# fontconfig; its default links libfontconfig at build time via
+# pkg-config (a new build-machine dep — this one lacks the dev
+# package). `fontconfig-dlopen` resolves fontconfig at runtime
+# instead: libfontconfig.so.1 is on every desktop (task 126's
+# xkbcommon precedent). fontique is already in the tree via parley —
+# the direct dep adds no package, only the feature.
+fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
+# PNG output for the fidelity check: already in the lockfile at 0.25.
+# `default-features = false` — the defaults pull `avif` (rav1e, a
+# heavy AV1 encoder the old tree never compiled); the png format is
+# what the spike writes, and the blitz stack's own image features
+# (gif/jpeg/png/webp via anyrender_svg) unify on top regardless.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# vello_cpu is SIMD-heavy and unusably slow unoptimized in debug
+# (the task 107 tiny-skia precedent); `just check` compiles the spike
+# example, so the override keeps the gate usable.
+[profile.dev.package."vello_cpu"]
+opt-level = 3
