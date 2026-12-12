@@ -35,6 +35,8 @@ use super::{left_view, main_view};
 /// ratio, as the grid reports it (task 064);
 /// `on_left_click` reports the page index of a clicked thumbnail, or
 /// the page a clicked outline or user-bookmark row points to;
+/// `on_chapter_click` reports the index of a clicked chapter row of the
+/// open book's table of contents (task 179);
 /// `on_left_mode_select` reports the left pane's pressed mode tab
 /// (task 069);
 /// `on_bookmark_add` and `on_bookmark_remove` report the Bookmarks
@@ -67,6 +69,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
     app: &'a App,
     on_left_scroll: impl Fn(f32, f32) -> M + 'a,
     on_left_click: impl Fn(usize) -> M + 'a,
+    on_chapter_click: impl Fn(usize) -> M + 'a,
     on_left_mode_select: impl Fn(LeftMode) -> M + 'a,
     on_bookmark_add: impl Fn() -> M + 'a,
     on_bookmark_remove: impl Fn(usize) -> M + 'a,
@@ -93,11 +96,13 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let user_bookmark_editing = app.editing_bookmark();
     let user_bookmark_draft = app.bookmark_draft();
     let pages = app.pages();
+    let book = app.book();
+    let chapter = app.current_chapter();
     let matches = app.search().matches();
     let selection = app.selection();
     let context_menu = app.context_menu();
     let search = app.search();
-    let has_document = app.document().is_some();
+    let has_document = app.has_document();
     let zoom = app.zoom();
     let current_page = app.current_page();
     // The grid's content builder is `Fn`, called once per pane, so each
@@ -105,6 +110,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
     // closures themselves are called only to forward.
     let left_scroll = Rc::new(on_left_scroll);
     let left_click = Rc::new(on_left_click);
+    let chapter_click = Rc::new(on_chapter_click);
     let left_mode_select = Rc::new(on_left_mode_select);
     let bookmark_add = Rc::new(on_bookmark_add);
     let bookmark_remove = Rc::new(on_bookmark_remove);
@@ -128,6 +134,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
                 // outlive this builder's body: the built pane keeps it.
                 let scroll = Rc::clone(&left_scroll);
                 let click = Rc::clone(&left_click);
+                let chapter_click = Rc::clone(&chapter_click);
                 let mode_select = Rc::clone(&left_mode_select);
                 let bookmark_add = Rc::clone(&bookmark_add);
                 let bookmark_remove = Rc::clone(&bookmark_remove);
@@ -144,8 +151,10 @@ pub fn panes_row<'a, M: 'a + Clone>(
                     user_bookmark_editing,
                     user_bookmark_draft,
                     current_page,
+                    book,
                     move |offset, viewport_height| scroll(offset, viewport_height),
                     move |page| click(page),
+                    move |chapter| chapter_click(chapter),
                     move |mode| mode_select(mode),
                     move || bookmark_add(),
                     move |index| bookmark_remove(index),
@@ -166,6 +175,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
                 let context_menu_close = Rc::clone(&context_menu_close);
                 pane_grid::Content::new(main_view::main_view(
                     pages,
+                    chapter,
                     matches,
                     selection,
                     zoom,

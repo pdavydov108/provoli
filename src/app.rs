@@ -47,6 +47,12 @@ pub enum Message {
     ThumbnailClicked {
         page: usize,
     },
+    /// The user clicked a chapter row of the open book's table of
+    /// contents (task 179): show that chapter in the main pane, at its
+    /// top.
+    ChapterClicked {
+        chapter: usize,
+    },
     /// The user pressed the search open or close button.
     SearchToggled,
     /// The user typed `query` into the search field: stored, and run
@@ -731,8 +737,13 @@ fn empty_app() -> (ui::App, Task<Message>) {
 }
 
 /// Open the document at `path` and, on success, prepare the app for it.
-/// On open error, log it and leave the app empty but usable.
+/// On open error, log it and leave the app empty but usable. The format
+/// dispatch (task 179): an `.epub` opens through the book seam
+/// ([`boot_book`]), anything else through the PDF one.
 pub fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
+    if is_epub(path) {
+        return boot_book(path);
+    }
     match core::open::open_document(path) {
         Ok(document) => load_document(Arc::new(document), path),
         Err(e) => {
@@ -740,6 +751,30 @@ pub fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
             empty_app()
         }
     }
+}
+
+/// Boot with the EPUB at `path` (task 179): the book seam's counterpart
+/// of [`boot_with`]'s PDF path — open, load, and record like
+/// [`load_book`]. An open error logs and leaves the app empty but
+/// usable, like the PDF path's.
+fn boot_book(path: &Path) -> (ui::App, Task<Message>) {
+    match core::epub::open_book(path) {
+        Ok(book) => load_book(Arc::new(book), path),
+        Err(e) => {
+            tracing::error!(%e, "failed to open document");
+            empty_app()
+        }
+    }
+}
+
+/// Whether `path` names an EPUB (task 179): the `.epub` extension,
+/// case-insensitive — the format dispatch's only test. The extension is
+/// all there is to go by: a mislabeled file fails the open, and the
+/// error paths log and stay usable.
+fn is_epub(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("epub"))
 }
 
 /// The store `name`'s file (recents — every open records here and
@@ -890,8 +925,13 @@ fn new_window_command() -> std::process::Command {
 
 /// Open the file `path` the picker returned, replacing the loaded
 /// document on success; on open error, log it and leave the current
-/// document untouched.
+/// document untouched. The format dispatch (task 179): an `.epub` opens
+/// through the book seam ([`open_book_chosen`]), anything else through
+/// the PDF one.
 fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
+    if is_epub(&path) {
+        return open_book_chosen(app, path);
+    }
     match core::open::open_document(&path) {
         Ok(document) => {
             let document = Arc::new(document);
@@ -941,6 +981,49 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             Task::batch(vec![
                 first_render(app, document),
                 scroll_main_and_left(0.0, Some(0.0)),
+            ])
+        }
+        Err(e) => {
+            tracing::error!(%e, "failed to open document");
+            Task::none()
+        }
+    }
+}
+
+/// The picker's EPUB (task 179): [`open_chosen`]'s book path — load the
+/// book, record the open in the recents like the PDF path does, and
+/// command both panes to the top. The stale-offset reasoning is
+/// `open_chosen`'s; the left command targets the Chapters scrollable,
+/// the one a book opens in. There are no renders and no user bookmarks
+/// to load — the book's navigation is its chapters, and the Chapters
+/// mode lists them. An open error logs and leaves the current document
+/// untouched, like the PDF path's.
+fn open_book_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
+    match core::epub::open_book(&path) {
+        Ok(book) => {
+            let book = Arc::new(book);
+            // Shared: `App` keeps the book for the book view. `load_book`
+            // also records the outgoing file's layout under its path and
+            // restores this book's stored layout (task 063).
+            app.load_book(Arc::clone(&book), &path);
+            // The stores are keyed by the canonical path (task 096), like
+            // the PDF path's.
+            let key = document_key(&path);
+            // The book's content fingerprint (tasks 155, 156): the
+            // recents' identity for it — the chapter count stands in for
+            // the page count the fingerprint was built around.
+            let fingerprint = core::fingerprint::fingerprint(&path, book.chapters().len());
+            // Record the open in the recent-files list (task 022).
+            app.record_recent(
+                &store_file("recents", core::recents::default_file()),
+                &key,
+                fingerprint.as_deref(),
+            );
+            // Both panes to the top: the main pane on the book's first
+            // chapter, the left pane on the top of the Chapters list.
+            Task::batch(vec![
+                command_scroll(ui::Pane::Main.id(), 0.0),
+                command_scroll(ui::LeftMode::Chapters.id(), 0.0),
             ])
         }
         Err(e) => {
@@ -1024,6 +1107,18 @@ fn thumbnail_clicked(app: &mut ui::App, page: usize) -> Task<Message> {
         Some((target, offset)) => command_scroll(target.id(), offset),
         // No such page (nothing loaded): nothing to do.
         None => Task::none(),
+    }
+}
+
+/// The `ChapterClicked` arm (task 179): show the clicked chapter in the
+/// main pane, at its top.
+fn chapter_clicked(app: &mut ui::App, chapter: usize) -> Task<Message> {
+    if app.select_chapter(chapter) {
+        command_scroll(ui::Pane::Main.id(), 0.0)
+    } else {
+        // The chapter was already shown (or the book has none): nothing
+        // to do.
+        Task::none()
     }
 }
 
@@ -1702,6 +1797,7 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             viewport_height,
         } => scrolled(app, pane, offset, viewport_height),
         Message::ThumbnailClicked { page } => thumbnail_clicked(app, page),
+        Message::ChapterClicked { chapter } => chapter_clicked(app, chapter),
         Message::SearchToggled => search_toggled(app),
         Message::QueryChanged { query } => query_changed(app, query),
         Message::SearchSettle => search_settled(app),
@@ -1830,6 +1926,7 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
             viewport_height,
         },
         |page| Message::ThumbnailClicked { page },
+        |chapter| Message::ChapterClicked { chapter },
         |mode| Message::LeftModeChanged { mode },
         || Message::BookmarkAdded,
         |index| Message::BookmarkRemoved { index },
@@ -1923,6 +2020,34 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
     );
     let render = first_render(&mut app, document);
     (app, render)
+}
+
+/// Load the EPUB `book` (opened from `path`) into a fresh app (task
+/// 179): the book seam's counterpart of [`load_document`] — the same
+/// stores loaded around the load, the recent-files record taken with
+/// the book's fingerprint (the chapter count stands in for the page
+/// count). No renders and no user bookmarks: the book's navigation is
+/// its chapters, and the Chapters mode lists them.
+fn load_book(book: Arc<core::epub::Book>, path: &Path) -> (ui::App, Task<Message>) {
+    let mut app = ui::App::new();
+    // The state and the chat settings load before the book, like a
+    // document's (task 063, 158).
+    app.load_state(&store_file("state", core::state::default_file()));
+    app.load_chat_settings(&store_file("chat", core::chat::default_file()));
+    app.load_book(Arc::clone(&book), path);
+    // The stores are keyed by the canonical path (task 096);
+    // `document_path` stays raw.
+    let key = document_key(path);
+    // The book's content fingerprint (tasks 155, 156): the recents'
+    // identity for it, so a relocated file keeps its entry.
+    let fingerprint = core::fingerprint::fingerprint(path, book.chapters().len());
+    // Record the open in the recent-files list (task 022).
+    app.record_recent(
+        &store_file("recents", core::recents::default_file()),
+        &key,
+        fingerprint.as_deref(),
+    );
+    (app, Task::none())
 }
 
 /// The background render for a document that just loaded (task 056):
@@ -3167,6 +3292,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -3197,6 +3323,7 @@ mod tests {
         let _element = ui::panes_row(
             &app,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -3744,6 +3871,131 @@ mod tests {
         assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
         assert_eq!(app.page_tops(ui::Pane::Left).len(), 2);
         assert_eq!(app.search().current_position(), Some((1, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn boot_with_opens_an_epub_as_a_book() {
+        // The format dispatch (task 179): booting an `.epub` goes
+        // through the book seam — the book is open with its first
+        // chapter, the left pane opens in the Chapters mode, and no
+        // pages or renders follow: the book is text.
+        let (app, task) = boot_with(&fixture_path("book.epub"));
+        assert!(app.has_book());
+        assert!(!app.has_document(), "a book loads no document");
+        assert!(!app.has_page(), "a book has no pages");
+        assert_eq!(app.book_chapter(), 0);
+        assert_eq!(app.left_mode(), ui::LeftMode::Chapters);
+        let chapter = app.current_chapter().expect("the first chapter shows");
+        assert_eq!(chapter.title(), Some("Chapter 1"));
+        assert!(
+            task_messages(task).is_empty(),
+            "a book has no pages to render"
+        );
+    }
+
+    #[test]
+    fn boot_with_a_corrupt_epub_keeps_app_usable() {
+        // A file that is not an EPUB (task 179): the boot's book branch
+        // fails the open gracefully — the app stays empty but usable,
+        // like the PDF path's error arm.
+        let path =
+            std::env::temp_dir().join(format!("provoli-corrupt-epub-{}.epub", std::process::id()));
+        std::fs::write(&path, b"not an epub at all").expect("writes the corrupt fixture");
+        let (app, task) = boot_with(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!app.has_book());
+        assert!(!app.has_document());
+        assert!(task_messages(task).is_empty());
+        // The app is usable: the panes build over the empty state.
+        let _element = ui::panes_row(
+            &app,
+            |_, _| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            |_| (),
+            |_| (),
+            |_| (),
+            |_| (),
+            || (),
+            || (),
+            |_, _| (),
+            |_| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _| (),
+            |_, _, _| (),
+            || (),
+            |_| (),
+        );
+    }
+
+    #[test]
+    fn update_chapter_clicked_switches_the_chapter() {
+        // The book view's navigation (task 179): the chapter message
+        // moves the selection to the clicked chapter; an out-of-range
+        // index or a repeat on the shown chapter changes nothing.
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
+        assert_eq!(app.book_chapter(), 1);
+        let chapter = app.current_chapter().expect("chapter 2 shows");
+        assert_eq!(chapter.title(), Some("Chapter 2"));
+
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 99 });
+        assert_eq!(app.book_chapter(), 1, "an out-of-range chapter is ignored");
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
+        assert_eq!(app.book_chapter(), 1, "a repeat changes nothing");
+    }
+
+    #[test]
+    fn update_file_chosen_opens_an_epub_over_a_pdf() -> Result<(), core::open::OpenError> {
+        // A book opened over a PDF (task 179): the picker's `.epub`
+        // replaces the document — the book view loads, the PDF's pages
+        // are gone.
+        let (mut app, _task) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        assert!(app.has_document());
+
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("book.epub"),
+            },
+        );
+
+        assert!(app.has_book(), "the book replaced the document");
+        assert!(!app.has_document());
+        assert!(!app.has_page());
+        assert_eq!(app.left_mode(), ui::LeftMode::Chapters);
+        Ok(())
+    }
+
+    #[test]
+    fn update_file_chosen_rejects_a_corrupt_epub() -> Result<(), core::open::OpenError> {
+        // A corrupt `.epub` (task 179): the open fails gracefully — the
+        // loaded document stays untouched, like the PDF path's error
+        // arms.
+        let path = std::env::temp_dir().join(format!(
+            "provoli-corrupt-epub-chosen-{}.epub",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"not an epub at all").expect("writes the corrupt fixture");
+        let (mut app, _task) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+
+        let _task = update(&mut app, Message::FileChosen { path: path.clone() });
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!app.has_book());
+        assert!(app.has_document(), "the corrupt open leaves the document");
+        assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
         Ok(())
     }
 

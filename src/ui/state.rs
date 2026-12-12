@@ -55,6 +55,16 @@ pub struct App {
     /// while none is loaded; the background render task holds the other
     /// `Arc`.
     document: Option<Arc<crate::core::open::Document>>,
+    /// The open EPUB (task 179), kept for the book view: the left pane's
+    /// Chapters mode lists its table of contents, the main pane shows the
+    /// selected chapter's text. `None` while a PDF (or nothing) is loaded —
+    /// a book and a document never load together; `load_book`'s wipe and
+    /// `load`'s reset keep the pair exclusive.
+    book: Option<Arc<crate::core::epub::Book>>,
+    /// The index into the open book's chapters the main pane shows (task
+    /// 179); `0` while no book is loaded. `select_chapter` moves it, and
+    /// `load`/`load_book`'s resets restart it at the book's first chapter.
+    book_chapter: usize,
     /// The open document's properties, while the properties popup is
     /// open (task 066); `None` while the popup is closed. `load` wipes
     /// it with the rest of the state.
@@ -721,6 +731,10 @@ pub enum LeftMode {
     Bookmarks,
     /// The PDF's outline.
     Outline,
+    /// An open EPUB's table of contents (task 179): the book's chapters,
+    /// the mode a book opens in. Its tab shows only while a book is
+    /// loaded, so the PDF pane keeps its three tabs.
+    Chapters,
 }
 
 impl LeftMode {
@@ -733,6 +747,7 @@ impl LeftMode {
             LeftMode::Pages => cosmic::iced::widget::Id::new("left-pages"),
             LeftMode::Bookmarks => cosmic::iced::widget::Id::new("left-bookmarks"),
             LeftMode::Outline => cosmic::iced::widget::Id::new("left-outline"),
+            LeftMode::Chapters => cosmic::iced::widget::Id::new("left-chapters"),
         }
     }
 }
@@ -838,6 +853,8 @@ impl App {
             main_viewport: None,
             left_viewport: None,
             document: None,
+            book: None,
+            book_chapter: 0,
             properties: None,
             about_open: false,
             chat: ChatState::default(),
@@ -961,6 +978,62 @@ impl App {
         self.set_document(document);
     }
 
+    /// Load `book` (opened from `path`), replacing whatever is loaded
+    /// now — the book view's counterpart of [`load`](Self::load), with
+    /// the same preservation across the swap: the window layout, the
+    /// per-document layouts, and the chat's state survive the reset, the
+    /// outgoing file's live layout is recorded under its path, and the
+    /// incoming file's stored layout is restored. The book becomes the
+    /// open one, its first chapter is the one shown, and the left pane
+    /// opens in the Chapters mode (task 179). No pages, thumbnails, or
+    /// renders: the book is text.
+    pub fn load_book(&mut self, book: Arc<crate::core::epub::Book>, path: &Path) {
+        // The same preservation `load` carries across its reset (task
+        // 063, 158, 165): the layouts, the chat settings, the send seam,
+        // and the panel's reader-side state; the conversation belongs to
+        // the outgoing file and is cleared.
+        let window_layout = self.window_layout;
+        let documents = std::mem::take(&mut self.documents);
+        let chat = std::mem::take(&mut self.chat);
+        let mut chat_panel = std::mem::take(&mut self.chat_panel);
+        chat_panel.document_changed();
+        let chat_backend = Arc::clone(&self.chat_backend);
+        *self = Self::new();
+        self.window_layout = window_layout;
+        self.documents = documents;
+        self.chat = chat;
+        self.chat_panel = chat_panel;
+        self.chat_backend = chat_backend;
+
+        self.document_path = Some(path.to_path_buf());
+        // The stored layout restores like a document's (task 063): the
+        // left pane's width and visibility apply to the book view too.
+        self.apply_stored_layout(path);
+        self.pane_state = pane_state_for(self.left_visible, self.left_width);
+        self.store_current_layout();
+        // The map changed (a new entry at least): persist on the next tick.
+        self.dirty = true;
+
+        self.book = Some(book);
+        self.book_chapter = 0;
+        self.left_mode = LeftMode::Chapters;
+    }
+
+    /// Show the book's `chapter` in the main pane (task 179): `true`
+    /// when the selection moved — the caller commands the pane to the
+    /// chapter's top — `false` when the index is out of range or the
+    /// chapter was already shown, and nothing changed.
+    pub fn select_chapter(&mut self, chapter: usize) -> bool {
+        let Some(book) = &self.book else {
+            return false;
+        };
+        if chapter >= book.chapters().len() || chapter == self.book_chapter {
+            return false;
+        }
+        self.book_chapter = chapter;
+        true
+    }
+
     /// Restore the stored layout of the document at `path` (task 063): its
     /// zoom is applied to the main pane (clamped to the zoom range, so a
     /// hand-edited file cannot name an out-of-range scale), its
@@ -1012,6 +1085,39 @@ impl App {
     /// `None` while none is loaded.
     pub(crate) fn document(&self) -> Option<Arc<crate::core::open::Document>> {
         self.document.clone()
+    }
+
+    /// Whether a document is open (task 179): the book view's counterpart
+    /// of [`has_book`](Self::has_book) — the main pane's hint and the
+    /// empty state hang off the pair.
+    pub fn has_document(&self) -> bool {
+        self.document.is_some()
+    }
+
+    /// The open EPUB (task 179), or `None` while a PDF (or nothing) is
+    /// loaded.
+    pub fn book(&self) -> Option<&crate::core::epub::Book> {
+        self.book.as_deref()
+    }
+
+    /// Whether a book is open (task 179): the left pane's Chapters tab
+    /// and the main pane's text view hang off it.
+    pub fn has_book(&self) -> bool {
+        self.book.is_some()
+    }
+
+    /// The index of the chapter the main pane shows (task 179); `0`
+    /// while no book is loaded.
+    pub fn book_chapter(&self) -> usize {
+        self.book_chapter
+    }
+
+    /// The chapter the main pane shows (task 179): the book's chapter at
+    /// [`book_chapter`](Self::book_chapter), or `None` while no book is
+    /// loaded.
+    pub fn current_chapter(&self) -> Option<&crate::core::epub::Chapter> {
+        let book = self.book.as_ref()?;
+        book.chapters().get(self.book_chapter)
     }
 
     /// The open document's properties, while the properties popup is
@@ -3103,6 +3209,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -3192,6 +3299,7 @@ mod tests {
         let element = panes_row(
             &app,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -3522,6 +3630,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -3547,6 +3656,7 @@ mod tests {
         let _element = panes_row(
             &app,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -3575,6 +3685,7 @@ mod tests {
         let _element = panes_row(
             &app,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -3607,6 +3718,7 @@ mod tests {
             |_, _| (),
             |_| (),
             |_| (),
+            |_| (),
             || (),
             |_| (),
             |_| (),
@@ -3633,6 +3745,7 @@ mod tests {
         let _element = panes_row(
             &app,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),

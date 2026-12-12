@@ -9,4 +9,4 @@ Icon=dev.pablo.provoli
 Terminal=false
 Categories=Graphics;Viewer;
 Keywords=pdf;document;viewer;
-MimeType=application/pdf;
+MimeType=application/pdf;application/epub+zip;

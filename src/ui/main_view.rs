@@ -60,7 +60,9 @@ const PENDING_PAGE_TEXT_COLOR: cosmic::iced::Color =
 /// `on_context_menu` and `on_context_menu_close` report the wrapper's
 /// right-press and the menu's close. While `search`
 /// is open, its result counter floats in the
-/// pane's top corner (task 067). While no document is open
+/// pane's top corner (task 067). While a book is open (`chapter` is
+/// `Some`, task 179), the pane shows the chapter's text instead of
+/// pages. While no document is open
 /// (`has_document` is false), a centered muted hint floats over the
 /// pane (task 081) — the condition is the App's document state, not
 /// the page list: a loading document's pending placeholders are pages,
@@ -74,6 +76,7 @@ const PENDING_PAGE_TEXT_COLOR: cosmic::iced::Color =
 )]
 pub fn main_view<'a, M: 'a + Clone>(
     pages: &'a [PageState],
+    chapter: Option<&'a crate::core::epub::Chapter>,
     matches: &'a [Match],
     selection: Option<&'a Selection>,
     zoom: f32,
@@ -88,11 +91,19 @@ pub fn main_view<'a, M: 'a + Clone>(
     on_context_menu: impl Fn(Option<usize>, Point, Point) -> M + 'a,
     on_context_menu_close: impl Fn() -> M + 'a,
 ) -> cosmic::Element<'a, M> {
-    let elements: Vec<cosmic::Element<'a, M>> = pages
-        .iter()
-        .enumerate()
-        .map(|(index, page)| page_element(page, matches, selection, index, zoom))
-        .collect();
+    // The pane's content: the document's pages, or — while a book is
+    // open (task 179) — the selected chapter's text. The wrappers below
+    // keep their shape either way (task 167); over a book's text the
+    // selection and context-menu wrappers find no page, so they stay
+    // inert.
+    let elements: Vec<cosmic::Element<'a, M>> = match chapter {
+        Some(chapter) => vec![chapter_text(chapter)],
+        None => pages
+            .iter()
+            .enumerate()
+            .map(|(index, page)| page_element(page, matches, selection, index, zoom))
+            .collect(),
+    };
     let column = Column::with_children(elements).spacing(PAGE_SPACING);
     // The selection wrapper (task 169) sits inside the scrollable,
     // around the column: the scrollable hands its child a cursor
@@ -132,14 +143,16 @@ pub fn main_view<'a, M: 'a + Clone>(
         .height(Length::Fill)
         .padding(10)
         .class(pane_container(PANE_COLOR));
-    // The pane's passive layers: the empty-state hint while no document
-    // is open (task 081) and the search's counter in the top corner
-    // while the search is open (task 067). Plain stacks, not iced
-    // overlays — the layers capture no events, so the wheel and presses
-    // still reach the scrollable below (iced dispatches events to the
-    // whole tree; a text captures nothing). The fill layers do the
-    // positioning: the vendored iced has no element alignment.
-    let hint = (!has_document).then(|| empty_hint().into());
+    // The pane's passive layers: the empty-state hint while neither a
+    // document nor a book is open (task 081, 179 — a book's text stands
+    // in for the pages, so it stands in for the hint too) and the
+    // search's counter in the top corner while the search is open
+    // (task 067). Plain stacks, not iced overlays — the layers capture
+    // no events, so the wheel and presses still reach the scrollable
+    // below (iced dispatches events to the whole tree; a text captures
+    // nothing). The fill layers do the positioning: the vendored iced
+    // has no element alignment.
+    let hint = (!has_document && chapter.is_none()).then(|| empty_hint().into());
     let counter = search_counter(search).map(|counter| {
         Column::new()
             .push(counter)
@@ -209,6 +222,15 @@ fn empty_hint<'a, M: 'a>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> 
     .height(Length::Fill)
     .center_x(Length::Fill)
     .center_y(Length::Fill)
+}
+
+/// The selected chapter's text (task 179): the book's prose as one
+/// wrapped block, filling the pane's width so long paragraphs wrap
+/// instead of running off the edge. The pane's own padding gives the
+/// text its margins; no size is set, so the text rides the theme's
+/// default like the rest of the app's prose.
+fn chapter_text<'a, M: 'a>(chapter: &'a crate::core::epub::Chapter) -> cosmic::Element<'a, M> {
+    text(chapter.text()).width(Length::Fill).into()
 }
 
 /// One page: its image once rendered (with the search highlights and
@@ -1397,6 +1419,7 @@ mod tests {
         let search = SearchState::default();
         let _pane = main_view(
             &pages,
+            None,
             matches,
             None,
             DEFAULT_ZOOM,
@@ -1420,6 +1443,7 @@ mod tests {
         let search = SearchState::default();
         let _pane = main_view(
             &pages,
+            None,
             matches,
             None,
             DEFAULT_ZOOM,
@@ -1444,6 +1468,7 @@ mod tests {
         let search = SearchState::default();
         let _pane = main_view(
             &pages,
+            None,
             matches,
             None,
             DEFAULT_ZOOM,
@@ -1467,6 +1492,7 @@ mod tests {
         let search = SearchState::default();
         let _pane = main_view(
             &pages,
+            None,
             &matches,
             None,
             DEFAULT_ZOOM,
@@ -1509,6 +1535,7 @@ mod tests {
         };
         let _pane = main_view(
             &pages,
+            None,
             matches,
             Some(&selection),
             DEFAULT_ZOOM,

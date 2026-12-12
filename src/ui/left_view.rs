@@ -27,6 +27,8 @@ use cosmic::iced::widget::tooltip::Position;
 use cosmic::iced::widget::{Row, column, row, space, text, tooltip};
 use cosmic::iced::{Event, Rectangle};
 
+use crate::core::epub::{Book, TocNode};
+
 use super::{
     LeftMode, PANE_COLOR, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
     ThumbnailState, bookmark_spacing, frost_aware, pane_container, pane_container_opaque,
@@ -70,6 +72,9 @@ fn tab_content_spacing() -> f32 {
 }
 /// The mode tabs' glyph size (task 069).
 const TAB_GLYPH_SIZE: f32 = 16.0;
+/// The indent one depth level of the Chapters mode's table of contents
+/// adds to a row's label (task 179): a nested entry reads as nested.
+const CHAPTER_INDENT: f32 = 16.0;
 /// The mode tabs' glyph line height (task 088): fixed, and shorter than
 /// the tab button's content height (the row's `TAB_HEIGHT` less the
 /// button's default vertical padding, twice 5) minus twice the largest
@@ -106,6 +111,7 @@ pub fn tab_button_id(mode: LeftMode) -> cosmic::iced::widget::Id {
         LeftMode::Pages => cosmic::iced::widget::Id::new("tab-pages"),
         LeftMode::Bookmarks => cosmic::iced::widget::Id::new("tab-bookmarks"),
         LeftMode::Outline => cosmic::iced::widget::Id::new("tab-outline"),
+        LeftMode::Chapters => cosmic::iced::widget::Id::new("tab-chapters"),
     }
 }
 
@@ -119,7 +125,10 @@ pub fn tab_button_id(mode: LeftMode) -> cosmic::iced::widget::Id {
 /// bookmarks yet" hint while the document has none. In `Outline` mode:
 /// one entry per outline bookmark — its title and the page it points
 /// to, sorted by page, or a "No bookmarks" note while the document has
-/// none.
+/// none. In `Chapters` mode (task 179): one row per table-of-contents
+/// entry of the open book, nested entries indented, a row whose entry
+/// resolves to a chapter pressing to it — and the mode's tab itself shows
+/// only while a book is open (`book` is `Some`).
 ///
 /// Each mode's scrollable carries its mode's stable id, and each mode
 /// remembers its own scroll position (the app's `left_offsets`, task
@@ -127,7 +136,8 @@ pub fn tab_button_id(mode: LeftMode) -> cosmic::iced::widget::Id {
 /// mode last reported. `on_scroll` reports the user's scroll offset in
 /// pixels from the top of the content, and the pane's viewport height;
 /// `on_click` reports the page index of a clicked thumbnail, or the page
-/// a clicked outline row points to; `on_add_bookmark` and
+/// a clicked outline row points to; `on_chapter_click` reports the index
+/// of a clicked chapter row (task 179); `on_add_bookmark` and
 /// `on_remove_bookmark` report the Bookmarks mode's add button press,
 /// and the index of the pressed row's × (the storage file's order, which
 /// the state mirrors); `on_bookmark_click` reports the index of a
@@ -151,8 +161,10 @@ pub fn left_view<'a, M: 'a + Clone>(
     user_bookmark_editing: Option<usize>,
     user_bookmark_draft: &'a str,
     current_page: usize,
+    book: Option<&'a Book>,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
+    on_chapter_click: impl Fn(usize) -> M + 'a,
     on_mode_select: impl Fn(LeftMode) -> M + 'a,
     on_add_bookmark: impl Fn() -> M + 'a,
     on_remove_bookmark: impl Fn(usize) -> M + 'a,
@@ -201,6 +213,7 @@ pub fn left_view<'a, M: 'a + Clone>(
                 .spacing(bookmark_spacing())
                 .into()
         }
+        LeftMode::Chapters => chapter_list(book, on_chapter_click).into(),
     };
     let scrollable = Scrollable::new(content)
         .id(mode.id())
@@ -210,7 +223,7 @@ pub fn left_view<'a, M: 'a + Clone>(
         .width(Length::Fill)
         .height(Length::Fill);
     Container::new(
-        column![mode_tabs(mode, on_mode_select), scrollable,]
+        column![mode_tabs(mode, book.is_some(), on_mode_select), scrollable,]
             .spacing(tab_content_spacing())
             .width(Length::Fill)
             .height(Length::Fill),
@@ -221,31 +234,35 @@ pub fn left_view<'a, M: 'a + Clone>(
     .class(pane_container(PANE_COLOR))
 }
 
-/// The mode tabs row (task 069): one tab per mode, in `LeftMode`'s
+/// The mode tabs row (task 069): one tab per mode, in [`mode_order`]'s
 /// order — the tabs' glyphs name what they show. A press emits the
 /// tab's mode; the active tab's fill marks the current mode.
 fn mode_tabs<'a, M: 'a + Clone>(
     mode: LeftMode,
+    has_book: bool,
     on_mode_select: impl Fn(LeftMode) -> M + 'a,
 ) -> Row<'a, M, cosmic::Theme, cosmic::Renderer> {
-    Row::new()
-        .push(mode_tab(
-            LeftMode::Pages,
-            mode == LeftMode::Pages,
-            on_mode_select(LeftMode::Pages),
-        ))
-        .push(mode_tab(
-            LeftMode::Bookmarks,
-            mode == LeftMode::Bookmarks,
-            on_mode_select(LeftMode::Bookmarks),
-        ))
-        .push(mode_tab(
-            LeftMode::Outline,
-            mode == LeftMode::Outline,
-            on_mode_select(LeftMode::Outline),
-        ))
-        .spacing(tab_spacing())
+    let mut tabs = Row::new();
+    for tab_mode in mode_order(has_book) {
+        tabs = tabs.push(mode_tab(
+            tab_mode,
+            mode == tab_mode,
+            on_mode_select(tab_mode),
+        ));
+    }
+    tabs.spacing(tab_spacing())
         .height(Length::Fixed(TAB_HEIGHT))
+}
+
+/// The left pane's mode tabs, in the order they show (task 069, 179):
+/// the three document modes — and the Chapters tab only while a book is
+/// open, so the PDF pane keeps its three tabs.
+fn mode_order(has_book: bool) -> Vec<LeftMode> {
+    let mut modes = vec![LeftMode::Pages, LeftMode::Bookmarks, LeftMode::Outline];
+    if has_book {
+        modes.push(LeftMode::Chapters);
+    }
+    modes
 }
 
 /// One mode tab: its mode's glyph on a fill-width button, emitting the
@@ -301,6 +318,7 @@ pub fn tab_ink_nudge(mode: LeftMode) -> f32 {
         LeftMode::Pages => 1.5,
         LeftMode::Bookmarks => 0.0,
         LeftMode::Outline => -0.5,
+        LeftMode::Chapters => 0.0,
     }
 }
 
@@ -310,6 +328,7 @@ fn tab_glyph(tab: LeftMode) -> &'static str {
         LeftMode::Pages => "▦",
         LeftMode::Bookmarks => "★",
         LeftMode::Outline => "☰",
+        LeftMode::Chapters => "▤",
     }
 }
 
@@ -320,6 +339,7 @@ fn tab_tooltip(tab: LeftMode) -> &'static str {
         LeftMode::Pages => "Pages",
         LeftMode::Bookmarks => "Bookmarks",
         LeftMode::Outline => "Outline",
+        LeftMode::Chapters => "Chapters",
     }
 }
 
@@ -351,6 +371,70 @@ fn tab_style(theme: &cosmic::theme::Theme, active: bool) -> ButtonStyle {
 fn tab_class(active: bool) -> cosmic::theme::iced::Button {
     // The closure's theme drives the active tab's frost (task 127).
     cosmic::theme::iced::Button::Custom(Box::new(move |theme, _| tab_style(theme, active)))
+}
+
+/// The Chapters mode's content (task 179): one row per table-of-contents
+/// entry, in book order, nested entries indented by their depth — a row
+/// whose entry resolves to a chapter pressing to it, one that does not
+/// plain text. The muted hint stands in while no book is open: the mode
+/// is only reachable with one, and the hint keeps a stray mode from
+/// rendering an empty pane.
+fn chapter_list<'a, M: 'a + Clone>(
+    book: Option<&'a Book>,
+    on_chapter_click: impl Fn(usize) -> M + 'a,
+) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
+    let Some(book) = book else {
+        return Column::new().push(
+            text("No book open").class(cosmic::theme::Text::Color(PENDING_THUMBNAIL_TEXT_COLOR)),
+        );
+    };
+    let mut entries = Vec::new();
+    flatten_toc(book.toc(), 0, &mut entries);
+    let rows: Vec<cosmic::Element<'a, M>> = entries
+        .into_iter()
+        .map(|(depth, node)| {
+            let press = node.chapter().map(&on_chapter_click);
+            chapter_entry(node, depth, press)
+        })
+        .collect();
+    Column::with_children(rows).spacing(bookmark_spacing())
+}
+
+/// The table of contents flattened depth-first into `(depth, node)`
+/// pairs, in the order the list shows them: a node, then its subtree,
+/// then the next sibling.
+fn flatten_toc<'a>(nodes: &'a [TocNode], depth: usize, out: &mut Vec<(usize, &'a TocNode)>) {
+    for node in nodes {
+        out.push((depth, node));
+        flatten_toc(node.children(), depth + 1, out);
+    }
+}
+
+/// One chapter row (task 179): the entry's label, indented by its depth
+/// in the table of contents. A row whose entry resolves to a chapter is
+/// clickable — the press emits `on_press` (the chapter's index), and the
+/// row shows the pointer cursor on hover, like the bookmark rows; a row
+/// without a chapter is plain text, there being nothing to navigate to.
+fn chapter_entry<'a, M: 'a + Clone>(
+    node: &'a TocNode,
+    depth: usize,
+    on_press: Option<M>,
+) -> cosmic::Element<'a, M> {
+    let label = text(node.label());
+    let row: cosmic::Element<'a, M> = if depth == 0 {
+        label.into()
+    } else {
+        Container::new(label)
+            .padding(Padding::new(0.0).left(depth as f32 * CHAPTER_INDENT))
+            .into()
+    };
+    match on_press {
+        Some(press) => MouseArea::new(row)
+            .on_press(press)
+            .interaction(Interaction::Pointer)
+            .into(),
+        None => row,
+    }
 }
 
 /// One bookmark entry: its title on the left, and the page it points to,
@@ -830,7 +914,9 @@ mod tests {
             None,
             "",
             0,
+            None,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -854,7 +940,9 @@ mod tests {
             None,
             "",
             0,
+            None,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -878,7 +966,9 @@ mod tests {
             None,
             "",
             0,
+            None,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -903,7 +993,9 @@ mod tests {
             None,
             "",
             2,
+            None,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -931,7 +1023,9 @@ mod tests {
             None,
             "",
             0,
+            None,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -956,7 +1050,9 @@ mod tests {
             None,
             "",
             0,
+            None,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -988,7 +1084,9 @@ mod tests {
             None,
             "",
             0,
+            None,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -1015,7 +1113,9 @@ mod tests {
             None,
             "",
             0,
+            None,
             |_, _| (),
+            |_| (),
             |_| (),
             |_| (),
             || (),
@@ -1050,21 +1150,51 @@ mod tests {
 
     #[test]
     fn mode_tabs_build_in_every_mode() {
-        for mode in [LeftMode::Pages, LeftMode::Bookmarks, LeftMode::Outline] {
-            let _tabs = mode_tabs(mode, |_| ());
+        for mode in [
+            LeftMode::Pages,
+            LeftMode::Bookmarks,
+            LeftMode::Outline,
+            LeftMode::Chapters,
+        ] {
+            let _tabs = mode_tabs(mode, true, |_| ());
         }
     }
 
     #[test]
+    fn mode_tabs_ride_the_chapters_tab_only_with_a_book() {
+        // The PDF pane keeps its three tabs (task 179): without a book
+        // the row offers the three document modes, with one the
+        // Chapters tab joins them.
+        assert_eq!(
+            mode_order(false),
+            [LeftMode::Pages, LeftMode::Bookmarks, LeftMode::Outline]
+        );
+        assert_eq!(
+            mode_order(true),
+            [
+                LeftMode::Pages,
+                LeftMode::Bookmarks,
+                LeftMode::Outline,
+                LeftMode::Chapters,
+            ]
+        );
+    }
+
+    #[test]
     fn tab_glyphs_are_distinct() {
-        // The tabs are found by their glyph in the tests: the three
-        // modes must name three different glyphs.
-        let pages = tab_glyph(LeftMode::Pages);
-        let bookmarks = tab_glyph(LeftMode::Bookmarks);
-        let outline = tab_glyph(LeftMode::Outline);
-        assert_ne!(pages, bookmarks);
-        assert_ne!(pages, outline);
-        assert_ne!(bookmarks, outline);
+        // The tabs are found by their glyph in the tests: every mode
+        // must name a different glyph.
+        let glyphs = [
+            tab_glyph(LeftMode::Pages),
+            tab_glyph(LeftMode::Bookmarks),
+            tab_glyph(LeftMode::Outline),
+            tab_glyph(LeftMode::Chapters),
+        ];
+        for (i, glyph) in glyphs.iter().enumerate() {
+            for other in &glyphs[i + 1..] {
+                assert_ne!(glyph, other);
+            }
+        }
     }
 
     #[test]

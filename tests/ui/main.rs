@@ -20,6 +20,7 @@
 
 mod harness;
 
+mod book;
 mod bookmarks;
 mod jump;
 mod keys;
