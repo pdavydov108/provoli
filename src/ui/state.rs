@@ -3800,6 +3800,19 @@ mod tests {
     }
 
     #[test]
+    fn book_is_none_without_a_book() -> Result<(), crate::core::open::OpenError> {
+        // A direct pin of the accessor (task 182): nothing loaded, and a
+        // PDF loaded — `book()` stays None, the pair the book view and
+        // the hints hang off.
+        let mut app = App::new();
+        assert!(app.book().is_none());
+        let path = fixture_path("sample.pdf");
+        app.set_document(Arc::new(crate::core::open::open_document(&path)?));
+        assert!(app.book().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn set_document_with_failing_bookmark_extraction_holds_an_empty_list()
     -> Result<(), crate::core::open::OpenError> {
         // bad_outline.pdf's outline points at an object the file does not

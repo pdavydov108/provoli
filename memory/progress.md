@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-12 — task 182: 179's nits — one recents helper, a `book()` pin, the Chapters nudge measured (M25)
+- The book-open recents record (canonical key + chapter-count fingerprint + recents write) moved into one `record_book_recent` helper that `open_book_chosen` and `load_book` call; the PDF paths keep their own copies (the fingerprint there carries a page count; the three-way generalization was out of scope).
+- `App::book()` gets a direct pin: `book_is_none_without_a_book` — None with nothing loaded and with a PDF loaded. (Review nit moved the first-pass assert out of the bookmarks-contract test.)
+- The Chapters tab's (▤) ink nudge, unmeasured since 179, is measured on rendered screenshots of the real app per 088's convention: +1.81 logical below the tab's center at nudge 0.0, −0.59 at 2.0, **+0.21 (sub-pixel) at the set value 1.5**; the method calibrates against the three already-tuned tabs on the same screenshot (their offsets ≈ 0). Screenshots recorded in the task's Notes.
+- Review APPROVE round 1, no blocking; nits 1/2/4 fixed in place, nit 3 left as is. Gate green. Version 0.9.17 → 0.9.18 via `just task-done`.
+- M26 filed from 180's GO: 184 (core `PageSource` seam: PDF wrapper + `BlitzPageSource`, worker-thread raster) and 185 (book view consumes the seam); ROADMAP line added. Backlog 183's fate decided by 184: the pipeline lands in core under the function-length rule, the spike example stays as the API smoke test → 183 closes not-applicable with that reason.
+
 ## 2026-12-12 — task 181: EPUB seam nits — dep-comment provenance, spine-filter fixture (M25)
 - The quick-xml comment in Cargo.toml now names the right pre-existing holder of 0.42.0 — `office_oxide` (pdf_oxide's dep), verified against the lockfile edges — not rbook, which lands in the same change and wants the same version; the zero-lockfile-delta claim stands.
 - `book.epub`'s spine now references its cover image ahead of both chapters (the manifest-only cover becomes a real spine item), so `read_chapters`' media-type filter is exercised end to end; new test `open_book_skips_non_xhtml_spine_items` pins it — a three-item spine yields exactly two chapters and the TOC indices still line up. Fixture sources + rebuild README updated; binary rebuilt mimetype-first/stored per the spec. Review APPROVE round 1, no nits. Gate green (418 lib + 73 ui). Version 0.9.16 → 0.9.17 via `just task-done`.

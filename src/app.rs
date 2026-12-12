@@ -990,6 +990,22 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
     }
 }
 
+/// Records a book open in the recent-files list (task 022): keyed by
+/// the book's canonical path (task 096), like the PDF path's, and
+/// identified by the book's content fingerprint (tasks 155, 156) —
+/// the chapter count stands in for the page count the fingerprint was
+/// built around. Shared by the picker's and the boot's book paths
+/// (task 182).
+fn record_book_recent(app: &mut ui::App, path: &Path, book: &core::epub::Book) {
+    let key = document_key(path);
+    let fingerprint = core::fingerprint::fingerprint(path, book.chapters().len());
+    app.record_recent(
+        &store_file("recents", core::recents::default_file()),
+        &key,
+        fingerprint.as_deref(),
+    );
+}
+
 /// The picker's EPUB (task 179): [`open_chosen`]'s book path — load the
 /// book, record the open in the recents like the PDF path does, and
 /// command both panes to the top. The stale-offset reasoning is
@@ -1006,19 +1022,7 @@ fn open_book_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             // also records the outgoing file's layout under its path and
             // restores this book's stored layout (task 063).
             app.load_book(Arc::clone(&book), &path);
-            // The stores are keyed by the canonical path (task 096), like
-            // the PDF path's.
-            let key = document_key(&path);
-            // The book's content fingerprint (tasks 155, 156): the
-            // recents' identity for it — the chapter count stands in for
-            // the page count the fingerprint was built around.
-            let fingerprint = core::fingerprint::fingerprint(&path, book.chapters().len());
-            // Record the open in the recent-files list (task 022).
-            app.record_recent(
-                &store_file("recents", core::recents::default_file()),
-                &key,
-                fingerprint.as_deref(),
-            );
+            record_book_recent(app, &path, &book);
             // Both panes to the top: the main pane on the book's first
             // chapter, the left pane on the top of the Chapters list.
             Task::batch(vec![
@@ -2035,18 +2039,7 @@ fn load_book(book: Arc<core::epub::Book>, path: &Path) -> (ui::App, Task<Message
     app.load_state(&store_file("state", core::state::default_file()));
     app.load_chat_settings(&store_file("chat", core::chat::default_file()));
     app.load_book(Arc::clone(&book), path);
-    // The stores are keyed by the canonical path (task 096);
-    // `document_path` stays raw.
-    let key = document_key(path);
-    // The book's content fingerprint (tasks 155, 156): the recents'
-    // identity for it, so a relocated file keeps its entry.
-    let fingerprint = core::fingerprint::fingerprint(path, book.chapters().len());
-    // Record the open in the recent-files list (task 022).
-    app.record_recent(
-        &store_file("recents", core::recents::default_file()),
-        &key,
-        fingerprint.as_deref(),
-    );
+    record_book_recent(&mut app, path, &book);
     (app, Task::none())
 }
 

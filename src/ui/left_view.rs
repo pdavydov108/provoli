@@ -318,7 +318,9 @@ pub fn tab_ink_nudge(mode: LeftMode) -> f32 {
         LeftMode::Pages => 1.5,
         LeftMode::Bookmarks => 0.0,
         LeftMode::Outline => -0.5,
-        LeftMode::Chapters => 0.0,
+        // ▤'s ink measures +1.81 logical below the tab's center at nudge
+        // 0.0; 1.5 leaves it within a sub-pixel residual (task 182).
+        LeftMode::Chapters => 1.5,
     }
 }
 
