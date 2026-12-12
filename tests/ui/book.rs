@@ -1,61 +1,100 @@
-//! Book-view tests (task 179): opening a fixture EPUB boots into the
-//! book view — the left pane's Chapters mode lists the table of
-//! contents, the main pane shows the selected chapter's text, and
-//! clicking a chapter navigates to it. The Chapters tab rides only on
-//! an open book: a PDF's left pane keeps its three tabs.
+//! Book-view tests (tasks 179, 185): opening a fixture EPUB boots into
+//! the book view — the left pane's Chapters mode lists the table of
+//! contents, the main pane renders the selected chapter's pages through
+//! the page seam (task 185: rendered pages, not the text view), and
+//! clicking a chapter renders that chapter's pages. The Chapters tab
+//! rides only on an open book: a PDF's left pane keeps its three tabs.
 
 use crate::harness;
 use provoli::app::{self, Message};
-use provoli::ui::LeftMode;
+use provoli::ui::{LeftMode, Pane};
+use std::collections::BTreeSet;
 
-/// The fixture book's first chapter, as the core's seam extracts it
-/// (task 178): the heading and the paragraphs, one line per block.
-const CHAPTER_1_TEXT: &str = "Chapter 1\nIt was a dark and stormy night.\n\
- The second paragraph of the book & then some — really.";
+/// The `(unit, index)` pairs of the book render messages in `messages`:
+/// which chapter's which page rendered.
+fn book_page_indices(messages: &[Message]) -> BTreeSet<(usize, usize)> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::BookPageRendered { unit, index, .. } => Some((*unit, *index)),
+            _ => None,
+        })
+        .collect()
+}
 
-/// Task 179: opening the fixture EPUB boots into the book view — the
-/// book is open with its first chapter, the left pane opens in the
-/// Chapters mode listing the table of contents, and the main pane shows
-/// the first chapter's text in place of the empty state's hint.
+/// Task 179, 185: opening the fixture EPUB boots into the book view —
+/// the book is open with its first chapter, the left pane opens in the
+/// Chapters mode listing the table of contents, and the main pane
+/// renders the first chapter's pages in place of the empty state's hint.
 #[test]
-fn opening_an_epub_lists_its_chapters_and_shows_the_first() {
-    let harness = harness::Harness::boot("book.epub");
-    let app = &harness.app;
+fn opening_an_epub_lists_its_chapters_and_renders_the_first() {
+    let mut harness = harness::Harness::boot("book.epub");
     // The book view's state: the book is open, no document with it, its
     // first chapter shows, and the left pane opens in the Chapters mode.
-    assert!(app.has_book());
-    assert!(!app.has_document(), "a book loads no document");
-    assert_eq!(app.book_chapter(), 0);
-    assert_eq!(app.left_mode(), LeftMode::Chapters);
+    {
+        let app = &harness.app;
+        assert!(app.has_book());
+        assert!(!app.has_document(), "a book loads no document");
+        assert_eq!(app.book_chapter(), 0);
+        assert_eq!(app.left_mode(), LeftMode::Chapters);
+    }
 
-    // The left pane lists the table of contents, and the main pane shows
-    // the first chapter.
-    let mut sim = harness::view_simulator(app);
-    assert!(
-        sim.find(harness::text_match("Chapter 1")).is_ok(),
-        "the table of contents lists chapter 1"
+    // The left pane lists the table of contents, and the empty state's
+    // hint gives way to the book's pages.
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find(harness::text_match("Chapter 1")).is_ok(),
+            "the table of contents lists chapter 1"
+        );
+        assert!(
+            sim.find(harness::text_match("Chapter 2")).is_ok(),
+            "the table of contents lists chapter 2"
+        );
+        assert!(
+            sim.find("No document open — open a file from the File menu")
+                .is_err(),
+            "the book's pages stand in for the empty state's hint"
+        );
+    }
+
+    // The boot renders the first chapter's top (task 185): the
+    // fixture's chapter is a single page, so the render buffer clamps
+    // at the chapter's end. The messages reach the real `update`, as
+    // iced's event loop would deliver them.
+    let rendered = harness::feed_task(&mut harness.app, harness.boot_task);
+    assert_eq!(
+        book_page_indices(&rendered),
+        BTreeSet::from([(0, 0)]),
+        "the chapter's single page renders"
     );
-    assert!(
-        sim.find(harness::text_match("Chapter 2")).is_ok(),
-        "the table of contents lists chapter 2"
+    assert_eq!(harness.app.pages_rendered(), 1, "the rendered page landed");
+
+    // The main pane lays out the chapter's pages: the content is the
+    // page column at the blitz page's geometry — the CSS page size at
+    // the viewer's zoom (task 185: the slots are `page_size(zoom)`).
+    let page_height = provoli::core::pages::page_size(harness.app.zoom()).1 as f32;
+    let mut sim = harness::view_simulator(&harness.app);
+    let (content, translation) = harness::pane_content(&mut sim, Pane::Main);
+    assert_eq!(
+        content.height, page_height,
+        "the main pane's content is the chapter's page column"
     );
-    assert!(
-        sim.find(harness::text_match(CHAPTER_1_TEXT)).is_ok(),
-        "the main pane shows the first chapter's text"
-    );
-    assert!(
-        sim.find("No document open — open a file from the File menu")
-            .is_err(),
-        "the book's text stands in for the empty state's hint"
+    assert_eq!(
+        translation,
+        cosmic::iced::Vector::new(0.0, 0.0),
+        "settled at the top"
     );
 }
 
-/// Task 179: clicking a chapter row navigates — the row's press names
-/// the chapter it points to, and the main pane then shows that chapter's
-/// text, the previous chapter's gone.
+/// Task 179, 185: clicking a chapter row navigates — the row's press
+/// names the chapter it points to, and the main pane then renders that
+/// chapter's pages: the slots re-prepare for the clicked chapter and
+/// its top renders from there.
 #[test]
-fn clicking_a_chapter_shows_its_text() {
+fn clicking_a_chapter_renders_its_pages() {
     let mut harness = harness::Harness::boot("book.epub");
+    harness::feed_task(&mut harness.app, harness.boot_task);
     let mut sim = harness::view_simulator(&harness.app);
     sim.click("Chapter 2").expect("the chapter row");
     let messages = sim.into_messages().collect::<Vec<_>>();
@@ -66,19 +105,21 @@ fn clicking_a_chapter_shows_its_text() {
         );
     };
     assert_eq!(*chapter, 1, "the row names the chapter it points to");
-    let _task = app::update(&mut harness.app, Message::ChapterClicked { chapter: 1 });
-
-    // The selection moved, and the main pane shows the clicked chapter.
-    assert_eq!(harness.app.book_chapter(), 1);
-    let mut sim = harness::view_simulator(&harness.app);
-    assert!(
-        sim.find(harness::text_match("Chapter 2\nThe story continues here."))
-            .is_ok(),
-        "the main pane shows the clicked chapter's text"
+    // The selection moved: the new chapter's slots are prepared, its
+    // top pages render, and the previous chapter's image is gone with
+    // the re-prepared slots.
+    let task = app::update(&mut harness.app, Message::ChapterClicked { chapter: 1 });
+    let rendered = harness::feed_task(&mut harness.app, task);
+    assert_eq!(
+        book_page_indices(&rendered),
+        BTreeSet::from([(1, 0)]),
+        "the clicked chapter's page renders"
     );
-    assert!(
-        sim.find(harness::text_match(CHAPTER_1_TEXT)).is_err(),
-        "the previous chapter's text is gone"
+    assert_eq!(harness.app.book_chapter(), 1);
+    assert_eq!(
+        harness.app.pages_rendered(),
+        1,
+        "the new chapter's page landed"
     );
 }
 

@@ -27,8 +27,8 @@ pub use menu_bar::{jump_field_id, magnifier_button_id, search_field_id};
 // no external consumer and no pub-signature exposure, so they sit
 // `pub(crate)` below.
 pub use state::{
-    App, ChatPanelState, ChatState, EVICTION_BUFFER, LeftMode, PageStep, Pane, RENDER_BUFFER,
-    SearchState, SearchStep, Zoom,
+    App, ChatPanelState, ChatState, DensityRefresh, EVICTION_BUFFER, LeftMode, PageStep, Pane,
+    RENDER_BUFFER, SearchState, SearchStep, Zoom, ZoomRefresh,
 };
 pub(crate) use state::{
     PAGE_SPACING, PageState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,

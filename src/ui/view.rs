@@ -97,12 +97,12 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let user_bookmark_draft = app.bookmark_draft();
     let pages = app.pages();
     let book = app.book();
-    let chapter = app.current_chapter();
     let matches = app.search().matches();
     let selection = app.selection();
     let context_menu = app.context_menu();
     let search = app.search();
     let has_document = app.has_document();
+    let has_book = app.has_book();
     let zoom = app.zoom();
     let current_page = app.current_page();
     // The grid's content builder is `Fn`, called once per pane, so each
@@ -175,12 +175,12 @@ pub fn panes_row<'a, M: 'a + Clone>(
                 let context_menu_close = Rc::clone(&context_menu_close);
                 pane_grid::Content::new(main_view::main_view(
                     pages,
-                    chapter,
                     matches,
                     selection,
                     zoom,
                     search,
                     has_document,
+                    has_book,
                     context_menu,
                     move |offset, viewport_height| scroll(offset, viewport_height),
                     move |change| zoom_change(change),

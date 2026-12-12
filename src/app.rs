@@ -27,6 +27,15 @@ pub enum Message {
         index: usize,
         image: Handle,
     },
+    /// A page of the open book's rendered view (task 185): the seam's
+    /// worker painted page `index` of chapter `unit`. The unit rides
+    /// along so a chapter switch mid-render drops the stale image —
+    /// the slots it would land in belong to another chapter by then.
+    BookPageRendered {
+        unit: usize,
+        index: usize,
+        image: Handle,
+    },
     ThumbnailRendered {
         index: usize,
         image: Handle,
@@ -753,16 +762,37 @@ pub fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
     }
 }
 
-/// Boot with the EPUB at `path` (task 179): the book seam's counterpart
-/// of [`boot_with`]'s PDF path — open, load, and record like
-/// [`load_book`]. An open error logs and leaves the app empty but
+/// Boot with the EPUB at `path` (tasks 179, 185): the book seam's
+/// counterpart of [`boot_with`]'s PDF path — open, load, and record
+/// like [`load_book`]. An open error logs and leaves the app empty but
 /// usable, like the PDF path's.
 fn boot_book(path: &Path) -> (ui::App, Task<Message>) {
-    match core::epub::open_book(path) {
-        Ok(book) => load_book(Arc::new(book), path),
+    match open_book_halves(path) {
+        Some((book, source)) => load_book(book, path, source),
+        None => empty_app(),
+    }
+}
+
+/// Opens the book's two halves (task 185): the text seam
+/// ([`core::epub::open_book`]) for the TOC and the chapters' metadata,
+/// and the render seam ([`BlitzPageSource`][1]) for the pages — the
+/// same file opened twice, the text half for reading and the render
+/// half for painting. Either half failing fails the open; the error
+/// logs here and the callers keep their established shapes (an empty
+/// app, or the document that was open).
+///
+/// [1]: crate::core::pages::BlitzPageSource
+fn open_book_halves(
+    path: &Path,
+) -> Option<(Arc<core::epub::Book>, Arc<dyn core::pages::PageSource>)> {
+    let result: Result<_, core::pages::PageError> = core::epub::open_book(path)
+        .map_err(core::pages::PageError::from)
+        .and_then(|book| core::pages::BlitzPageSource::open(path).map(|source| (book, source)));
+    match result {
+        Ok((book, source)) => Some((Arc::new(book), Arc::new(source))),
         Err(e) => {
             tracing::error!(%e, "failed to open document");
-            empty_app()
+            None
         }
     }
 }
@@ -1006,35 +1036,32 @@ fn record_book_recent(app: &mut ui::App, path: &Path, book: &core::epub::Book) {
     );
 }
 
-/// The picker's EPUB (task 179): [`open_chosen`]'s book path — load the
-/// book, record the open in the recents like the PDF path does, and
-/// command both panes to the top. The stale-offset reasoning is
-/// `open_chosen`'s; the left command targets the Chapters scrollable,
-/// the one a book opens in. There are no renders and no user bookmarks
-/// to load — the book's navigation is its chapters, and the Chapters
-/// mode lists them. An open error logs and leaves the current document
-/// untouched, like the PDF path's.
+/// The picker's EPUB (tasks 179, 185): [`open_chosen`]'s book path —
+/// load the book, record the open in the recents like the PDF path
+/// does, render the first chapter's pages, and command both panes to
+/// the top. The stale-offset reasoning is `open_chosen`'s; the left
+/// command targets the Chapters scrollable, the one a book opens in.
+/// There are no user bookmarks to load — the book's navigation is its
+/// chapters, and the Chapters mode lists them. An open error logs and
+/// leaves the current document untouched, like the PDF path's.
 fn open_book_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
-    match core::epub::open_book(&path) {
-        Ok(book) => {
-            let book = Arc::new(book);
-            // Shared: `App` keeps the book for the book view. `load_book`
-            // also records the outgoing file's layout under its path and
-            // restores this book's stored layout (task 063).
-            app.load_book(Arc::clone(&book), &path);
-            record_book_recent(app, &path, &book);
-            // Both panes to the top: the main pane on the book's first
-            // chapter, the left pane on the top of the Chapters list.
-            Task::batch(vec![
-                command_scroll(ui::Pane::Main.id(), 0.0),
-                command_scroll(ui::LeftMode::Chapters.id(), 0.0),
-            ])
-        }
-        Err(e) => {
-            tracing::error!(%e, "failed to open document");
-            Task::none()
-        }
-    }
+    let Some((book, source)) = open_book_halves(&path) else {
+        return Task::none();
+    };
+    // Shared: `App` keeps the book for the book view. `load_book`
+    // also records the outgoing file's layout under its path and
+    // restores this book's stored layout (task 063).
+    app.load_book(Arc::clone(&book), &path, source);
+    record_book_recent(app, &path, &book);
+    // The book's pages (task 185): render the chapter's top, and both
+    // panes to the top — the main pane on the book's first chapter,
+    // the left pane on the top of the Chapters list.
+    let renders = book_first_render(app);
+    Task::batch(vec![
+        renders,
+        command_scroll(ui::Pane::Main.id(), 0.0),
+        command_scroll(ui::LeftMode::Chapters.id(), 0.0),
+    ])
 }
 
 /// Command the scrollable with `id` to scroll to an absolute top
@@ -1082,6 +1109,27 @@ fn page_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Message
     Task::none()
 }
 
+/// The `BookPageRendered` arm (task 185): store the book's page — but
+/// only while its chapter is still the one shown. A chapter switch
+/// mid-render re-prepared the slots for the new chapter: the image's
+/// unit no longer matches, and landing it would paint another
+/// chapter's page. The stale image drops; the new chapter's own
+/// render task fills its slots.
+fn book_page_rendered(
+    app: &mut ui::App,
+    unit: usize,
+    index: usize,
+    image: Handle,
+) -> Task<Message> {
+    if app.book_chapter() == unit {
+        app.complete_page(index, image);
+        // The render can land after the user scrolled past its page
+        // (task 057): evict what the viewports left behind.
+        app.evict_offscreen();
+    }
+    Task::none()
+}
+
 /// The `ThumbnailRendered` arm: store the thumbnail, evicting what
 /// the viewports left behind.
 fn thumbnail_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Message> {
@@ -1114,16 +1162,22 @@ fn thumbnail_clicked(app: &mut ui::App, page: usize) -> Task<Message> {
     }
 }
 
-/// The `ChapterClicked` arm (task 179): show the clicked chapter in the
-/// main pane, at its top.
+/// The `ChapterClicked` arm (tasks 179, 185): show the clicked
+/// chapter in the main pane, at its top — `select_chapter` prepares
+/// its pages, the pane is commanded to the chapter's top, and the
+/// pages render from there (the pane's first report refines the
+/// range).
 fn chapter_clicked(app: &mut ui::App, chapter: usize) -> Task<Message> {
-    if app.select_chapter(chapter) {
-        command_scroll(ui::Pane::Main.id(), 0.0)
-    } else {
+    if !app.select_chapter(chapter) {
         // The chapter was already shown (or the book has none): nothing
         // to do.
-        Task::none()
+        return Task::none();
     }
+    let pages = app.request_rendering(ui::Pane::Main, 0.0, None);
+    Task::batch(vec![
+        command_scroll(ui::Pane::Main.id(), 0.0),
+        book_render(app, pages).unwrap_or(Task::none()),
+    ])
 }
 
 /// The `SearchToggled` arm: toggle the search field, focusing it when
@@ -1186,11 +1240,12 @@ fn search_case_toggled(app: &mut ui::App, case_sensitive: bool) -> Task<Message>
 }
 
 /// The `Zoom` arm: re-render the viewport at the new scale, keeping
-/// the current page's top in view.
+/// the current page's top in view — the document's pages or, with no
+/// document open, the book's (task 185).
 fn zoom(app: &mut ui::App, change: ui::Zoom) -> Task<Message> {
-    let Some((pages, offset, doc)) = app.set_zoom(change) else {
-        // No document, or the scale did not move (a step at a
-        // clamp, a 100% that is already at 100%).
+    let Some(refresh) = app.set_zoom(change) else {
+        // Nothing loaded to zoom, or the scale did not move (a step at
+        // a clamp, a 100% that is already at 100%).
         return Task::none();
     };
     // The scale moved: keep the current document's stored layout in
@@ -1201,14 +1256,22 @@ fn zoom(app: &mut ui::App, change: ui::Zoom) -> Task<Message> {
     // report names that same page, so it dedupes (no sync loop);
     // a stale-geometry report that lands before the command is
     // the same self-healing race as a document change.
-    // The viewport's pages re-render at the new scale (the
-    // document is part of `set_zoom`'s result — it cannot be
-    // absent here).
+    let (offset, render) = match refresh {
+        ui::ZoomRefresh::Document { doc, pages, offset } => (
+            offset,
+            // The viewport's pages re-render at the new scale (the
+            // document is part of the refresh — it cannot be absent
+            // here).
+            render_task(doc, ui::Pane::Main, app.render_scale(ui::Pane::Main), pages),
+        ),
+        // The book (task 185): the seam re-renders the shown
+        // chapter's pages at the new scale.
+        ui::ZoomRefresh::Book { pages, offset } => {
+            (offset, book_render(app, pages).unwrap_or(Task::none()))
+        }
+    };
     let scroll = command_scroll(ui::Pane::Main.id(), offset);
-    Task::batch([
-        scroll,
-        render_task(doc, ui::Pane::Main, app.render_scale(ui::Pane::Main), pages),
-    ])
+    Task::batch([scroll, render])
 }
 
 /// The `JumpField` arm: show the typed text in the jump field.
@@ -1732,28 +1795,29 @@ fn window_opened(id: cosmic::iced::window::Id) -> Task<Message> {
 }
 
 /// The `ScaleFactor` arm (task 177): the window's display density
-/// moved — or was first reported. Re-raster both panes at the factor
-/// times the logical scales; a no-op when the factor did not move or no
-/// document is open (the factor is recorded either way, so a later
-/// load renders at it).
+/// moved — or was first reported. Re-raster the open file's panes at
+/// the factor times the logical scales — the document's two panes, or
+/// the book's main pane (task 185); a no-op when the factor did not
+/// move or neither is open (the factor is recorded either way, so a
+/// later load renders at it).
 fn scale_factor(app: &mut ui::App, factor: f32) -> Task<Message> {
-    let Some((doc, main_pages, left_pages)) = app.set_scale_factor(factor) else {
+    let Some(refresh) = app.set_scale_factor(factor) else {
         return Task::none();
     };
-    Task::batch([
-        render_task(
-            Arc::clone(&doc),
-            ui::Pane::Main,
-            app.render_scale(ui::Pane::Main),
-            main_pages,
-        ),
-        render_task(
-            doc,
-            ui::Pane::Left,
-            app.render_scale(ui::Pane::Left),
-            left_pages,
-        ),
-    ])
+    match refresh {
+        ui::DensityRefresh::Document { doc, main, left } => Task::batch([
+            render_task(
+                Arc::clone(&doc),
+                ui::Pane::Main,
+                app.render_scale(ui::Pane::Main),
+                main,
+            ),
+            render_task(doc, ui::Pane::Left, app.render_scale(ui::Pane::Left), left),
+        ]),
+        // The book (task 185): one pane, rendered through the seam at
+        // the new density.
+        ui::DensityRefresh::Book { main } => book_render(app, main).unwrap_or(Task::none()),
+    }
 }
 
 /// The `PaneResized` arm: move the split to the reported ratio,
@@ -1794,6 +1858,9 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => page_rendered(app, index, image),
+        Message::BookPageRendered { unit, index, image } => {
+            book_page_rendered(app, unit, index, image)
+        }
         Message::ThumbnailRendered { index, image } => thumbnail_rendered(app, index, image),
         Message::Scrolled {
             pane,
@@ -2026,21 +2093,28 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
     (app, render)
 }
 
-/// Load the EPUB `book` (opened from `path`) into a fresh app (task
-/// 179): the book seam's counterpart of [`load_document`] — the same
-/// stores loaded around the load, the recent-files record taken with
-/// the book's fingerprint (the chapter count stands in for the page
-/// count). No renders and no user bookmarks: the book's navigation is
-/// its chapters, and the Chapters mode lists them.
-fn load_book(book: Arc<core::epub::Book>, path: &Path) -> (ui::App, Task<Message>) {
+/// Load the EPUB `book` (opened from `path`) with its render seam
+/// `source` (task 185) into a fresh app: the book seam's counterpart
+/// of [`load_document`] — the same stores loaded around the load, the
+/// recent-files record taken with the book's fingerprint (the chapter
+/// count stands in for the page count), and the first chapter's pages
+/// rendered like a document's first render. No user bookmarks: the
+/// book's navigation is its chapters, and the Chapters mode lists
+/// them.
+fn load_book(
+    book: Arc<core::epub::Book>,
+    path: &Path,
+    source: Arc<dyn core::pages::PageSource>,
+) -> (ui::App, Task<Message>) {
     let mut app = ui::App::new();
     // The state and the chat settings load before the book, like a
     // document's (task 063, 158).
     app.load_state(&store_file("state", core::state::default_file()));
     app.load_chat_settings(&store_file("chat", core::chat::default_file()));
-    app.load_book(Arc::clone(&book), path);
+    app.load_book(Arc::clone(&book), path, source);
     record_book_recent(&mut app, path, &book);
-    (app, Task::none())
+    let render = book_first_render(&mut app);
+    (app, render)
 }
 
 /// The background render for a document that just loaded (task 056):
@@ -2065,6 +2139,18 @@ fn first_render(app: &mut ui::App, doc: Arc<core::open::Document>) -> Task<Messa
             left_pages,
         ),
     ])
+}
+
+/// The book's first render (task 185): the counterpart of
+/// [`first_render`]'s main-pane half — the viewport at the chapter's
+/// top plus the render buffer beyond it, one background render per
+/// page, through the seam. The book's left pane is the TOC: no
+/// thumbnails to render. The viewport height is unknown while the
+/// pane has not reported, so the first report — which always carries
+/// it — refines the range.
+fn book_first_render(app: &mut ui::App) -> Task<Message> {
+    let pages = app.request_rendering(ui::Pane::Main, 0.0, None);
+    book_render(app, pages).unwrap_or(Task::none())
 }
 
 /// Render `pages` of `doc` for `pane` at `scale` in the background (task
@@ -2126,6 +2212,12 @@ fn scrolled_task(
     });
     let render_task = if pages.is_empty() {
         None
+    } else if app.has_book() && pane == ui::Pane::Main {
+        // The book's viewport (task 185): the seam renders the shown
+        // chapter's pages — one job per page on its worker, nearest
+        // first. The book's left pane is the TOC: its reports name no
+        // pages (the previews are never prepared for it).
+        book_render(app, pages)
     } else {
         // The viewport the report names: one background render per new
         // page, nearest first. A report cannot name pages while no
@@ -2146,10 +2238,69 @@ fn scrolled_task(
 
 /// The message for `pane`'s render of `index`.
 fn render_message(pane: ui::Pane, index: usize, page: core::render::PageImage) -> Message {
-    let image = Handle::from_rgba(page.width, page.height, page.rgba);
+    let image = page_handle(page);
     match pane {
         ui::Pane::Main => Message::PageRendered { index, image },
         ui::Pane::Left => Message::ThumbnailRendered { index, image },
+    }
+}
+
+/// The image handle for a rendered page: its pixels, at its size —
+/// shared by the document's and the book's render messages.
+fn page_handle(page: core::render::PageImage) -> Handle {
+    Handle::from_rgba(page.width, page.height, page.rgba)
+}
+
+/// The book's render task for `pages` (task 185): the seam, the shown
+/// chapter, and the render scale come from the state in one lookup.
+/// `None` while no book is open or `pages` is empty — nothing to do.
+fn book_render(app: &ui::App, pages: Vec<usize>) -> Option<Task<Message>> {
+    if pages.is_empty() {
+        return None;
+    }
+    let (source, unit, scale) = app.book_render_context()?;
+    Some(book_render_task(source, unit, scale, pages))
+}
+
+/// The book's background render (task 185): [`render_task`]'s stream
+/// shape over the [`PageSource`][1] seam — one job per page, the
+/// requests' order (nearest first) the workers' queue order, failures
+/// logged and skipped like the document's, their placeholders staying
+/// pending. The unit rides in every message, so a chapter switch
+/// mid-render drops the stale images at the arm.
+///
+/// [1]: crate::core::pages::PageSource
+fn book_render_task(
+    source: Arc<dyn core::pages::PageSource>,
+    unit: usize,
+    scale: f32,
+    pages: Vec<usize>,
+) -> Task<Message> {
+    Task::stream(
+        stream::iter(pages)
+            .then(move |index| {
+                let source = Arc::clone(&source);
+                async move {
+                    match source.render_page(unit, index, scale) {
+                        Ok(page) => Some(book_render_message(unit, index, page)),
+                        Err(e) => {
+                            tracing::error!(unit, page = index, %e, "failed to render book page");
+                            None
+                        }
+                    }
+                }
+            })
+            .filter_map(|page| async move { page }),
+    )
+}
+
+/// The message for the book's render of page `index` of chapter
+/// `unit` (task 185).
+fn book_render_message(unit: usize, index: usize, page: core::render::PageImage) -> Message {
+    Message::BookPageRendered {
+        unit,
+        index,
+        image: page_handle(page),
     }
 }
 
@@ -3869,21 +4020,100 @@ mod tests {
 
     #[test]
     fn boot_with_opens_an_epub_as_a_book() {
-        // The format dispatch (task 179): booting an `.epub` goes
-        // through the book seam — the book is open with its first
-        // chapter, the left pane opens in the Chapters mode, and no
-        // pages or renders follow: the book is text.
+        // The format dispatch (tasks 179, 185): booting an `.epub`
+        // goes through the book seam — the book is open with its first
+        // chapter, the left pane opens in the Chapters mode, and the
+        // shown chapter's pages are prepared and rendered like a
+        // document's.
         let (app, task) = boot_with(&fixture_path("book.epub"));
         assert!(app.has_book());
         assert!(!app.has_document(), "a book loads no document");
-        assert!(!app.has_page(), "a book has no pages");
         assert_eq!(app.book_chapter(), 0);
         assert_eq!(app.left_mode(), ui::LeftMode::Chapters);
         let chapter = app.current_chapter().expect("the first chapter shows");
         assert_eq!(chapter.title(), Some("Chapter 1"));
+        // The chapter's slots are prepared: the scroll range exists
+        // before any pixel does (the page machinery, task 185).
         assert!(
-            task_messages(task).is_empty(),
-            "a book has no pages to render"
+            !app.page_tops(ui::Pane::Main).is_empty(),
+            "the chapter's pages are prepared"
+        );
+        // The boot task renders the chapter's top (task 185): page 0
+        // of the shown chapter, nearest first.
+        let messages = task_messages(task);
+        let rendered: Vec<(usize, usize)> = messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::BookPageRendered { unit, index, .. } => Some((*unit, *index)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            rendered.contains(&(0, 0)),
+            "the boot renders the shown chapter's first page"
+        );
+        assert!(
+            rendered.iter().all(|&(unit, _)| unit == 0),
+            "the boot renders only the shown chapter"
+        );
+    }
+
+    /// Task 185: a chapter switch re-prepares the slots — the shown
+    /// chapter's page count and geometry replace the old chapter's, and
+    /// the new chapter's top pages render from there.
+    #[test]
+    fn update_chapter_clicked_renders_the_new_chapter() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let task = update(&mut app, Message::ChapterClicked { chapter: 1 });
+        assert_eq!(app.book_chapter(), 1);
+        assert!(
+            !app.page_tops(ui::Pane::Main).is_empty(),
+            "the new chapter's pages are prepared"
+        );
+        let messages = task_messages(task);
+        assert!(
+            messages.iter().any(|message| matches!(
+                message,
+                Message::BookPageRendered {
+                    unit: 1,
+                    index: 0,
+                    ..
+                }
+            )),
+            "the new chapter's first page renders"
+        );
+    }
+
+    /// Task 185: a stale render drops — an image whose chapter is no
+    /// longer the shown one lands nowhere. A chapter switch
+    /// mid-render leaves the old chapter's job in flight; when its
+    /// image arrives under the old unit, the arm drops it and the new
+    /// chapter's own task fills the slots.
+    #[test]
+    fn update_stale_book_render_drops() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // Switch to chapter 1: the slots now hold chapter 2's pages.
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
+        let rendered_before = app.pages_rendered();
+        // A stale image arrives under chapter 0's unit (the chapter
+        // shown when the render started).
+        let image = Handle::from_rgba(2, 2, vec![0u8; 16]);
+        let task = update(
+            &mut app,
+            Message::BookPageRendered {
+                unit: 0,
+                index: 0,
+                image,
+            },
+        );
+        assert!(
+            iced_test::runtime::task::into_stream(task).is_none(),
+            "the stale image asks for nothing"
+        );
+        assert_eq!(
+            app.pages_rendered(),
+            rendered_before,
+            "the stale image painted no page"
         );
     }
 

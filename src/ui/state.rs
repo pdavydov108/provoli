@@ -57,14 +57,22 @@ pub struct App {
     document: Option<Arc<crate::core::open::Document>>,
     /// The open EPUB (task 179), kept for the book view: the left pane's
     /// Chapters mode lists its table of contents, the main pane shows the
-    /// selected chapter's text. `None` while a PDF (or nothing) is loaded —
-    /// a book and a document never load together; `load_book`'s wipe and
-    /// `load`'s reset keep the pair exclusive.
+    /// selected chapter's rendered pages (task 185 — via
+    /// [`book_source`](Self::book_source)). `None` while a PDF (or
+    /// nothing) is loaded — a book and a document never load together;
+    /// `load_book`'s wipe and `load`'s reset keep the pair exclusive.
     book: Option<Arc<crate::core::epub::Book>>,
     /// The index into the open book's chapters the main pane shows (task
     /// 179); `0` while no book is loaded. `select_chapter` moves it, and
     /// `load`/`load_book`'s resets restart it at the book's first chapter.
     book_chapter: usize,
+    /// The open book's rendered-page seam (task 185): the format-agnostic
+    /// [`PageSource`](crate::core::pages::PageSource) the main pane's
+    /// pages come from — chapters resolve and pages rasterize behind it,
+    /// on the seam's worker thread. `None` while no book is loaded; the
+    /// background render tasks hold the other `Arc`s. Its worker lives
+    /// and dies with the book: the last clone dropping ends it.
+    book_source: Option<Arc<dyn crate::core::pages::PageSource>>,
     /// The open document's properties, while the properties popup is
     /// open (task 066); `None` while the popup is closed. `load` wipes
     /// it with the rest of the state.
@@ -809,6 +817,66 @@ impl ScrollOutcome {
     }
 }
 
+/// What a window-density change refreshes (task 177, 185): the
+/// document's two panes, or — with no document open — the book's main
+/// pane. Each variant carries the pages the viewports newly need,
+/// nearest first; the render inputs beyond them come from the state in
+/// one lookup — [`document`](App::document) for the document's,
+/// [`book_render_context`](App::book_render_context) for the book's.
+pub enum DensityRefresh {
+    /// The document's main and left panes ([`set_scale_factor`]
+    /// refreshed both): the document the renders read through, and the
+    /// pages each pane's viewport newly needs — the left's empty while
+    /// it does not show previews.
+    ///
+    /// [`set_scale_factor`]: App::set_scale_factor
+    Document {
+        /// The document the renders read through.
+        doc: Arc<crate::core::open::Document>,
+        /// The main pane's newly requested pages, nearest first.
+        main: Vec<usize>,
+        /// The left pane's newly requested pages, nearest first.
+        left: Vec<usize>,
+    },
+    /// The book's main pane (task 185): the pages its viewport newly
+    /// needs. The chapter shown is the state's at arm time (the render
+    /// inputs' one lookup); the book's left pane is the Chapters TOC —
+    /// text, nothing to refresh.
+    Book {
+        /// The main pane's newly requested pages, nearest first.
+        main: Vec<usize>,
+    },
+}
+
+/// What a zoom change refreshes (task 059, 185): the document's main
+/// pane, or — with no document open — the book's. Each carries the
+/// pages the main pane's viewport newly needs at the new scale, and
+/// the offset that puts the kept current page's top in view. The
+/// render inputs beyond them come from the state in one lookup —
+/// [`document`](App::document) for the document's,
+/// [`book_render_context`](App::book_render_context) for the book's.
+pub enum ZoomRefresh {
+    /// The document's main pane: the document the renders read through.
+    Document {
+        /// The document the renders read through.
+        doc: Arc<crate::core::open::Document>,
+        /// The main pane's newly requested pages, nearest first.
+        pages: Vec<usize>,
+        /// The offset that puts the kept current page's top in view.
+        offset: f32,
+    },
+    /// The book's main pane (task 185): the pages it newly needs at
+    /// the new scale — the seam rebuilds the chapter's document there,
+    /// its page count being scale-invariant. The chapter shown is the
+    /// state's at arm time (the render inputs' one lookup).
+    Book {
+        /// The main pane's newly requested pages, nearest first.
+        pages: Vec<usize>,
+        /// The offset that puts the kept current page's top in view.
+        offset: f32,
+    },
+}
+
 /// A page in the main pane: its pixel size for the layout and the search
 /// highlights, and its rendered image once the background render finishes.
 pub struct PageState {
@@ -855,6 +923,7 @@ impl App {
             document: None,
             book: None,
             book_chapter: 0,
+            book_source: None,
             properties: None,
             about_open: false,
             chat: ChatState::default(),
@@ -984,10 +1053,16 @@ impl App {
     /// per-document layouts, and the chat's state survive the reset, the
     /// outgoing file's live layout is recorded under its path, and the
     /// incoming file's stored layout is restored. The book becomes the
-    /// open one, its first chapter is the one shown, and the left pane
-    /// opens in the Chapters mode (task 179). No pages, thumbnails, or
-    /// renders: the book is text.
-    pub fn load_book(&mut self, book: Arc<crate::core::epub::Book>, path: &Path) {
+    /// open one, its first chapter's pages are prepared from `source`
+    /// (task 185 — the seam the main pane renders through), and the left
+    /// pane opens in the Chapters mode (task 179). No thumbnails: the
+    /// book's left pane is the text TOC.
+    pub fn load_book(
+        &mut self,
+        book: Arc<crate::core::epub::Book>,
+        path: &Path,
+        source: Arc<dyn crate::core::pages::PageSource>,
+    ) {
         // The same preservation `load` carries across its reset (task
         // 063, 158, 165): the layouts, the chat settings, the send seam,
         // and the panel's reader-side state; the conversation belongs to
@@ -1016,13 +1091,67 @@ impl App {
 
         self.book = Some(book);
         self.book_chapter = 0;
+        self.book_source = Some(source);
         self.left_mode = LeftMode::Chapters;
+        // The first chapter's pages (task 185): one slot per blitz page
+        // at the viewer's zoom, so the scroll range — and the
+        // placeholder heights — are settled before any render lands.
+        self.prepare_book_pages();
+    }
+
+    /// Prepare one slot per page of the book's current chapter (task
+    /// 185): blitz pages are a fixed [`page_size`][1] each, and the
+    /// chapter's count comes from the seam's lazily-resolved layout —
+    /// the first ask for a chapter is the expensive one (the seam's
+    /// worker resolves it; the count is cached from then on). A chapter
+    /// that will not resolve prepares no slots: the pane stays empty and
+    /// the error is logged, like every other failed open.
+    ///
+    /// [1]: crate::core::pages::page_size
+    fn prepare_book_pages(&mut self) {
+        // Cloned, not borrowed: the resolve below runs while the slots
+        // are rebuilt, and both touch the state.
+        let Some(source) = self.book_source.clone() else {
+            return;
+        };
+        let pages = match source.unit_pages(self.book_chapter) {
+            Ok(pages) => pages,
+            Err(e) => {
+                tracing::error!(chapter = self.book_chapter, %e, "failed to paginate the chapter");
+                self.prepare_pages(&[]);
+                return;
+            }
+        };
+        // The slots' logical sizes: the CSS page geometry times the
+        // viewer's zoom — density-independent, like a document's slots
+        // (`page_sizes`), so a scale-factor change re-rasters without
+        // moving the layout.
+        let size = crate::core::pages::page_size(self.zoom);
+        self.prepare_pages(&vec![size; pages]);
+    }
+
+    /// The book's main-pane render inputs (task 185): the seam, the
+    /// chapter to render, and the render scale — one lookup so the app's
+    /// book render tasks need no second trip into the state. `None`
+    /// while no book is open.
+    pub(crate) fn book_render_context(
+        &self,
+    ) -> Option<(Arc<dyn crate::core::pages::PageSource>, usize, f32)> {
+        let source = Arc::clone(self.book_source.as_ref()?);
+        Some((source, self.book_chapter, self.render_scale(Pane::Main)))
     }
 
     /// Show the book's `chapter` in the main pane (task 179): `true`
     /// when the selection moved — the caller commands the pane to the
-    /// chapter's top — `false` when the index is out of range or the
-    /// chapter was already shown, and nothing changed.
+    /// chapter's top and renders its pages — `false` when the index is
+    /// out of range or the chapter was already shown, and nothing
+    /// changed.
+    ///
+    /// The move re-prepares the pages (task 185): the new chapter's
+    /// blitz pages take the main pane's slots, and the recorded offset
+    /// resets with them — the commanded scroll to the chapter's top is
+    /// where the pane is heading, and an eviction keyed to the old
+    /// chapter's position would drop the pages just rendered.
     pub fn select_chapter(&mut self, chapter: usize) -> bool {
         let Some(book) = &self.book else {
             return false;
@@ -1031,6 +1160,8 @@ impl App {
             return false;
         }
         self.book_chapter = chapter;
+        self.last_main_offset = 0.0;
+        self.prepare_book_pages();
         true
     }
 
@@ -2580,19 +2711,22 @@ impl App {
     /// so the old-scale images and requested set go with the old
     /// geometry — re-requests the renders the pane's viewport names at
     /// the new scale, and returns them with the offset that puts the
-    /// current page's top in view and the document itself, so the
-    /// caller's render task needs no second lookup. Top-aligned, the
-    /// panes' sync convention: a centered offset's confirmation report
-    /// would name the page above and desync the panes (see `center_on`).
-    /// The left pane is untouched — it never zooms.
+    /// current page's top in view and the render inputs the caller's
+    /// task needs (the [`ZoomRefresh`] variant's document or chapter —
+    /// no second lookup). Top-aligned, the panes' sync convention: a
+    /// centered offset's confirmation report would name the page above
+    /// and desync the panes (see `center_on`). The left pane is
+    /// untouched — it never zooms.
     ///
-    /// `None` while no document is loaded, or while the change leaves the
-    /// scale where it is (a step at a clamp, a 100% that is already at
-    /// 100%): nothing changed, nothing to re-render or re-position.
-    pub fn set_zoom(
-        &mut self,
-        change: Zoom,
-    ) -> Option<(Vec<usize>, f32, Arc<crate::core::open::Document>)> {
+    /// A book zooms too (task 185): its slots resize to the new scale
+    /// and the seam rebuilds the chapter's document there — the page
+    /// count being scale-invariant, only the rasters' density moves.
+    ///
+    /// `None` while neither a document nor a book is loaded, or while
+    /// the change leaves the scale where it is (a step at a clamp, a
+    /// 100% that is already at 100%): nothing changed, nothing to
+    /// re-render or re-position.
+    pub fn set_zoom(&mut self, change: Zoom) -> Option<ZoomRefresh> {
         let target = match change {
             Zoom::In => (self.zoom + ZOOM_STEP).min(MAX_ZOOM),
             Zoom::Out => (self.zoom - ZOOM_STEP).max(MIN_ZOOM),
@@ -2601,7 +2735,10 @@ impl App {
         if target == self.zoom {
             return None;
         }
-        let document = self.document()?;
+        // A zoom needs something to re-render: a document or a book.
+        if self.book.is_none() && self.document().is_none() {
+            return None;
+        }
         self.zoom = target;
         // The context menu's position is a content-space pixel point
         // (task 172); a zoom changes the content's geometry, so the
@@ -2609,12 +2746,35 @@ impl App {
         // with the geometry it opened over.
         self.context_menu = None;
         let current = self.current_page;
-        self.prepare_pages(&page_sizes(&document, target));
-        // `prepare_pages` resets the synced page to the first.
+        if let Some(document) = self.document() {
+            self.prepare_pages(&page_sizes(&document, target));
+            // `prepare_pages` resets the synced page to the first.
+            self.current_page = current;
+            let offset = self.page_tops(Pane::Main)[current];
+            let pages = self.request_rendering(Pane::Main, offset, self.viewport(Pane::Main));
+            return Some(ZoomRefresh::Document {
+                doc: document,
+                pages,
+                offset,
+            });
+        }
+        // The book (task 185): the chapter's page count is
+        // scale-invariant, so the re-prepare only resizes the slots.
+        // A chapter that will not paginate (its resolve failed — the
+        // worker may be gone) leaves the pane empty: the zoom still
+        // landed, and the empty pane asks for no renders.
+        self.prepare_book_pages();
+        if self.pages.is_empty() {
+            return Some(ZoomRefresh::Book {
+                pages: Vec::new(),
+                offset: 0.0,
+            });
+        }
+        let current = current.min(self.pages.len() - 1);
         self.current_page = current;
         let offset = self.page_tops(Pane::Main)[current];
         let pages = self.request_rendering(Pane::Main, offset, self.viewport(Pane::Main));
-        Some((pages, offset, document))
+        Some(ZoomRefresh::Book { pages, offset })
     }
 
     /// Apply the window's new scale factor (task 177): the display
@@ -2632,31 +2792,49 @@ impl App {
     ///
     /// `None` when the factor did not move — the window's `Opened` query
     /// and the compositor's first `Rescaled` can both name the factor in
-    /// place — or while no document is loaded. The factor is recorded
-    /// either way: a document that loads later renders at it (`render_scale`).
-    pub fn set_scale_factor(
-        &mut self,
-        factor: f32,
-    ) -> Option<(Arc<crate::core::open::Document>, Vec<usize>, Vec<usize>)> {
+    /// place — or while neither a document nor a book is loaded. The
+    /// factor is recorded either way: a file that loads later renders at
+    /// it (`render_scale`).
+    ///
+    /// What refreshes: the document's two panes ([`DensityRefresh::Document`]),
+    /// or — with no document open — the book's current chapter
+    /// ([`DensityRefresh::Book`], task 185): fresh slots at the new
+    /// density, the synced page kept, the main viewport re-requested.
+    /// The book's left pane is the Chapters TOC — text, nothing to
+    /// re-raster.
+    pub fn set_scale_factor(&mut self, factor: f32) -> Option<DensityRefresh> {
         if factor == self.scale_factor {
             return None;
         }
         self.scale_factor = factor;
+        if let Some(document) = self.document() {
+            return Some(self.refresh_document_density(document));
+        }
+        // No document: the book's main pane, if a book is open.
+        self.book.is_some().then(|| self.refresh_book_density())
+    }
+
+    /// Re-prepare the document's panes at the new density (task 177):
+    /// fresh slots at the same logical sizes drop the old-density images
+    /// and the requested sets, and keep the synced page — the `set_zoom`
+    /// precedent — and re-request both viewports. The left pane
+    /// re-renders only in the previews' mode: in the other modes its
+    /// viewport is in that content's space (see `on_scrolled`).
+    fn refresh_document_density(
+        &mut self,
+        document: Arc<crate::core::open::Document>,
+    ) -> DensityRefresh {
         // `document()` hands out an owned `Arc` clone — the render task
         // holds the other half.
-        let document = self.document()?;
-        // The slots' logical sizes do not change: fresh slots at the same
-        // sizes drop the old-density images and the requested sets, and
-        // keep the synced page — the `set_zoom` precedent.
         let current = self.current_page;
         self.prepare_pages(&page_sizes(&document, self.zoom));
         self.prepare_thumbnails(&page_sizes(&document, THUMBNAIL_SCALE));
         self.current_page = current;
-        let main_pages =
+        let main =
             self.request_rendering(Pane::Main, self.last_main_offset, self.viewport(Pane::Main));
         // The left pane's last-known position: its own reports, or the
         // top while its sync has not reported yet.
-        let left_pages = if self.left_mode == LeftMode::Pages {
+        let left = if self.left_mode == LeftMode::Pages {
             self.request_rendering(
                 Pane::Left,
                 self.left_offset(LeftMode::Pages),
@@ -2665,7 +2843,25 @@ impl App {
         } else {
             Vec::new()
         };
-        Some((document, main_pages, left_pages))
+        DensityRefresh::Document {
+            doc: document,
+            main,
+            left,
+        }
+    }
+
+    /// Re-prepare the book's main pane at the new density (task 185):
+    /// the same shape as the document's main pane — fresh slots at the
+    /// same sizes drop the old-density images and the requested set, and
+    /// keep the synced page. The book's left pane is the Chapters TOC —
+    /// text, nothing to re-raster.
+    fn refresh_book_density(&mut self) -> DensityRefresh {
+        let current = self.current_page;
+        self.prepare_book_pages();
+        self.current_page = current;
+        let main =
+            self.request_rendering(Pane::Main, self.last_main_offset, self.viewport(Pane::Main));
+        DensityRefresh::Book { main }
     }
 
     /// The main pane's text selection (task 169), for the overlay and
@@ -3059,9 +3255,10 @@ pub const EVICTION_BUFFER: usize = 5;
 mod tests {
     use super::super::view::panes_row;
     use super::{
-        App, DEFAULT_ZOOM, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM, PAGE_SPACING, PageStep,
-        Pane, SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SCALE,
-        THUMBNAIL_SPACING, ZOOM_RESET, Zoom, left_width_ratio, parse_jump_page, word_range,
+        App, DEFAULT_ZOOM, DensityRefresh, EVICTION_BUFFER, LeftMode, MAX_ZOOM, MIN_ZOOM,
+        PAGE_SPACING, PageStep, Pane, SearchState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT,
+        THUMBNAIL_SCALE, THUMBNAIL_SPACING, ZOOM_RESET, Zoom, ZoomRefresh, left_width_ratio,
+        parse_jump_page, word_range,
     };
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -5175,7 +5372,11 @@ mod tests {
         let _ = app.on_scrolled(Pane::Main, tops[5], 800.0);
         assert_eq!(app.current_page(), 5);
 
-        let (pages, offset, _) = app.set_zoom(Zoom::Out).expect("the scale moves");
+        let ZoomRefresh::Document { pages, offset, .. } =
+            app.set_zoom(Zoom::Out).expect("the scale moves")
+        else {
+            panic!("a document is loaded: the zoom refreshes it");
+        };
 
         // The main pages are re-prepared at 1.75: the page height
         // scales, the spacing does not, and the offset names the
@@ -5209,7 +5410,11 @@ mod tests {
         // names just the page at the offset — still re-requested, since
         // the re-prepare cleared the requested set.
         let mut app = many_pages_app()?;
-        let (pages, offset, _) = app.set_zoom(Zoom::In).expect("the scale moves");
+        let ZoomRefresh::Document { pages, offset, .. } =
+            app.set_zoom(Zoom::In).expect("the scale moves")
+        else {
+            panic!("a document is loaded: the zoom refreshes it");
+        };
         assert_eq!(offset, 0.0, "the current page is still the first");
         assert_eq!(pages, vec![0, 1, 2], "the first page plus the buffer");
         Ok(())
@@ -5293,9 +5498,16 @@ mod tests {
         let _ = app.on_scrolled(Pane::Main, tops[5], 800.0);
         assert_eq!(app.current_page(), 5);
 
-        let (_, main_pages, left_pages) = app
+        let DensityRefresh::Document {
+            main: main_pages,
+            left: left_pages,
+            ..
+        } = app
             .set_scale_factor(2.0)
-            .expect("the factor moves, the document is loaded");
+            .expect("the factor moves, the document is loaded")
+        else {
+            panic!("a document is loaded: the factor refreshes it");
+        };
 
         assert_eq!(app.scale_factor(), 2.0);
         assert_eq!(
@@ -5327,12 +5539,127 @@ mod tests {
     -> Result<(), crate::core::open::OpenError> {
         let mut app = many_pages_app()?;
         let _ = app.set_left_mode(LeftMode::Bookmarks);
-        let (_, main_pages, left_pages) = app
+        let DensityRefresh::Document {
+            main: main_pages,
+            left: left_pages,
+            ..
+        } = app
             .set_scale_factor(2.0)
-            .expect("the factor moves, the document is loaded");
+            .expect("the factor moves, the document is loaded")
+        else {
+            panic!("a document is loaded: the factor refreshes it");
+        };
         assert!(!main_pages.is_empty(), "the main pane still re-renders");
         assert!(left_pages.is_empty(), "the bookmarks are not previews");
         Ok(())
+    }
+
+    /// An app with the book fixture open (both halves — the text seam
+    /// for the TOC, the render seam for the pages), for the book's
+    /// zoom and density tests.
+    fn book_app() -> App {
+        let path = fixture_path("book.epub");
+        let book = Arc::new(crate::core::epub::open_book(&path).expect("fixture opens"));
+        let source =
+            Arc::new(crate::core::pages::BlitzPageSource::open(&path).expect("fixture opens"));
+        let mut app = App::new();
+        app.load_book(book, &path, source);
+        app
+    }
+
+    /// Task 185: the book's zoom — the chapter's page count is
+    /// scale-invariant, so the re-prepare only resizes the slots: the
+    /// count holds, the slots grow with the zoom, the current page is
+    /// kept, and the viewport is re-requested at the new geometry.
+    #[test]
+    fn set_zoom_with_a_book_resizes_its_slots() {
+        let mut app = book_app();
+        let before = (app.pages()[0].width, app.pages()[0].height);
+        let ZoomRefresh::Book { pages, offset } = app
+            .set_zoom(Zoom::In)
+            .expect("a book is open: the zoom refreshes it")
+        else {
+            panic!("a book is open: the zoom refreshes it");
+        };
+        let after = (app.pages()[0].width, app.pages()[0].height);
+        assert!(
+            after.0 > before.0 && after.1 > before.1,
+            "the slots grow with the zoom"
+        );
+        assert_eq!(app.pages().len(), 1, "the page count is scale-invariant");
+        assert_eq!(offset, 0.0, "the current page is still the first");
+        // The chapter's single page, re-requested: the buffer clamps at
+        // the chapter's end (one page — no neighbours).
+        assert_eq!(pages, vec![0]);
+    }
+
+    /// Task 185: the book's density change — the slots keep their
+    /// logical sizes (the layout does not move, like a document's),
+    /// the synced page survives, and the main pane's pages re-render at
+    /// the new density. The left pane is the TOC: nothing re-rasters.
+    #[test]
+    fn set_scale_factor_with_a_book_rerenders_at_the_same_layout() {
+        let mut app = book_app();
+        let before = (app.pages()[0].width, app.pages()[0].height);
+        let DensityRefresh::Book { main } = app
+            .set_scale_factor(2.0)
+            .expect("the factor moves, the book is open")
+        else {
+            panic!("a book is open: the factor refreshes it");
+        };
+        let after = (app.pages()[0].width, app.pages()[0].height);
+        assert_eq!(
+            after, before,
+            "the slots keep their logical sizes: the layout does not move"
+        );
+        assert_eq!(app.current_page(), 0, "the synced page survives");
+        assert_eq!(
+            main,
+            vec![0],
+            "the chapter's page re-renders at the new density"
+        );
+    }
+
+    /// Task 185: a seam that will not paginate (the worker gone — the
+    /// seam's contract after a panic) still opens the book: the pane
+    /// stays empty — no slots, and a zoom over it asks for no renders.
+    #[test]
+    fn a_book_whose_chapter_will_not_paginate_opens_empty() {
+        // The dead worker: every ask fails the way the seam's does.
+        struct DeadSource;
+        impl crate::core::pages::PageSource for DeadSource {
+            fn unit_count(&self) -> Result<usize, crate::core::pages::PageError> {
+                Err(crate::core::pages::PageError::Worker("gone".into()))
+            }
+            fn unit_pages(&self, _unit: usize) -> Result<usize, crate::core::pages::PageError> {
+                Err(crate::core::pages::PageError::Worker("gone".into()))
+            }
+            fn render_page(
+                &self,
+                _unit: usize,
+                _page: usize,
+                _scale: f32,
+            ) -> Result<crate::core::render::PageImage, crate::core::pages::PageError> {
+                Err(crate::core::pages::PageError::Worker("gone".into()))
+            }
+        }
+
+        let path = fixture_path("book.epub");
+        let book = Arc::new(crate::core::epub::open_book(&path).expect("fixture opens"));
+        let mut app = App::new();
+        app.load_book(book, &path, Arc::new(DeadSource));
+        assert!(app.has_book(), "the book opens regardless of the seam");
+        assert!(
+            app.pages().is_empty(),
+            "a chapter that will not paginate prepares no slots"
+        );
+
+        // The zoom still lands, but the empty pane asks for no renders.
+        let Some(ZoomRefresh::Book { pages, offset }) = app.set_zoom(Zoom::In) else {
+            panic!("a book is open: the zoom refreshes it");
+        };
+        assert!(pages.is_empty(), "the empty pane requests nothing");
+        assert_eq!(offset, 0.0);
     }
 
     #[test]
