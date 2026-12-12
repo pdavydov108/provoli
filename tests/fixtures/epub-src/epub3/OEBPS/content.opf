@@ -15,6 +15,7 @@
     <item id="cover" href="images/cover.png" media-type="image/png" properties="cover-image"/>
   </manifest>
   <spine>
+    <itemref idref="cover"/>
     <itemref idref="ch1"/>
     <itemref idref="ch2"/>
   </spine>

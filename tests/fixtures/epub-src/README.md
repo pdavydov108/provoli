@@ -14,6 +14,11 @@ Both chapters carry character references (`&nbsp;`, `&amp;`,
 `&#8212;`) so the text extraction's entity handling is exercised
 end to end.
 
+`book.epub` additionally references its cover image (`images/cover.png`)
+from the spine, ahead of both chapters, so the media-type filter that
+skips non-XHTML spine items is exercised end to end — the book still
+yields exactly two chapters and the TOC indices still line up.
+
 ## Rebuilding
 
 From this directory, with the `zip` CLI (the EPUB spec requires the

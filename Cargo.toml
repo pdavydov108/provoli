@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.9.16"
+version = "0.9.17"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb control-field limit (task 139);
 # packaging/control's short `Description:` mirrors it by hand —
@@ -78,8 +78,10 @@ rbook = "0.7.13"
 # The XHTML tokenizer behind the epub module's text extraction (task
 # 178): the event reader walks chapter markup, and character
 # references (&nbsp;, &#8212;) arrive as separate events we resolve
-# here. Already in the tree at this version via rbook — the direct
-# dep adds no package to the lockfile; logged in memory/decisions.md.
+# here. Already in the tree at this version via office_oxide (a
+# pdf_oxide dep) — rbook, added by the same change, wants the same
+# 0.42, so the direct dep adds no package to the lockfile; logged in
+# memory/decisions.md.
 quick-xml = "0.42"
 noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
 # Direct dep for the `#[derive(Serialize, Deserialize)]` on the layout

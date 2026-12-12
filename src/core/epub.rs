@@ -562,6 +562,22 @@ mod tests {
     }
 
     #[test]
+    fn open_book_skips_non_xhtml_spine_items() {
+        // book.epub's spine references its cover image ahead of both
+        // chapters: the media-type filter must drop it, leaving exactly
+        // the two XHTML chapters — and the TOC's indices must still
+        // point at them.
+        let book = open_book(&fixture("book.epub")).expect("fixture opens");
+        let chapters = book.chapters();
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].title(), Some("Chapter 1"));
+        assert_eq!(chapters[1].title(), Some("Chapter 2"));
+        let toc = book.toc();
+        assert_eq!(toc[0].chapter(), Some(0));
+        assert_eq!(toc[1].chapter(), Some(1));
+    }
+
+    #[test]
     fn open_book_reads_toc_from_the_nav_document() {
         let book = open_book(&fixture("book.epub")).expect("fixture opens");
         let toc = book.toc();
