@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.9.18"
+version = "0.9.19"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb control-field limit (task 139);
 # packaging/control's short `Description:` mirrors it by hand —
@@ -87,28 +87,14 @@ noyalib = { version = "0.0.64", features = ["compat-serde-yaml"] }
 # Direct dep for the `#[derive(Serialize, Deserialize)]` on the layout
 # state (task 062): already in the tree via noyalib — no new crates.
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
-# The headless `Simulator` the UI tests drive (task 101): the iced
-# fork's own test crate, sourced from the same vendored iced submodule
-# libcosmic builds against — so the whole graph shares one iced_core
-# and the simulator's types match the app's. Bumping the platform is
-# a single submodule update: the iced rev is pinned by libcosmic's own
-# gitlink, so there is nothing to keep in lockstep here.
-iced_test = { path = "vendor/libcosmic/iced/test" }
-# Block on the LLM seam's futures in unit tests (task 157): already
-# in the tree via libcosmic/iced and async-openai (futures-executor
-# is compiled through it) — no new crates, the task 062 `serde`
-# precedent.
-futures = "0.3"
-# --- task 180: the blitz rendering spike (dev-only) -------------------
-# The EPUB rendering candidate (M26 go/no-go): blitz parses and lays
-# out XHTML chapters, anyrender_vello_cpu rasterizes them to RGBA on
-# the CPU. Everything pins `=0.3.0-beta.7` — plain resolution picks
-# the 0.2.x stable line, and the 0.3 members version-lock each other
-# exactly. Dev-only: nothing in src/ touches the stack, so the app
-# binary is unchanged; a go decision moves these to [dependencies].
-# Full rationale in memory/decisions.md (task 180 addendum).
+# --- task 184 (M26): the blitz rendering stack, shipped --------------
+# The EPUB rendering path (task 180's GO): blitz parses and lays out
+# XHTML chapters, anyrender_vello_cpu rasterizes them to RGBA on the
+# CPU. Everything pins `=0.3.0-beta.7` — plain resolution picks the
+# 0.2.x stable line, and the 0.3 members version-lock each other
+# exactly. Promoted from [dev-dependencies] at M26 landing (task 184,
+# logged in memory/decisions.md before this edit); the MSRV floor 1.96
+# and the binary-size class the stack links in are recorded there.
 blitz-html = "=0.3.0-beta.7"
 # The document itself. Defaults trimmed to the headless-raster set:
 # svg (inline figures), woff (@font-face woff/woff2), system-fonts
@@ -138,6 +124,20 @@ peniko = "0.6"
 # xkbcommon precedent). fontique is already in the tree via parley —
 # the direct dep adds no package, only the feature.
 fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
+
+[dev-dependencies]
+# The headless `Simulator` the UI tests drive (task 101): the iced
+# fork's own test crate, sourced from the same vendored iced submodule
+# libcosmic builds against — so the whole graph shares one iced_core
+# and the simulator's types match the app's. Bumping the platform is
+# a single submodule update: the iced rev is pinned by libcosmic's own
+# gitlink, so there is nothing to keep in lockstep here.
+iced_test = { path = "vendor/libcosmic/iced/test" }
+# Block on the LLM seam's futures in unit tests (task 157): already
+# in the tree via libcosmic/iced and async-openai (futures-executor
+# is compiled through it) — no new crates, the task 062 `serde`
+# precedent.
+futures = "0.3"
 # PNG output for the fidelity check: already in the lockfile at 0.25.
 # `default-features = false` — the defaults pull `avif` (rav1e, a
 # heavy AV1 encoder the old tree never compiled); the png format is

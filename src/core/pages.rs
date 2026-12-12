@@ -1,0 +1,885 @@
+//! The rendered-page seam (task 184, M26): format-agnostic page sources —
+//! a PDF or an EPUB book in, RGBA page images out.
+//!
+//! [`PageSource`] addresses pages by *unit* — a PDF's page, an EPUB's
+//! spine chapter — so a viewer can lay out its scroll range without
+//! resolving anything expensive; the costly work (blitz parse+resolve
+//! for a chapter, then rasterization) happens per page. The EPUB side
+//! runs that work on one dedicated worker thread per book: a blitz
+//! document is not `Send` (blitz stores trait objects without thread
+//! bounds), so [`BlitzPageSource`] feeds the worker jobs over a channel
+//! and blocks for the answer — the same blocking shape as the PDF path
+//! inside the app's render task, which carries it off the UI thread.
+//!
+//! The EPUB pipeline is task 180's spike shape, promoted to core: a
+//! chapter's blitz document is parsed and resolved once per scale, then
+//! each page is painted by scrolling the viewport to its slice and
+//! rasterizing that viewport-sized buffer with vello_cpu. The spike
+//! example keeps its benchmark harness and imports this module's
+//! [`ZipNet`] and the shared spine walk ([`epub::xhtml_chapters`]) rather
+//! than carrying copies.
+//!
+//! The blitz/anyrender/peniko/fontique stack lives here and nowhere else
+//! (the task 184 entry in `memory/decisions.md`): the seam's own API —
+//! [`PageSource`], [`PageError`], [`PageImage`] — carries no blitz type.
+//! The one bounded exception is [`ZipNet`], whose constructor takes an
+//! `rbook::Epub`: the example's harness builds one directly, while app
+//! code goes through [`BlitzPageSource::open`] and never sees it.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
+use anyrender_vello_cpu::VelloCpuImageRenderer;
+use blitz_dom::{DocumentConfig, Point, util::Color};
+use blitz_html::HtmlDocument;
+use blitz_paint::paint_scene;
+use blitz_traits::{
+    net::{Bytes, NetHandler, NetProvider, Request},
+    shell::{ColorScheme, Viewport},
+};
+use peniko::{
+    Fill,
+    kurbo::{Affine, Rect},
+};
+use rbook::Epub;
+
+use super::epub::{self, EpubError, SpineSource};
+use super::open::OpenError;
+use super::render::{self, PageImage, RenderError};
+
+/// The page width in CSS px a blitz page is laid out at — the spike's
+/// page geometry (task 180). Device pixels are `width * scale`; the
+/// constant is the seam's, a viewer needing the size before rendering
+/// (placeholders) reads it here or via [`page_size`].
+pub const PAGE_WIDTH_CSS: u32 = 800;
+
+/// The page height in CSS px — A4-like, the spike's default. One page is
+/// one slice of this height; the chapter's slice count comes from its
+/// final layout.
+pub const PAGE_HEIGHT_CSS: u32 = 1131;
+
+/// Every resource URL is resolved against this fake origin; the path
+/// below it is the zip entry the [`ZipNet`] provider serves.
+pub const BASE_URL: &str = "https://book.local";
+
+/// Resolve rounds per chapter. Each round ingests one wave of fetched
+/// resources (stylesheet → @import → @font-face chains need a few); the
+/// loop normally exits after the fetch count stops growing. The spike's
+/// bound (task 180), shared with its example harness.
+pub const RESOLVE_CAP: usize = 16;
+
+/// The scale [`BlitzPageSource::unit_pages`] resolves a chapter at when
+/// nothing has resolved it yet: the app's main-pane zoom default (task
+/// 059), so the common path resolves once and the render reuses it.
+/// Page counts are layout-derived — CSS px over CSS px — the same at
+/// every scale, and cached once known whichever scale produced them.
+const DEFAULT_SCALE: f32 = 2.0;
+
+/// Error from a [`PageSource`]: the document failing to open or be
+/// inspected, an index outside the source's range, a page failing to
+/// render, or the book's render worker being gone.
+#[derive(Debug)]
+pub enum PageError {
+    /// A PDF document failed to open or be inspected.
+    Open(OpenError),
+    /// An EPUB container failed to open or its spine could not be read.
+    Epub(EpubError),
+    /// A unit or page index is outside the source's range; `what` names
+    /// which ("unit" or "page").
+    OutOfRange {
+        /// Which index ran out of range.
+        what: &'static str,
+        /// The index asked for.
+        index: usize,
+        /// How many of those the source has.
+        count: usize,
+    },
+    /// A PDF page failed to render.
+    Render(RenderError),
+    /// The book's render worker could not be spawned, or ended — it
+    /// panics take the thread with them, so the book must be reopened.
+    Worker(String),
+}
+
+impl From<OpenError> for PageError {
+    fn from(inner: OpenError) -> Self {
+        PageError::Open(inner)
+    }
+}
+
+impl From<EpubError> for PageError {
+    fn from(inner: EpubError) -> Self {
+        PageError::Epub(inner)
+    }
+}
+
+impl From<RenderError> for PageError {
+    fn from(inner: RenderError) -> Self {
+        PageError::Render(inner)
+    }
+}
+
+impl fmt::Display for PageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PageError::Open(e) => write!(f, "{e}"),
+            PageError::Epub(e) => write!(f, "{e}"),
+            PageError::OutOfRange { what, index, count } => {
+                write!(f, "no {what} {index}: the source has {count}")
+            }
+            PageError::Render(e) => write!(f, "{e}"),
+            PageError::Worker(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            PageError::Open(e) => Some(e),
+            PageError::Epub(e) => Some(e),
+            PageError::OutOfRange { .. } => None,
+            PageError::Render(e) => Some(e),
+            PageError::Worker(_) => None,
+        }
+    }
+}
+
+/// A format-agnostic source of rendered pages (task 184, M26): pages are
+/// addressed by unit — cheap counts up front, expensive work per page.
+///
+/// The `Send + Sync` bound is the seam's threading contract: the app's
+/// background render task (task 056's shape) clones the source into
+/// futures that run off the UI thread, and a core test pins it by
+/// rendering from a spawned thread. [`BlitzPageSource`] satisfies the
+/// bound through its worker feeder — the blitz documents themselves, not
+/// being `Send`, never cross threads.
+pub trait PageSource: Send + Sync {
+    /// How many units the document has: PDF pages, EPUB chapters. Cheap
+    /// by design — a PDF's page count, an EPUB's spine walk — so a
+    /// viewer can size its scroll range before touching anything costly.
+    fn unit_count(&self) -> Result<usize, PageError>;
+
+    /// How many rendered pages unit `unit` slices into. A PDF unit is
+    /// one page; an EPUB chapter's count comes from its blitz layout,
+    /// resolved lazily on first ask — and cached once known, layout-
+    /// derived and the same at every scale, so later asks never
+    /// re-resolve.
+    fn unit_pages(&self, unit: usize) -> Result<usize, PageError>;
+
+    /// Render page `page` of unit `unit` at `scale` into an RGBA image.
+    ///
+    /// `scale` is the device-pixel multiplier: a PDF's scale quantizes to
+    /// whole dpi (`render` module's convention), a blitz page rasterizes
+    /// its `PAGE_WIDTH_CSS x PAGE_HEIGHT_CSS` layout at `scale x`. The
+    /// contract: a positive zoom factor — the caller passes its clamped
+    /// viewer zoom; the seam does not police the range.
+    fn render_page(&self, unit: usize, page: usize, scale: f32) -> Result<PageImage, PageError>;
+}
+
+/// The device-pixel size of a blitz page at `scale`: the CSS layout
+/// (`PAGE_WIDTH_CSS x PAGE_HEIGHT_CSS`) times the scale — the spike's
+/// viewport convention (task 180). A viewer sizing placeholders before a
+/// render reads the geometry here, as the PDF side does via
+/// [`render::rendered_size`]. The contract: `scale` is a positive zoom
+/// factor — the caller passes its clamped viewer zoom (the app's is, task
+/// 059); a zero or negative scale would size an empty page.
+pub fn page_size(scale: f32) -> (u32, u32) {
+    (
+        (PAGE_WIDTH_CSS as f32 * scale) as u32,
+        (PAGE_HEIGHT_CSS as f32 * scale) as u32,
+    )
+}
+
+// --- the PDF side ---
+
+/// A [`PageSource`] over an opened PDF: one unit per page, one rendered
+/// page per unit. A thin wrapper over [`render::render_page`] — the PDF
+/// path itself is unchanged (task 184).
+pub struct PdfPageSource {
+    doc: super::open::Document,
+}
+
+impl PdfPageSource {
+    /// Wraps an opened PDF document as a page source.
+    pub fn new(doc: super::open::Document) -> Self {
+        Self { doc }
+    }
+}
+
+impl PageSource for PdfPageSource {
+    fn unit_count(&self) -> Result<usize, PageError> {
+        Ok(self.doc.page_count()?)
+    }
+
+    fn unit_pages(&self, unit: usize) -> Result<usize, PageError> {
+        let count = self.unit_count()?;
+        if unit < count {
+            Ok(1)
+        } else {
+            Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count,
+            })
+        }
+    }
+
+    fn render_page(&self, unit: usize, page: usize, scale: f32) -> Result<PageImage, PageError> {
+        self.unit_pages(unit)?;
+        if page != 0 {
+            return Err(PageError::OutOfRange {
+                what: "page",
+                index: page,
+                count: 1,
+            });
+        }
+        Ok(render::render_page(&self.doc, unit, scale)?)
+    }
+}
+
+// --- the EPUB side: task 180's spike pipeline, on a worker thread ---
+
+/// A request to the book's render worker, and where the answer goes.
+/// Jobs carry only owned, sendable data — the worker's blitz documents
+/// stay on their thread.
+enum Job {
+    /// How many pages unit `unit` slices into.
+    Pages {
+        /// The chapter to count.
+        unit: usize,
+        /// Where the count goes.
+        reply: Sender<Result<usize, PageError>>,
+    },
+    /// Render page `page` of unit `unit` at `scale`.
+    Render {
+        /// The chapter to paint.
+        unit: usize,
+        /// The page within the chapter.
+        page: usize,
+        /// The device-pixel multiplier.
+        scale: f32,
+        /// Where the image goes.
+        reply: Sender<Result<PageImage, PageError>>,
+    },
+}
+
+/// The error for a job that never reached the worker, or came back empty
+/// because the worker panicked on it or an earlier one.
+fn worker_gone() -> PageError {
+    PageError::Worker("the book's render worker ended — reopen the book".to_string())
+}
+
+/// A [`PageSource`] over an EPUB book: one unit per spine chapter, each
+/// chapter sliced into viewport-sized pages by the blitz pipeline task
+/// 180's spike proved — parse, resolve, then paint each page by scrolling
+/// the viewport to its slice and rasterizing that buffer.
+///
+/// The pipeline runs on one worker thread per book, which owns the blitz
+/// documents (they are not `Send` — blitz stores trait objects without
+/// thread bounds) and serializes the chapters' resolves and renders; this
+/// struct is the thread's job feeder, `Send + Sync` through the channel.
+/// Chapters resolve lazily: [`BlitzPageSource::open`] walks the spine
+/// (cheap), and a chapter's document is parsed and resolved on first
+/// touch at the requested scale — a scale change rebuilds it, the
+/// viewport being parse-time state.
+///
+/// The worker ends when the last clone of the source drops; a panicked
+/// job ends it for good — later calls fail with [`PageError::Worker`],
+/// and reopening the book starts a fresh worker.
+pub struct BlitzPageSource {
+    /// The worker's job feeder. `Sender<Job>` is `Send + Sync` — the
+    /// jobs carry only owned, sendable data — which is what lets the
+    /// source satisfy the trait's bound.
+    tx: Sender<Job>,
+    /// The spine's chapter count, kept here so `unit_count` never
+    /// round-trips the worker.
+    units: usize,
+}
+
+impl BlitzPageSource {
+    /// Opens the EPUB at `path` and walks its spine — the cheap part; no
+    /// chapter is resolved until asked (task 184's unit scoping). The
+    /// book's render worker thread starts here and ends when the last
+    /// clone of the source drops.
+    pub fn open(path: &Path) -> Result<Self, PageError> {
+        let epub = Epub::open(path).map_err(EpubError::from)?;
+        let sources = epub::xhtml_chapters(&epub)?;
+        let units = sources.len();
+        let (tx, rx) = channel::<Job>();
+        // The worker builds its own state: `WorkerState`'s type carries
+        // the blitz documents, which are not `Send`, so only the owned,
+        // sendable pieces cross into the thread — the documents are
+        // born here and never leave.
+        std::thread::Builder::new()
+            .name("book-render".to_string())
+            .spawn(move || {
+                let state = WorkerState::new(Arc::new(ZipNet::new(epub)), sources);
+                worker_loop(state, rx)
+            })
+            .map_err(|e| PageError::Worker(format!("could not spawn the render worker: {e}")))?;
+        Ok(Self { tx, units })
+    }
+}
+
+/// Waits for a job's reply: the transport error (the worker dying
+/// mid-job) and the job's own error both surface as the seam's.
+fn await_reply<T>(answer: Receiver<Result<T, PageError>>) -> Result<T, PageError> {
+    match answer.recv() {
+        Ok(result) => result,
+        Err(_) => Err(worker_gone()),
+    }
+}
+
+impl PageSource for BlitzPageSource {
+    fn unit_count(&self) -> Result<usize, PageError> {
+        Ok(self.units)
+    }
+
+    fn unit_pages(&self, unit: usize) -> Result<usize, PageError> {
+        let (reply, answer) = channel();
+        self.tx
+            .send(Job::Pages { unit, reply })
+            .map_err(|_| worker_gone())?;
+        await_reply(answer)
+    }
+
+    fn render_page(&self, unit: usize, page: usize, scale: f32) -> Result<PageImage, PageError> {
+        let (reply, answer) = channel();
+        self.tx
+            .send(Job::Render {
+                unit,
+                page,
+                scale,
+                reply,
+            })
+            .map_err(|_| worker_gone())?;
+        await_reply(answer)
+    }
+}
+
+/// One chapter's resolved blitz document, at the scale its viewport was
+/// built at. The viewport is parse-time state, so a render at a
+/// different scale rebuilds it (task 184's decision).
+struct ResolvedDoc {
+    scale: f32,
+    doc: HtmlDocument,
+}
+
+/// The book's resolved state, living on the render worker thread: the
+/// resource provider, the spine, and each chapter's cached page count
+/// and resolved document.
+struct WorkerState {
+    net: Arc<ZipNet>,
+    /// The spine's XHTML documents, in spine order — the shared walk
+    /// ([`epub::xhtml_chapters`]), the same one the book view's chapters
+    /// come from.
+    sources: Vec<SpineSource>,
+    /// Page counts, keyed by unit — cached once known, layout-derived
+    /// and the same at every scale.
+    pages: HashMap<usize, usize>,
+    /// Resolved documents, keyed by unit — at the last resolved scale.
+    resolved: HashMap<usize, ResolvedDoc>,
+}
+
+impl WorkerState {
+    fn new(net: Arc<ZipNet>, sources: Vec<SpineSource>) -> Self {
+        Self {
+            net,
+            sources,
+            pages: HashMap::new(),
+            resolved: HashMap::new(),
+        }
+    }
+
+    fn check_unit(&self, unit: usize) -> Result<(), PageError> {
+        if unit < self.sources.len() {
+            Ok(())
+        } else {
+            Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            })
+        }
+    }
+
+    /// The chapter's page count: cached once any resolve has produced
+    /// it — layout-derived, the same at every scale — else resolved at
+    /// `scale` now.
+    fn pages_for(&mut self, unit: usize, scale: f32) -> Result<usize, PageError> {
+        if let Some(pages) = self.pages.get(&unit) {
+            return Ok(*pages);
+        }
+        self.check_unit(unit)?;
+        let (pages, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
+        self.pages.insert(unit, pages);
+        self.resolved.insert(unit, ResolvedDoc { scale, doc });
+        Ok(pages)
+    }
+
+    /// Resolves unit `unit` at `scale` if its document is not cached
+    /// there, checks `page` against the chapter's page count, and
+    /// paints: scroll the document to the page's slice and rasterize the
+    /// viewport-sized buffer — the spike's one-shot shape (180).
+    fn render_page(
+        &mut self,
+        unit: usize,
+        page: usize,
+        scale: f32,
+    ) -> Result<PageImage, PageError> {
+        self.check_unit(unit)?;
+        let fresh = self
+            .resolved
+            .get(&unit)
+            .is_some_and(|resolved| resolved.scale == scale);
+        if !fresh {
+            // A scale change rebuilds the document; the page count
+            // rides along with the resolve.
+            let (pages, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
+            self.pages.insert(unit, pages);
+            self.resolved.insert(unit, ResolvedDoc { scale, doc });
+        }
+        let pages = self
+            .pages
+            .get(&unit)
+            .copied()
+            .ok_or(PageError::OutOfRange {
+                // The resolve above records the count with the document, so
+                // this cannot happen; the fallback pins the invariant rather
+                // than panicking.
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            })?;
+        if page >= pages {
+            return Err(PageError::OutOfRange {
+                what: "page",
+                index: page,
+                count: pages,
+            });
+        }
+        let Some(resolved) = self.resolved.get_mut(&unit) else {
+            // Same invariant as the count above: painted only after a
+            // resolve recorded it.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            });
+        };
+        Ok(paint_page(&mut resolved.doc, page, scale))
+    }
+}
+
+/// Paints one page of a resolved document: scroll the viewport to the
+/// page's slice and rasterize that viewport-sized buffer over white —
+/// the spike's one-shot shape (180), on the worker thread.
+fn paint_page(doc: &mut HtmlDocument, page: usize, scale: f32) -> PageImage {
+    let (width, height) = page_size(scale);
+    doc.set_viewport_scroll(Point {
+        x: 0.0,
+        y: page as f64 * PAGE_HEIGHT_CSS as f64,
+    });
+    let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| {
+            scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                Color::WHITE,
+                None,
+                &Rect::new(0.0, 0.0, width as f64, height as f64),
+                AntiAliasing::Enabled,
+            );
+            paint_scene(scene, doc, scale as f64, width, height, 0, 0);
+        },
+        width,
+        height,
+    );
+    PageImage {
+        width,
+        height,
+        rgba: buffer,
+    }
+}
+
+/// The render worker's loop: serve jobs until the last sender drops —
+/// every [`BlitzPageSource`] clone gone, the book closed. A job that
+/// panics ends the thread the same way: later jobs then fail with
+/// [`PageError::Worker`], and reopening the book starts a fresh worker.
+/// All blitz documents live and die here; they are not `Send`, which is
+/// why they never cross this thread (task 184's threading decision).
+fn worker_loop(mut state: WorkerState, rx: Receiver<Job>) {
+    while let Ok(job) = rx.recv() {
+        match job {
+            Job::Pages { unit, reply } => {
+                let _ = reply.send(state.pages_for(unit, DEFAULT_SCALE));
+            }
+            Job::Render {
+                unit,
+                page,
+                scale,
+                reply,
+            } => {
+                let _ = reply.send(state.render_page(unit, page, scale));
+            }
+        }
+    }
+}
+
+/// Parses and resolves one chapter at `scale`: the viewport is set at
+/// parse time (it is parse-time state), the resolve loop ingests fetched
+/// resources until nothing new arrives, and the page count comes from the
+/// final layout height. Returns the page count and the document — the
+/// caller caches the count beside the document, so it outlives a rebuild
+/// at another scale. The shape task 180's spike measured, kept verbatim —
+/// the blitz API is beta (`=0.3.0-beta.7`), and the spike example is its
+/// smoke test.
+fn resolve_chapter(net: &Arc<ZipNet>, source: &SpineSource, scale: f32) -> (usize, HtmlDocument) {
+    let (width, height) = page_size(scale);
+    let mut doc = HtmlDocument::from_xml(
+        source.xhtml(),
+        DocumentConfig {
+            base_url: Some(format!("{BASE_URL}/{}", source.href())),
+            net_provider: Some(Arc::clone(net) as Arc<dyn NetProvider>),
+            viewport: Some(Viewport::new(width, height, scale, ColorScheme::Light)),
+            ..Default::default()
+        },
+    );
+    // One resolve ingests the previous wave of fetches and may trigger the
+    // next; stop once nothing new arrives and nothing critical is pending.
+    let mut seen_fetches = usize::MAX;
+    for _ in 0..RESOLVE_CAP {
+        doc.resolve_at_time_origin();
+        let fetches = net.stats().0;
+        if fetches == seen_fetches && !doc.has_pending_critical_resources() {
+            break;
+        }
+        seen_fetches = fetches;
+    }
+    let content_height = doc.root_element().final_layout().size.height;
+    let pages = ((content_height / PAGE_HEIGHT_CSS as f32).ceil() as usize).max(1);
+    // The count travels back to the caller, which caches it beside the
+    // document — it outlives a rebuild at another scale.
+    (pages, doc)
+}
+
+// --- the book's own resources, served to blitz ---
+
+/// A [`NetProvider`] backed by the EPUB zip: every fetch (images, linked
+/// CSS, `@font-face` fonts) is a synchronous zip read answered straight
+/// to the handler — blitz-dom ingests it on the next resolve, so no
+/// async runtime is involved. Fetch counts double as the resolve loop's
+/// "is anything still arriving" signal; misses are reported per book,
+/// since a miss is a resource the book expected and the zip did not
+/// have.
+///
+/// The spike's resource provider (task 180), moved to core with the
+/// pipeline (task 184): [`BlitzPageSource`] builds one per book, and the
+/// spike example imports this rather than carrying a copy. The stats
+/// (`stats`, `sample_misses`) serve that fidelity report.
+pub struct ZipNet {
+    epub: Mutex<Epub>,
+    fetches: AtomicUsize,
+    hits: AtomicUsize,
+    misses: AtomicUsize,
+    missed_urls: Mutex<Vec<String>>,
+}
+
+impl ZipNet {
+    /// Wraps an opened EPUB as the resource provider for its chapters.
+    /// The app reaches this through [`BlitzPageSource::open`]; the spike
+    /// example builds one directly around its own spine walk.
+    pub fn new(epub: Epub) -> Self {
+        ZipNet {
+            epub: Mutex::new(epub),
+            fetches: AtomicUsize::new(0),
+            hits: AtomicUsize::new(0),
+            misses: AtomicUsize::new(0),
+            missed_urls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// (fetches, hits, misses) so far — the resolve loop's "is anything
+    /// still arriving" signal and the fidelity report's counts.
+    pub fn stats(&self) -> (usize, usize, usize) {
+        (
+            self.fetches.load(Ordering::Relaxed),
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Up to three missed URLs with their errors — a miss is a resource
+    /// the book expected and the zip did not have.
+    pub fn sample_misses(&self) -> Vec<String> {
+        // A poisoned lock means an earlier fetch panicked; the list is
+        // report-only, so an empty sample beats failing the report.
+        self.missed_urls
+            .lock()
+            .map(|urls| urls.iter().take(3).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Reads one zip entry for a resolved resource URL. Blitz resolves
+    /// every URL container-absolute (the base url is the chapter's own
+    /// manifest href), while rbook resolves bare paths OPF-relative — so
+    /// the same entry is addressable in three forms and the first hit
+    /// wins: the URL path as-is, the same without its leading slash, and
+    /// the package directory's prefix stripped (the OPF-relative form).
+    fn read_entry(&self, url_path: &str) -> Result<Vec<u8>, String> {
+        // A poisoned lock means a fetch panicked earlier; the archive
+        // itself is fine to keep.
+        let epub = self.epub.lock().unwrap_or_else(|e| e.into_inner());
+        let bare = url_path.trim_start_matches('/');
+        let package_dir = epub.package().directory().decode().to_string();
+        let opf_relative = bare.strip_prefix(package_dir.as_str()).map(str::to_string);
+        let mut candidates = vec![url_path.to_string(), bare.to_string()];
+        candidates.extend(opf_relative);
+        let mut last_error = None;
+        for candidate in candidates {
+            match epub.read_resource_bytes(candidate.as_str()) {
+                Ok(bytes) => return Ok(bytes),
+                Err(err) => last_error = Some(err.to_string()),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| "empty candidate list".to_string()))
+    }
+}
+
+impl NetProvider for ZipNet {
+    fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+        self.fetches.fetch_add(1, Ordering::Relaxed);
+        let url = request.url.to_string();
+        match self.read_entry(request.url.path()) {
+            Ok(bytes) => {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                handler.bytes(url, Bytes::from(bytes));
+            }
+            Err(err) => {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut missed) = self.missed_urls.lock()
+                    && missed.len() < 8
+                {
+                    missed.push(format!("{url}: {err}"));
+                }
+                handler.error(url, err);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::core::epub::open_book;
+    use crate::core::fixtures_dir;
+    use crate::core::open::open_document;
+    use blitz_traits::net::{NetHandler, Request, Url};
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        fixtures_dir().join(name)
+    }
+
+    /// FNV-1a over the page's pixels: the signature the render tests pin.
+    /// A renderer or dependency change that moves a pixel moves this —
+    /// the update is then deliberate, recorded in the task's Notes.
+    fn checksum(image: &PageImage) -> u64 {
+        image.rgba.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+
+    // --- the seam's threading contract ---
+
+    #[test]
+    fn page_sources_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<PdfPageSource>();
+        assert_send_sync::<BlitzPageSource>();
+    }
+
+    #[test]
+    fn renders_from_a_spawned_thread() {
+        let doc = open_document(&fixture("sample.pdf")).expect("fixture opens");
+        let source = Arc::new(PdfPageSource::new(doc));
+        let rendered = std::thread::spawn(move || {
+            let source = &*source;
+            let count = source.unit_count().expect("unit count");
+            let image = source.render_page(0, 0, 1.0).expect("page renders");
+            (count, image.width, image.height)
+        })
+        .join()
+        .expect("the render thread joins");
+        assert!(rendered.0 >= 1);
+        assert_eq!((rendered.1, rendered.2), (612, 792));
+    }
+
+    // --- the PDF side ---
+
+    #[test]
+    fn pdf_source_matches_the_document_page_count() {
+        let doc = open_document(&fixture("sample.pdf")).expect("fixture opens");
+        let expected = doc.page_count().expect("page count");
+        let source = PdfPageSource::new(doc);
+        assert_eq!(source.unit_count().expect("unit count"), expected);
+        assert_eq!(source.unit_pages(0).expect("unit pages"), 1);
+        assert!(source.unit_pages(expected).is_err());
+        assert!(source.render_page(expected, 0, 1.0).is_err());
+    }
+
+    #[test]
+    fn pdf_page_renders_with_a_stable_signature() {
+        let doc = open_document(&fixture("sample.pdf")).expect("fixture opens");
+        let source = PdfPageSource::new(doc);
+        let image = source.render_page(0, 0, 1.0).expect("page renders");
+        assert_eq!((image.width, image.height), (612, 792));
+        assert_eq!(checksum(&image), PDF_PAGE0_SIGNATURE);
+    }
+
+    // --- the EPUB side ---
+
+    #[test]
+    fn blitz_source_counts_chapters_like_the_book_seam() {
+        let source = BlitzPageSource::open(&fixture("book.epub")).expect("book opens");
+        let book = open_book(&fixture("book.epub")).expect("book reads");
+        let count = source.unit_count().expect("unit count");
+        assert!(count >= 1);
+        assert_eq!(count, book.chapters().len());
+    }
+
+    #[test]
+    fn blitz_chapter_slices_into_pages_and_renders() {
+        let source = Arc::new(BlitzPageSource::open(&fixture("book.epub")).expect("book opens"));
+        // Render through the source from a spawned thread: the worker
+        // handoff is part of the seam (task 184), not a UI detail.
+        let worker_source = Arc::clone(&source);
+        let (pages, size, signature) = std::thread::spawn(move || {
+            let source = &*worker_source;
+            let pages = source.unit_pages(0).expect("unit pages");
+            let image = source
+                .render_page(0, 0, DEFAULT_SCALE)
+                .expect("page renders");
+            (pages, (image.width, image.height), checksum(&image))
+        })
+        .join()
+        .expect("the render thread joins");
+        assert!(pages >= 1);
+        assert_eq!(page_size(DEFAULT_SCALE), size);
+        assert_eq!(signature, BLITZ_PAGE0_SIGNATURE);
+        // The page count is cached once known: the main thread's ask
+        // returns it without a re-resolve.
+        assert_eq!(source.unit_pages(0).expect("unit pages again"), pages);
+        if pages > 1 {
+            let second = source
+                .render_page(0, 1, DEFAULT_SCALE)
+                .expect("page 1 renders");
+            assert_eq!((second.width, second.height), size);
+        }
+        assert!(source.render_page(0, pages, DEFAULT_SCALE).is_err());
+    }
+
+    #[test]
+    fn blitz_render_at_a_new_scale_rebuilds_the_chapter() {
+        let source = BlitzPageSource::open(&fixture("book.epub")).expect("book opens");
+        let small = source.render_page(0, 0, 1.0).expect("page renders");
+        assert_eq!(page_size(1.0), (small.width, small.height));
+        // The page count survives the scale change: cached once known,
+        // no re-resolve behind it.
+        let pages = source.unit_pages(0).expect("unit pages");
+        assert!(pages >= 1);
+        // A different scale rebuilds the document (the viewport is
+        // parse-time state) — same chapter, doubled pixels.
+        let doubled = source.render_page(0, 0, 2.0).expect("page renders");
+        assert_eq!(page_size(2.0), (doubled.width, doubled.height));
+        assert_eq!(source.unit_pages(0).expect("unit pages after"), pages);
+        let count = source.unit_count().expect("unit count");
+        assert!(source.unit_pages(count).is_err());
+    }
+
+    // --- the resource provider ---
+
+    /// What a fetch's handler received — the test's eyes on the
+    /// provider's answer.
+    #[derive(Default)]
+    struct Recording {
+        bytes: Mutex<Option<(String, usize)>>,
+        error: Mutex<Option<String>>,
+    }
+
+    impl Recording {
+        fn bytes(&self) -> Option<(String, usize)> {
+            self.bytes.lock().unwrap().clone()
+        }
+        fn error(&self) -> Option<String> {
+            self.error.lock().unwrap().clone()
+        }
+    }
+
+    struct RecordingHandler(Arc<Recording>);
+
+    impl NetHandler for RecordingHandler {
+        fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+            *self.0.bytes.lock().unwrap() = Some((resolved_url, bytes.len()));
+        }
+        fn error(self: Box<Self>, url: String, error: String) {
+            *self.0.error.lock().unwrap() = Some(format!("{url}: {error}"));
+        }
+    }
+
+    #[test]
+    fn zipnet_serves_book_entries_and_reports_misses() {
+        let book = Epub::open(fixture("book.epub")).expect("book opens");
+        let sources = epub::xhtml_chapters(&book).expect("spine reads");
+        let net = ZipNet::new(book);
+        assert_eq!(net.stats(), (0, 0, 0));
+        assert!(net.sample_misses().is_empty());
+
+        // A hit: the first chapter's own entry, addressed the way
+        // resolve_chapter addresses it — the bytes reach the handler
+        // and the counts move.
+        let hit_url = format!("{BASE_URL}/{}", sources[0].href());
+        let hit = Arc::new(Recording::default());
+        net.fetch(
+            0,
+            Request::get(Url::parse(&hit_url).expect("url parses")),
+            Box::new(RecordingHandler(Arc::clone(&hit))),
+        );
+        assert_eq!(net.stats(), (1, 1, 0));
+        let (served, len) = hit.bytes().expect("the handler got bytes");
+        assert_eq!(served, hit_url);
+        assert!(len > 0);
+
+        // A miss: a resource the book did not have — the handler hears
+        // the error, and the sample names it.
+        let miss_url = format!("{BASE_URL}/no/such.css");
+        let miss = Arc::new(Recording::default());
+        net.fetch(
+            0,
+            Request::get(Url::parse(&miss_url).expect("url parses")),
+            Box::new(RecordingHandler(Arc::clone(&miss))),
+        );
+        assert_eq!(net.stats(), (2, 1, 1));
+        assert!(miss.error().is_some());
+        let sample = net.sample_misses();
+        assert_eq!(sample.len(), 1);
+        assert!(sample[0].starts_with(&miss_url));
+    }
+
+    // Signatures recorded from the first run of this module's tests
+    // (2026-12-12, debug profile, rustc 1.100.1): sample.pdf page 0 at
+    // scale 1.0, and book.epub chapter 0 page 0 at scale 2.0. A pixel
+    // anywhere in a page moves the value; updating it is then a
+    // deliberate, recorded change (task Notes convention).
+    const PDF_PAGE0_SIGNATURE: u64 = 9150924769324219991;
+    const BLITZ_PAGE0_SIGNATURE: u64 = 6969092957833346931;
+}

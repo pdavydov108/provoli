@@ -199,6 +199,44 @@ fn read_metadata(epub: &Epub) -> Metadata {
 fn read_chapters(epub: &Epub) -> Result<(Vec<Chapter>, HashMap<String, usize>), EpubError> {
     let mut chapters = Vec::new();
     let mut hrefs = HashMap::new();
+    for source in xhtml_chapters(epub)? {
+        let (title, text) = extract_xhtml(source.xhtml());
+        hrefs
+            .entry(source.href().to_owned())
+            .or_insert(chapters.len());
+        chapters.push(Chapter { title, text });
+    }
+    Ok((chapters, hrefs))
+}
+
+/// One XHTML document of the spine: its resolved href and its raw
+/// markup, in spine order. [`xhtml_chapters`] is the single walk the
+/// book view's chapters and the rendered-page pipeline
+/// ([`crate::core::pages`]) both use, so the media-type filter has one
+/// source.
+pub struct SpineSource {
+    href: String,
+    xhtml: String,
+}
+
+impl SpineSource {
+    /// The manifest href of the chapter, resolved absolute the way
+    /// rbook pre-computes it.
+    pub fn href(&self) -> &str {
+        &self.href
+    }
+
+    /// The chapter's raw XHTML markup.
+    pub fn xhtml(&self) -> &str {
+        &self.xhtml
+    }
+}
+
+/// The spine's XHTML documents in spine order, non-XHTML items
+/// (a cover image, say) skipped — the walk both the book view's
+/// chapters and the rendered-page pipeline start from.
+pub fn xhtml_chapters(epub: &Epub) -> Result<Vec<SpineSource>, EpubError> {
+    let mut sources = Vec::new();
     for entry in epub.spine().iter() {
         let Some(manifest) = entry.manifest_entry() else {
             continue;
@@ -206,16 +244,15 @@ fn read_chapters(epub: &Epub) -> Result<(Vec<Chapter>, HashMap<String, usize>), 
         if manifest.media_type() != XHTML_MEDIA_TYPE {
             continue;
         }
-        let html = manifest
+        let xhtml = manifest
             .read_str()
             .map_err(|e| EpubError { inner: e.into() })?;
-        let (title, text) = extract_xhtml(&html);
-        hrefs
-            .entry(manifest.href().path().as_str().to_owned())
-            .or_insert(chapters.len());
-        chapters.push(Chapter { title, text });
+        sources.push(SpineSource {
+            href: manifest.href().path().as_str().to_owned(),
+            xhtml,
+        });
     }
-    Ok((chapters, hrefs))
+    Ok(sources)
 }
 
 /// Builds the table of contents from the EPUB3 nav document or the

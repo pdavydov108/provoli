@@ -13,6 +13,11 @@
 //! slice and rasterizing that viewport-sized buffer — the same one-shot
 //! rasterize-to-RGBA shape provoli's PDF pipeline uses.
 //!
+//! The resource provider and the spine walk live in core (task 184):
+//! this example imports `ZipNet` and `xhtml_chapters` from there and
+//! keeps the benchmark harness — it is the blitz API smoke test, not a
+//! second pipeline.
+//!
 //! ```text
 //! cargo run --release --example epub_spike -- <corpus-dir> [options]
 //!
@@ -30,10 +35,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -42,30 +44,20 @@ use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{DocumentConfig, Point, util::Color};
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
-use blitz_traits::{
-    net::{Bytes, NetHandler, NetProvider, Request},
-    shell::{ColorScheme, Viewport},
-};
+use blitz_traits::net::NetProvider;
+use blitz_traits::shell::{ColorScheme, Viewport};
 use peniko::{
     Fill,
     kurbo::{Affine, Rect},
 };
 use rbook::Epub;
 
-use provoli::core::{open::open_document, render::render_page};
-
-/// The media type the spine walk keeps — the same filter the book view's
-/// chapter list uses (src/core/epub.rs).
-const XHTML_MEDIA_TYPE: &str = "application/xhtml+xml";
-
-/// Every resource URL is resolved against this fake origin; the path below
-/// it is the zip entry the [`ZipNet`] provider serves.
-const BASE_URL: &str = "https://book.local";
-
-/// Resolve rounds per chapter. Each round ingests one wave of fetched
-/// resources (stylesheet → @import → @font-face chains need a few); the
-/// loop normally exits after the fetch count stops growing.
-const RESOLVE_CAP: usize = 16;
+use provoli::core::{
+    epub::xhtml_chapters,
+    open::open_document,
+    pages::{BASE_URL, RESOLVE_CAP, ZipNet},
+    render::render_page,
+};
 
 fn main() {
     if let Err(err) = run() {
@@ -195,104 +187,6 @@ fn bad(arg: &str) -> String {
     format!("{arg} needs a number")
 }
 
-// --- the EPUB's own resources, served to blitz ---
-
-/// A [`NetProvider`] backed by the EPUB zip: every fetch (images, linked
-/// CSS, `@font-face` fonts) is a synchronous zip read answered straight to
-/// the handler — blitz-dom ingests it on the next resolve, so no async
-/// runtime is involved. Fetch counts double as the resolve loop's "is
-/// anything still arriving" signal; misses are reported per book, since a
-/// miss is a resource the book expected and the zip did not have.
-struct ZipNet {
-    epub: Mutex<Epub>,
-    fetches: AtomicUsize,
-    hits: AtomicUsize,
-    misses: AtomicUsize,
-    missed_urls: Mutex<Vec<String>>,
-}
-
-impl ZipNet {
-    fn new(epub: Epub) -> Self {
-        ZipNet {
-            epub: Mutex::new(epub),
-            fetches: AtomicUsize::new(0),
-            hits: AtomicUsize::new(0),
-            misses: AtomicUsize::new(0),
-            missed_urls: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// The archive, for the spine walk and chapter reads. A poisoned lock
-    /// means a fetch panicked earlier; the data itself is fine to keep.
-    fn epub(&self) -> Result<MutexGuard<'_, Epub>, String> {
-        self.epub
-            .lock()
-            .map_err(|_| "resource lock poisoned".to_string())
-    }
-
-    fn stats(&self) -> (usize, usize, usize) {
-        (
-            self.fetches.load(Ordering::Relaxed),
-            self.hits.load(Ordering::Relaxed),
-            self.misses.load(Ordering::Relaxed),
-        )
-    }
-
-    fn sample_misses(&self) -> Vec<String> {
-        self.missed_urls
-            .lock()
-            .map(|urls| urls.iter().take(3).cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// Reads one zip entry for a resolved resource URL. Blitz resolves
-    /// every URL container-absolute (the base url is the chapter's own
-    /// manifest href), while rbook resolves bare paths OPF-relative — so
-    /// the same entry is addressable in three forms and the first hit
-    /// wins: the URL path as-is, the same without its leading slash, and
-    /// the package directory's prefix stripped (the OPF-relative form).
-    fn read_entry(&self, url_path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        let epub = self.epub.lock().map_err(|_| "resource lock poisoned")?;
-        let bare = url_path.trim_start_matches('/');
-        let package_dir = epub.package().directory().decode().to_string();
-        let opf_relative = bare.strip_prefix(package_dir.as_str()).map(str::to_string);
-        let mut candidates = vec![url_path.to_string(), bare.to_string()];
-        candidates.extend(opf_relative);
-        let mut last_error = None;
-        for candidate in candidates {
-            match epub.read_resource_bytes(candidate.as_str()) {
-                Ok(bytes) => return Ok(bytes),
-                Err(err) => last_error = Some(err.to_string()),
-            }
-        }
-        Err(last_error
-            .unwrap_or_else(|| "empty candidate list".into())
-            .into())
-    }
-}
-
-impl NetProvider for ZipNet {
-    fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
-        self.fetches.fetch_add(1, Ordering::Relaxed);
-        let url = request.url.to_string();
-        match self.read_entry(request.url.path()) {
-            Ok(bytes) => {
-                self.hits.fetch_add(1, Ordering::Relaxed);
-                handler.bytes(url, Bytes::from(bytes));
-            }
-            Err(err) => {
-                self.misses.fetch_add(1, Ordering::Relaxed);
-                if let Ok(mut missed) = self.missed_urls.lock()
-                    && missed.len() < 8
-                {
-                    missed.push(format!("{url}: {err}"));
-                }
-                handler.error(url, err.to_string());
-            }
-        }
-    }
-}
-
 // --- one chapter, rendered to pages ---
 
 /// Timings and geometry of one rendered chapter.
@@ -410,17 +304,18 @@ fn render_chapter(
 // --- one book: every XHTML spine item, in spine order ---
 
 fn render_book(path: &Path, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    let net = Arc::new(ZipNet::new(Epub::open(path)?));
-    let chapters = xhtml_chapters(&net)?;
+    let epub = Epub::open(path)?;
+    let chapters = xhtml_chapters(&epub)?;
+    let net = Arc::new(ZipNet::new(epub));
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .unwrap_or_else(|| "book".to_string());
 
     let mut totals = Totals::default();
-    for (index, (href, xhtml)) in chapters.iter().enumerate() {
+    for (index, source) in chapters.iter().enumerate() {
         let chapter_stem = format!("{stem}-{index:02}");
-        match render_chapter(&net, xhtml, href, args, &chapter_stem) {
+        match render_chapter(&net, source.xhtml(), source.href(), args, &chapter_stem) {
             Ok(result) => {
                 totals.absorb(&result);
                 print_epub_row(&stem, index, &result);
@@ -447,25 +342,6 @@ fn render_book(path: &Path, args: &Args) -> Result<(), Box<dyn std::error::Error
         println!("    missed: {miss}");
     }
     Ok(())
-}
-
-/// The book's XHTML chapters: (href, raw XHTML), in spine order — the same
-/// spine walk and media-type filter the book view uses.
-fn xhtml_chapters(net: &ZipNet) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
-    let epub = net.epub()?;
-    let mut chapters = Vec::new();
-    for entry in epub.spine().iter() {
-        let Some(manifest) = entry.manifest_entry() else {
-            continue;
-        };
-        if manifest.media_type() != XHTML_MEDIA_TYPE {
-            continue;
-        }
-        let href = manifest.href().path().as_str().to_owned();
-        let xhtml = manifest.read_str()?;
-        chapters.push((href, xhtml));
-    }
-    Ok(chapters)
 }
 
 #[derive(Default)]

@@ -1,5 +1,7 @@
 //! The app's core: pdf processing (bookmarks, open, properties,
-//! render, search), the EPUB book seam (epub, task 178) plus app
+//! render, search), the EPUB book seam (epub, task 178), the
+//! rendered-page seam (pages, task 184: the format-agnostic
+//! `PageSource` over the PDF path and the blitz pipeline) plus app
 //! persistence (recents, state,
 //! user_bookmarks, the chat's settings), the LLM seam (llm) and the
 //! API key's store (secrets), separated from the UI.
@@ -12,6 +14,7 @@ pub mod epub;
 pub mod fingerprint;
 pub mod llm;
 pub mod open;
+pub mod pages;
 pub mod properties;
 pub mod recents;
 pub mod render;

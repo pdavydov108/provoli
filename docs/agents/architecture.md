@@ -25,6 +25,14 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
   metadata, the nav-or-NCX table of contents, and the spine's chapters
   as extracted text, the XHTML tokenized with quick-xml; no rbook type
   leaves the module),
+  the rendered-page seam (`pages`, task 184: the format-agnostic
+  `PageSource` — pages addressed by unit, a thin PDF wrapper and the
+  blitz-backed book pages of task 180's spike, lazily resolved per
+  chapter on a worker thread and rasterized with vello_cpu; the
+  blitz/anyrender/peniko/fontique stack lives here and nowhere else,
+  and the seam's own API carries no blitz type — the one bounded
+  exception is `ZipNet::new`, which takes an `rbook::Epub` for the
+  example harness while app code never sees an rbook type),
   the chat's settings (`chat`, task 158: the base URL and the model,
   persisted as `chat.yaml` on the same `store` mechanics — never the
   API key), the LLM client (`llm`, task 157): any OpenAI-compatible
@@ -51,4 +59,7 @@ provoli is a PDF viewer, that tries to be a simple pure rust app.
 - tracing for logs
 - pdf_oxide for pdf parsing, search and rendering
 - rbook for epub parsing (task 178)
+- blitz (+ anyrender/vello_cpu) for rendered epub pages (task 184, the
+  M26 promotion of task 180's spike; pinned `=0.3.0-beta.7`, rationale
+  in `memory/decisions.md`)
 
