@@ -152,7 +152,9 @@ pub fn tab_button_id(mode: LeftMode) -> cosmic::iced::widget::Id {
 }
 
 /// The left pane: the mode tabs row (task 069), and the active mode's
-/// content in its own scrollable. In `Pages` mode: one thumbnail per
+/// content in its own scrollable. The row starts showing once a file
+/// opens (`file_open`: a document or a book) — with nothing open the
+/// pane is the scrollable alone (task 195). In `Pages` mode: one thumbnail per
 /// page as a continuous scrollable column, each with its 1-based page
 /// number under it — the current page's number bright, on a chip
 /// (task 061). In `Bookmarks` mode (task 070): the add button, then one
@@ -166,7 +168,9 @@ pub fn tab_button_id(mode: LeftMode) -> cosmic::iced::widget::Id {
 /// and the rows separated — a stronger break before top-level entries
 /// than between their nested ones — a row whose entry resolves to a
 /// chapter pressing to it — and the mode's tab itself shows only while
-/// a book is open (`book` is `Some`).
+/// a book is open (`book` is `Some`). A book's row leads with the
+/// Chapters tab and hides Pages and Outline, which a book cannot
+/// serve (task 195).
 ///
 /// Each mode's scrollable carries its mode's stable id, and each mode
 /// remembers its own scroll position (the app's `left_offsets`, task
@@ -201,6 +205,7 @@ pub fn left_view<'a, M: 'a + Clone>(
     current_page: usize,
     book: Option<&'a Book>,
     pane_width: f32,
+    file_open: bool,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
     on_chapter_click: impl Fn(usize) -> M + 'a,
@@ -261,9 +266,15 @@ pub fn left_view<'a, M: 'a + Clone>(
         })
         .width(Length::Fill)
         .height(Length::Fill);
-    Container::new(
+    // The tab row starts showing once a file opens (task 195): with
+    // nothing open the pane is the scrollable alone.
+    let pane = if file_open {
         column![mode_tabs(mode, book.is_some(), on_mode_select), scrollable,]
-            .spacing(tab_content_spacing())
+    } else {
+        column![scrollable,]
+    };
+    Container::new(
+        pane.spacing(tab_content_spacing())
             .width(Length::Fill)
             .height(Length::Fill),
     )
@@ -293,15 +304,16 @@ fn mode_tabs<'a, M: 'a + Clone>(
         .height(Length::Fixed(TAB_HEIGHT))
 }
 
-/// The left pane's mode tabs, in the order they show (task 069, 179):
-/// the three document modes — and the Chapters tab only while a book is
-/// open, so the PDF pane keeps its three tabs.
+/// The left pane's mode tabs, in the order they show (tasks 069, 179,
+/// 195): the three document modes for a document; for a book, Chapters
+/// leading and the two modes the book cannot serve — its pages have no
+/// PDF page list to thumbnail and no PDF outline to list — hidden, so
+/// the row offers the Chapters and the Bookmarks tabs only.
 fn mode_order(has_book: bool) -> Vec<LeftMode> {
-    let mut modes = vec![LeftMode::Pages, LeftMode::Bookmarks, LeftMode::Outline];
     if has_book {
-        modes.push(LeftMode::Chapters);
+        return vec![LeftMode::Chapters, LeftMode::Bookmarks];
     }
-    modes
+    vec![LeftMode::Pages, LeftMode::Bookmarks, LeftMode::Outline]
 }
 
 /// One mode tab: its mode's glyph on a fill-width button, emitting the
@@ -1014,6 +1026,7 @@ mod tests {
             0,
             None,
             128.0,
+            true,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1041,6 +1054,7 @@ mod tests {
             0,
             None,
             128.0,
+            true,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1068,6 +1082,7 @@ mod tests {
             0,
             None,
             128.0,
+            true,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1096,6 +1111,7 @@ mod tests {
             2,
             None,
             128.0,
+            true,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1127,6 +1143,7 @@ mod tests {
             0,
             None,
             128.0,
+            true,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1155,6 +1172,7 @@ mod tests {
             0,
             None,
             128.0,
+            true,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1191,6 +1209,7 @@ mod tests {
             0,
             None,
             128.0,
+            true,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1221,6 +1240,7 @@ mod tests {
             0,
             None,
             128.0,
+            true,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1268,22 +1288,14 @@ mod tests {
     }
 
     #[test]
-    fn mode_tabs_ride_the_chapters_tab_only_with_a_book() {
-        // The PDF pane keeps its three tabs (task 179): without a book
-        // the row offers the three document modes, with one the
-        // Chapters tab joins them.
+    fn mode_orders_follow_the_open_file() {
+        // Task 195: a book's row leads with Chapters and hides the two
+        // document modes the book cannot serve; a document keeps its
+        // three (task 179's order).
+        assert_eq!(mode_order(true), [LeftMode::Chapters, LeftMode::Bookmarks]);
         assert_eq!(
             mode_order(false),
             [LeftMode::Pages, LeftMode::Bookmarks, LeftMode::Outline]
-        );
-        assert_eq!(
-            mode_order(true),
-            [
-                LeftMode::Pages,
-                LeftMode::Bookmarks,
-                LeftMode::Outline,
-                LeftMode::Chapters,
-            ]
         );
     }
 

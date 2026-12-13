@@ -3627,8 +3627,9 @@ mod tests {
 
     #[test]
     fn view_builds_layout() {
-        // A headless build of the real view: the left pane's mode tabs
-        // and the two pane scrollables, each under its own stable id.
+        // A headless build of the real view: the two pane scrollables,
+        // each under its own stable id, and the empty app's left pane
+        // without its tab row (task 195).
         // The header's controls live in the runtime's header bar, which
         // this content-level view does not include (task 104's
         // re-scope); the File menu's data is tested without a
@@ -3660,11 +3661,11 @@ mod tests {
         );
         let mut ui = simulator(element);
 
-        // The left pane's mode tabs (task 069) sit at the top of the
-        // left pane.
-        assert!(ui.find("▦").is_ok(), "pages tab");
-        assert!(ui.find("★").is_ok(), "bookmarks tab");
-        assert!(ui.find("☰").is_ok(), "outline tab");
+        // The left pane's tab row starts showing once a file opens
+        // (task 195): the empty app's view carries no tab.
+        assert!(ui.find("▦").is_err(), "no tab while nothing is open");
+        assert!(ui.find("★").is_err(), "no tab while nothing is open");
+        assert!(ui.find("☰").is_err(), "no tab while nothing is open");
 
         // The two panes: scrollables, found by the ids the scroll
         // commands target. (The iced fork's scrollable reports a

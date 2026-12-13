@@ -6,6 +6,38 @@ use iced_test::Simulator;
 use provoli::app::{self, Message};
 use provoli::ui::{App, LeftMode, tab_button_id, tab_ink_nudge};
 
+/// Task 195: the mode tab row is not greeted by an empty session — the
+/// icons start showing once a file opens.
+#[test]
+fn the_tab_row_starts_showing_once_a_file_opens() {
+    // The empty app: no tab glyph and no tab zone.
+    let app = App::new();
+    let mut sim = harness::view_simulator(&app);
+    assert!(sim.find("▦").is_err(), "no pages tab while nothing is open");
+    assert!(
+        sim.find("★").is_err(),
+        "no bookmarks tab while nothing is open"
+    );
+    assert!(
+        sim.find("☰").is_err(),
+        "no outline tab while nothing is open"
+    );
+    assert!(
+        sim.find("▤").is_err(),
+        "no chapters tab while nothing is open"
+    );
+    assert!(
+        sim.find(tab_button_id(LeftMode::Pages)).is_err(),
+        "no tab zone while nothing is open"
+    );
+
+    // A document: the row is back.
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let mut sim = harness::view_simulator(&harness.app);
+    assert!(sim.find("▦").is_ok(), "the document's row shows the tabs");
+}
+
 /// Task 081: with no document open, the main pane shows a centered
 /// muted hint pointing at the file menu; it is gone once a document
 /// opens.
@@ -65,12 +97,15 @@ fn hover_over(
 #[test]
 fn tooltips_render_on_hover_and_clear_on_leave() {
     const LEAVE_AT: cosmic::iced::Point = cosmic::iced::Point::new(500.0, 400.0);
-    // A point with no hover styling of its own: the main pane's empty
-    // area (the panes, the divider, and the hint style nothing on
-    // hover), so any frame change is the tooltip's.
+    // A point with no hover styling of its own: the main pane (the
+    // panes, the divider, the page images — nothing on hover), so any
+    // frame change is the tooltip's.
 
-    let app = App::new();
-    let mut sim = harness::view_simulator(&app);
+    // The tab row starts showing once a file opens (task 195), so the
+    // tabs are hovered on the opened pane.
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let mut sim = harness::view_simulator(&harness.app);
     // The app runs on the always-dark cosmic theme (task 101), so the
     // snapshot's theme is the dark one.
     let theme = cosmic::Theme::dark();
@@ -121,14 +156,16 @@ fn tooltips_render_on_hover_and_clear_on_leave() {
 fn icon_controls_stay_findable_through_their_tooltips() {
     const LEAVE_AT: cosmic::iced::Point = cosmic::iced::Point::new(500.0, 400.0);
 
-    // Mode tabs (the empty app). Task 099 removed the ⋮ trigger (now
+    // Mode tabs — the row shows once a file opens (task 195), so the
+    // harness boots one. Task 099 removed the ⋮ trigger (now
     // the plain "File" label, no tooltip) and the zoom buttons (now
     // rows in the "File" menu, not bar controls), and task 110 dropped
     // the search's tooltips — so the only tooltip-wrapped header
     // controls are the mode tabs.
     {
-        let app = App::new();
-        let mut sim = harness::view_simulator(&app);
+        let mut harness = harness::Harness::boot("sample.pdf");
+        harness::feed_task(&mut harness.app, harness.boot_task);
+        let mut sim = harness::view_simulator(&harness.app);
         for control in ["▦", "★", "☰"] {
             hover_over(&mut sim, control, LEAVE_AT);
             assert!(
@@ -172,8 +209,11 @@ fn icon_controls_stay_findable_through_their_tooltips() {
 fn tab_glyphs_center_in_their_buttons() {
     const TOLERANCE: f32 = 2.0;
 
-    let app = App::new();
-    let mut sim = harness::view_simulator(&app);
+    // A document: the row shows once a file opens (task 195), so the
+    // glyphs are measured on the opened pane.
+    let mut harness = harness::Harness::boot("sample.pdf");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    let mut sim = harness::view_simulator(&harness.app);
     let cases: [(&str, cosmic::iced::widget::Id, f32); 3] = [
         (
             "▦",

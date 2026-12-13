@@ -2,14 +2,15 @@
 //! the book view — the left pane's Chapters mode lists the table of
 //! contents, the main pane renders the selected chapter's pages through
 //! the page seam (task 185: rendered pages, not the text view), and
-//! clicking a chapter renders that chapter's pages. The Chapters tab
-//! rides only on an open book: a PDF's left pane keeps its three tabs.
+//! clicking a chapter renders that chapter's pages. The tab row follows
+//! the open file (task 195): a book's row leads with Chapters and hides
+//! the two modes a book cannot serve, a PDF's keeps its three.
 
 use crate::harness;
 use cosmic::widget::container::Catalog as _;
 use image::Pixel as _;
 use provoli::app::{self, Message};
-use provoli::ui::{LeftMode, Pane};
+use provoli::ui::{LeftMode, Pane, tab_button_id};
 use std::collections::BTreeSet;
 
 /// The `(unit, page)` pairs of the book render messages in `messages`:
@@ -765,11 +766,25 @@ fn dump_png(
         .expect("the written dump")
 }
 
-/// Task 179: the Chapters tab rides only on an open book — a PDF's left
-/// pane keeps its three tabs (the PDF view is untouched), and a book's
-/// pane carries the fourth.
+/// The x of a mode tab's zone (its button's center), found by its id.
+fn tab_x(
+    sim: &mut iced_test::simulator::Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>,
+    mode: LeftMode,
+) -> f32 {
+    sim.find(tab_button_id(mode))
+        .expect("the tab")
+        .visible_bounds()
+        .expect("the tab is visible")
+        .center()
+        .x
+}
+
+/// Task 179, 195: the tab row follows the open file — a PDF's left pane
+/// keeps its three document tabs (the PDF view is untouched), and a
+/// book's shows Chapters and Bookmarks only, Pages and Outline hidden
+/// (the book serves neither), with Chapters leading the row.
 #[test]
-fn the_chapters_tab_shows_only_with_a_book() {
+fn the_tab_row_follows_the_open_file() {
     // A PDF: the three document tabs, and no Chapters tab. The guard is
     // scoped: one test boots one harness at a time (the home lock is
     // not reentrant).
@@ -783,12 +798,22 @@ fn the_chapters_tab_shows_only_with_a_book() {
         assert!(sim.find("▤").is_err(), "a PDF's pane has no Chapters tab");
     }
 
-    // The book: the Chapters tab joins them, and the pane opens in it.
-    let harness = harness::Harness::boot("book.epub");
+    // The book: Chapters and Bookmarks only, Chapters first.
+    let mut harness = harness::Harness::boot("book.epub");
+    harness::feed_task(&mut harness.app, harness.boot_task);
     let mut sim = harness::view_simulator(&harness.app);
     assert!(
         sim.find("▤").is_ok(),
         "a book's pane carries the Chapters tab"
+    );
+    assert!(sim.find("★").is_ok(), "and the Bookmarks tab");
+    assert!(sim.find("▦").is_err(), "Pages is hidden for a book");
+    assert!(sim.find("☰").is_err(), "Outline is hidden for a book");
+    let chapters_x = tab_x(&mut sim, LeftMode::Chapters);
+    let bookmarks_x = tab_x(&mut sim, LeftMode::Bookmarks);
+    assert!(
+        chapters_x < bookmarks_x,
+        "Chapters leads the row: {chapters_x} against {bookmarks_x}"
     );
     assert_eq!(harness.app.left_mode(), LeftMode::Chapters);
 }

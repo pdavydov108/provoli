@@ -156,6 +156,9 @@ pub fn panes_row<'a, M: 'a + Clone>(
                     current_page,
                     book,
                     left_pane_width,
+                    // The tab row starts showing once a file opens
+                    // (task 195).
+                    has_document || has_book,
                     move |offset, viewport_height| scroll(offset, viewport_height),
                     move |page| click(page),
                     move |chapter| chapter_click(chapter),

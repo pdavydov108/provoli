@@ -1385,3 +1385,28 @@ Closed all four items the 057 review deferred:
   The temporary visual tests were removed before the commit.
 - Gate green: 441 lib + 79 ui; fmt + clippy clean. Version 0.9.27 → 0.9.28
   via `just task-done`.
+
+## 2026-12-13 — task 195: the left pane's tabs follow the open file
+- The mode tab row (`mode_tabs` in left_view) now follows the open file:
+  a book's row leads with **Chapters** and hides Pages and Outline (a
+  book serves neither — no PDF page list, no PDF outline; the owner,
+  2026-12-13), a document keeps its three tabs in 179's order, and with
+  nothing open the row is absent — `left_view` gains a `file_open` flag
+  the top-level view fills with `has_document || has_book`, so the
+  empty session's pane is the scrollable alone.
+- Pins red first: `book::the_tab_row_follows_the_open_file` (the old
+  chapters-tab test extended; the order read through `tab_button_id`'s
+  bounds), `widgets::the_tab_row_starts_showing_once_a_file_opens`,
+  `view_builds_layout`'s inverted tab assertions, and
+  `mode_orders_follow_the_open_file` in left_view. Ripples: the three
+  widget tests that hovered/measured the tabs on the empty app boot a
+  document instead (tooltips-on-hover, findable-through-tooltip,
+  glyph-centering).
+- Visual check (headless dumps, screen locked):
+  `/tmp/provoli-195-visual-{empty,document,book}-tiny-skia.png` — the
+  book's row ▤(active) ★, the document's ▦ ★ ☰, the empty session bare.
+  The book dump re-shows 194's letterbox observation (pre-existing slot
+  sizing, untouched). The temporary visual test was removed before the
+  commit.
+- Gate green: 441 lib + 80 ui; fmt + clippy clean. Version 0.9.28 →
+  0.9.29 via `just task-done`.
