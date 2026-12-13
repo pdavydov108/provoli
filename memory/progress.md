@@ -1,5 +1,29 @@
 # Progress
 
+## 2026-12-13 — task 192: the tooltip threshold scales with the pane (M25)
+- The owner's post-191 screenshot (2026-12-13): a chapter row that fits the pane (19 chars, no
+  ellipsis) still opened its tooltip — 191's fixed 14-char threshold is calibrated on the sim's
+  128px pane alone, and the owner's pane fits more. The owner's pick (over recalibrating the
+  constant): the capacity derives from the pane's rendered width at view time, tracking the split.
+- `App::left_pane_width()` (src/ui/state.rs): the pane state's live split ratio (the divider drag
+  moves it, task 064) against the stored window width (task 063's `window_layout.size`;
+  `WindowResized` keeps it in step in production), falling back to `left_width`'s ratio while the
+  pane is hidden. The view reads it once per build and threads it through `left_view` →
+  `chapter_list` → `chapter_entry`.
+- `label_overflows(label, depth, pane_width)`: `chars × 6.744 > pane_width − 27.5 − depth × 16` —
+  the indent reuses the row-padding `CHAPTER_INDENT` constant; replaces 191's
+  `TOOLTIP_LABEL_CAPACITY`/`CHAPTER_INDENT_CHARS`. Calibration numbers carried from 191's probe
+  (chrome 27.5px = 128 − 100.5 measured; advance 6.744px = 60.7/9). Sim quirk recorded in the
+  task's Notes: the sim's window is 1024 while the stored default is 1280, so the sim's threshold
+  runs ~32% wider than its rendered capacity (19.6 vs 14.9 chars) — the pin's margins absorb it
+  (110-char row vs ~170 capacity at the dragged ~0.9 ratio).
+- Pin, red first: `tooltips_scale_with_the_pane_width` — at the default pane the long row keeps
+  its box (≥100 fill px); then the divider drags wide through the real resize path (064's
+  technique — measured from the Chapters scrollable's bounds, pointed at before each event since
+  the grid reads the cursor from the simulator's state) and the same row's hover leaves the frame
+  byte-identical to baseline. Under the old fixed-14 code the wide leg failed. Gate green:
+  435 lib + 78 ui; 085's/189's/190's/191's pins untouched (book.rs diff is pure addition).
+
 ## 2026-12-13 — task 191: tooltips only for chapter rows that do not fit (M25)
 - The owner's ask after 190: a tooltip on every chapter row is noise for rows whose label
   already fits. Fitting is iced's layout decision (the ellipsis), invisible to the view, so

@@ -1935,6 +1935,20 @@ impl App {
         self.left_width
     }
 
+    /// The left pane's rendered width in pixels (task 192): the split's
+    /// live ratio — the one a divider drag moved — against the stored
+    /// window width, or `left_width`'s ratio while the pane is hidden and
+    /// the split holds the main pane alone. The view scales the chapter
+    /// rows' tooltip threshold by it, so the threshold tracks the split
+    /// instead of guessing one window width.
+    pub(in crate::ui) fn left_pane_width(&self) -> f32 {
+        let ratio = match self.pane_state.layout() {
+            pane_grid::Node::Split { ratio, .. } => *ratio,
+            _ => left_width_ratio(self.left_width),
+        };
+        ratio * self.window_layout.size.0 as f32
+    }
+
     /// Set the left pane's width in pixels (task 064): clamped to
     /// `[MIN_LEFT_PANE_WIDTH, LEFT_WIDTH_REFERENCE - MIN_LEFT_PANE_WIDTH]`
     /// (so a hand-edited stored width can never collapse the pane or consume

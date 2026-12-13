@@ -80,20 +80,16 @@ const TAB_GLYPH_SIZE: f32 = 16.0;
 /// The indent one depth level of the Chapters mode's table of contents
 /// adds to a row's label (task 179): a nested entry reads as nested.
 const CHAPTER_INDENT: f32 = 16.0;
-/// The left pane's label capacity in characters at depth 0 (task 191),
-/// calibrated once from the sim's default window (the probe is recorded
-/// in the task's Notes): an ellipsized label spans the pane's text
-/// width — 100.5px at the sim's default pane — over the 6.74px average
-/// character advance: 14.9 characters, floored. The floor is the bias:
-/// every pane at least as wide as the sim's default keeps the invariant
-/// that a truncated row keeps its tooltip, and a wider pane (the owner's
-/// 160px one truncates near 20 characters) errs at most a few fitting
-/// rows into showing one — the safe side of the guess.
-const TOOLTIP_LABEL_CAPACITY: f32 = 14.0;
-/// What one depth level of the indent costs in characters (task 191):
-/// the indent's 16px over the same 6.74px character advance — 2.37,
-/// rounded up so the capacity stays biased low at every depth.
-const CHAPTER_INDENT_CHARS: f32 = 2.4;
+/// The left pane's chrome in pixels (task 192): the pane's padding and
+/// the scrollbar gutter a chapter row's label does not get, calibrated
+/// once from the sim (the probe is recorded in task 192's Notes): the
+/// default 128px pane hands its rows 100.5px of text, so the chrome is
+/// 27.5px.
+const PANE_CHROME: f32 = 27.5;
+/// The average character advance of the pane's text in pixels (task
+/// 192), calibrated once from the sim: "Chapter 2" — 9 characters —
+/// spans 60.7px, so 6.744px per character.
+const CHAR_ADVANCE: f32 = 6.744;
 /// The vertical gap between the Chapters list's rows (task 186): the
 /// theme's `space_xxs` — more room between rows than the bookmark
 /// list's `space_xxxs`, so a wrapped label never runs into the row
@@ -198,6 +194,7 @@ pub fn left_view<'a, M: 'a + Clone>(
     user_bookmark_draft: &'a str,
     current_page: usize,
     book: Option<&'a Book>,
+    pane_width: f32,
     on_scroll: impl Fn(f32, f32) -> M + 'a,
     on_click: impl Fn(usize) -> M + 'a,
     on_chapter_click: impl Fn(usize) -> M + 'a,
@@ -249,7 +246,7 @@ pub fn left_view<'a, M: 'a + Clone>(
                 .spacing(bookmark_spacing())
                 .into()
         }
-        LeftMode::Chapters => chapter_list(book, on_chapter_click).into(),
+        LeftMode::Chapters => chapter_list(book, pane_width, on_chapter_click).into(),
     };
     let scrollable = Scrollable::new(content)
         .id(mode.id())
@@ -423,6 +420,7 @@ fn tab_class(active: bool) -> cosmic::theme::iced::Button {
 /// an empty pane.
 fn chapter_list<'a, M: 'a + Clone>(
     book: Option<&'a Book>,
+    pane_width: f32,
     on_chapter_click: impl Fn(usize) -> M + 'a,
 ) -> Column<'a, M, cosmic::Theme, cosmic::Renderer> {
     let Some(book) = book else {
@@ -438,7 +436,7 @@ fn chapter_list<'a, M: 'a + Clone>(
             list = list.push(space().height(chapter_break()));
         }
         let press = node.chapter().map(&on_chapter_click);
-        list = list.push(chapter_entry(node, depth, press));
+        list = list.push(chapter_entry(node, depth, pane_width, press));
     }
     list.spacing(chapter_row_spacing())
 }
@@ -463,21 +461,24 @@ fn flatten_toc<'a>(nodes: &'a [TocNode], depth: usize, out: &mut Vec<(usize, &'a
 }
 
 /// Whether the row's label overflows the pane at `depth` and so carries
-/// the hover tooltip (task 191): fitting is iced's layout decision — the
-/// ellipsis — which the view cannot see, so the view approximates it with
-/// the pane's calibrated character capacity less the depth's indent (the
-/// two constants above, calibrated once from the sim). A label at or
-/// under the capacity stays quiet: "Chapter 2" does not need its own
-/// text spelled out over the pane.
-fn label_overflows(label: &str, depth: usize) -> bool {
-    let capacity = TOOLTIP_LABEL_CAPACITY - depth as f32 * CHAPTER_INDENT_CHARS;
-    label.chars().count() as f32 > capacity
+/// the hover tooltip (task 191, scaling from task 192): fitting is iced's
+/// layout decision — the ellipsis — which the view cannot see, so the
+/// view approximates it with the pane's rendered width less the chrome
+/// and the depth's indent, over the calibrated character advance. The
+/// width scales, so the threshold tracks the split: a row the pane
+/// truncates keeps its tooltip, and one that fits stays quiet however
+/// wide the pane is. "Chapter 2" does not need its own text spelled out
+/// over the pane.
+fn label_overflows(label: &str, depth: usize, pane_width: f32) -> bool {
+    let available = pane_width - PANE_CHROME - depth as f32 * CHAPTER_INDENT;
+    label.chars().count() as f32 * CHAR_ADVANCE > available
 }
 
 /// One chapter row (task 179): the entry's label, indented by its depth
 /// in the table of contents and shown as a single line ellipsized at the
 /// pane's width — the full label rides in a hover tooltip, and only on
-/// the rows the pane truncates (task 191; owner trial 2026-12-13: wrapped
+/// the rows the pane truncates (tasks 191 and 192 — the threshold scales
+/// with the pane's rendered width; owner trial 2026-12-13: wrapped
 /// multi-line labels are what made a big TOC read as a solid block).
 /// A row whose entry resolves to a chapter is clickable —
 /// the press emits `on_press` (the chapter's index), and the row shows
@@ -486,6 +487,7 @@ fn label_overflows(label: &str, depth: usize) -> bool {
 fn chapter_entry<'a, M: 'a + Clone>(
     node: &'a TocNode,
     depth: usize,
+    pane_width: f32,
     on_press: Option<M>,
 ) -> cosmic::Element<'a, M> {
     // A single line (owner trial 2026-12-13): the label ellipsizes at the
@@ -503,7 +505,7 @@ fn chapter_entry<'a, M: 'a + Clone>(
     };
     // The tooltip rides only the rows the pane truncates (task 191): a
     // label that fits needs no spelling out over the pane.
-    let row = if label_overflows(node.label(), depth) {
+    let row = if label_overflows(node.label(), depth, pane_width) {
         tooltip(row, text(node.label()), Position::Top).into()
     } else {
         row
@@ -995,6 +997,7 @@ mod tests {
             "",
             0,
             None,
+            128.0,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1021,6 +1024,7 @@ mod tests {
             "",
             0,
             None,
+            128.0,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1047,6 +1051,7 @@ mod tests {
             "",
             0,
             None,
+            128.0,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1074,6 +1079,7 @@ mod tests {
             "",
             2,
             None,
+            128.0,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1104,6 +1110,7 @@ mod tests {
             "",
             0,
             None,
+            128.0,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1131,6 +1138,7 @@ mod tests {
             "",
             0,
             None,
+            128.0,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1165,6 +1173,7 @@ mod tests {
             "",
             0,
             None,
+            128.0,
             |_, _| (),
             |_| (),
             |_| (),
@@ -1194,6 +1203,7 @@ mod tests {
             "",
             0,
             None,
+            128.0,
             |_, _| (),
             |_| (),
             |_| (),

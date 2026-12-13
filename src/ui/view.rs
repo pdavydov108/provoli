@@ -126,6 +126,9 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let selection_word = Rc::new(on_selection_word);
     let context_menu_press = Rc::new(on_context_menu);
     let context_menu_close = Rc::new(on_context_menu_close);
+    // The chapter rows' tooltip threshold scales with the pane's
+    // rendered width (task 192), so the view reads it once per build.
+    let left_pane_width = app.left_pane_width();
 
     column![
         pane_grid::PaneGrid::new(app.pane_state(), move |_, role, _| match role {
@@ -152,6 +155,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
                     user_bookmark_draft,
                     current_page,
                     book,
+                    left_pane_width,
                     move |offset, viewport_height| scroll(offset, viewport_height),
                     move |page| click(page),
                     move |chapter| chapter_click(chapter),

@@ -407,6 +407,177 @@ fn tooltips_ride_only_the_rows_that_do_not_fit() {
     harness::remove_temp_files_prefixed(&prefix);
 }
 
+/// Task 192: the tooltip threshold scales with the pane. At the sim's
+/// default pane the fixture's 110-character label is truncated and
+/// keeps its tooltip; then the divider is dragged wide — the owner's
+/// real gesture, pressed within the grid's leeway of the split — and
+/// the same row fits the wide pane, so its hover must leave the frame
+/// at the baseline. Task 191's fixed character count fails the wide
+/// leg (110 characters overflow a 14-character threshold however wide
+/// the pane is); the width-scaled capacity fits the label at the
+/// dragged ratio and stays quiet.
+#[test]
+fn tooltips_scale_with_the_pane_width() {
+    const HEAD: &str = "A chapter title lo";
+    // How far past the divider the cursor travels: the label's 110
+    // characters need ~770px of pane, so this lands the split at ~90%
+    // of the window — the row fits the wide pane with margin.
+    const DRAG_PAST: f32 = 800.0;
+
+    let mut harness = harness::Harness::boot("long-toc.epub");
+    let before_width = harness.app.left_width();
+    let theme = cosmic::Theme::dark();
+    let fill = match theme.style(&cosmic::theme::Container::Tooltip).background {
+        Some(cosmic::iced::Background::Color(color)) => (
+            (color.r * 255.0).round() as u8,
+            (color.g * 255.0).round() as u8,
+            (color.b * 255.0).round() as u8,
+        ),
+        background => panic!("the tooltip class carries a solid fill: {background:?}"),
+    };
+    let prefix = format!("provoli-tooltip-width-{}", std::process::id());
+    // Stale dumps under a reused pid would be compared against instead
+    // of rewritten, so the prefix is cleared first.
+    harness::remove_temp_files_prefixed(&prefix);
+
+    // The default pane: the long row is truncated and its hover opens
+    // the box — the invariant the width-scaled threshold keeps.
+    let mut sim = harness::view_simulator(&harness.app);
+    let narrow = sim
+        .find(
+            |candidate: iced_test::selector::Candidate<'_>| match candidate {
+                iced_test::selector::Candidate::Text {
+                    content,
+                    bounds,
+                    visible_bounds,
+                    ..
+                } if content.starts_with(HEAD) => Some(visible_bounds.unwrap_or(bounds)),
+                _ => None,
+            },
+        )
+        .expect("the chapter row");
+    let base_png = dump_png(&mut sim, &theme, &prefix, "base");
+    let center = narrow.center();
+    sim.point_at(center);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: center },
+    )]);
+    let narrow_png = dump_png(&mut sim, &theme, &prefix, "narrow");
+    // The borrow of the app ends here: the next sim is built for the
+    // drag, and the drag's messages go back into the app.
+    drop(sim);
+
+    // The drag, the way task 064's pin drives it: the divider's
+    // position measured from the pane's bounds (its right edge plus
+    // the spacing's half, at the panes' vertical middle), pressed
+    // within the grid's leeway, moved wide, released. The widget reads
+    // the cursor from the simulator's state, not the event, so each
+    // event is pointed at the position it names first.
+    let divider = {
+        let mut sim = harness::view_simulator(&harness.app);
+        let id = LeftMode::Chapters.id();
+        let bounds = sim
+            .find(
+                move |candidate: iced_test::selector::Candidate<'_>| match candidate {
+                    iced_test::selector::Candidate::Scrollable {
+                        id: Some(candidate_id),
+                        bounds,
+                        ..
+                    } if *candidate_id == id => Some(bounds),
+                    _ => None,
+                },
+            )
+            .expect("the Chapters scrollable");
+        cosmic::iced::Point::new(bounds.x + bounds.width + 15.0, bounds.center().y)
+    };
+    let wide_at = cosmic::iced::Point::new(divider.x + DRAG_PAST, divider.y);
+    let messages: Vec<Message> = {
+        let mut sim = harness::view_simulator(&harness.app);
+        sim.point_at(divider);
+        sim.simulate([cosmic::iced::Event::Mouse(
+            cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
+        )]);
+        sim.point_at(wide_at);
+        sim.simulate([cosmic::iced::Event::Mouse(
+            cosmic::iced::mouse::Event::CursorMoved { position: wide_at },
+        )]);
+        sim.simulate([cosmic::iced::Event::Mouse(
+            cosmic::iced::mouse::Event::ButtonReleased(cosmic::iced::mouse::Button::Left),
+        )]);
+        sim.into_messages().collect()
+    };
+    assert!(
+        !messages.is_empty(),
+        "the drag reports the split's new ratio"
+    );
+    for message in messages {
+        let _task = app::update(&mut harness.app, message);
+    }
+    assert!(
+        harness.app.left_width() > before_width,
+        "the drag widened the left pane: {before_width} -> {}",
+        harness.app.left_width()
+    );
+
+    // The wide pane: the same row now fits, and its hover leaves the
+    // frame at the baseline.
+    let mut sim = harness::view_simulator(&harness.app);
+    let (wide, wide_bounds) = sim
+        .find(
+            |candidate: iced_test::selector::Candidate<'_>| match candidate {
+                iced_test::selector::Candidate::Text {
+                    content,
+                    bounds,
+                    visible_bounds,
+                    ..
+                } if content.starts_with(HEAD) => Some((visible_bounds.unwrap_or(bounds), bounds)),
+                _ => None,
+            },
+        )
+        .expect("the chapter row");
+    let wide_base_png = dump_png(&mut sim, &theme, &prefix, "wide-base");
+    let center = wide.center();
+    sim.point_at(center);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: center },
+    )]);
+    let wide_png = dump_png(&mut sim, &theme, &prefix, "wide");
+
+    let base = image::open(&base_png).expect("the baseline dump").to_rgb8();
+    let narrow_frame = image::open(&narrow_png)
+        .expect("the narrow hover dump")
+        .to_rgb8();
+    let wide_base = image::open(&wide_base_png)
+        .expect("the wide baseline dump")
+        .to_rgb8();
+    let wide_frame = image::open(&wide_png)
+        .expect("the wide hover dump")
+        .to_rgb8();
+
+    let (changed, boxed) = fill_pixels_in_diff_region(&base, &narrow_frame, fill);
+    assert!(
+        changed && boxed >= 100,
+        "at the default pane the truncated row keeps its box: changed {changed}, {boxed} px"
+    );
+    let (changed, _) = fill_pixels_in_diff_region(&wide_base, &wide_frame, fill);
+    assert!(
+        !changed,
+        "the label fits the wide pane, so its hover leaves the frame at the baseline"
+    );
+    // The row's text lays out at its full width, not clipped at the
+    // pane's edge: the 110-character label spans ~742px at the
+    // calibrated 6.744px/char advance, while the ellipsized narrow row
+    // is clipped at the pane's text width (~100px, task 191's probe) —
+    // 500px sits between, so this fails if the label still truncates.
+    assert!(
+        wide_bounds.size().width > 500.0,
+        "the label lays out at its full width in the wide pane: {}",
+        wide_bounds.size().width
+    );
+
+    harness::remove_temp_files_prefixed(&prefix);
+}
+
 /// Diffs two same-size frames and returns `(changed, boxed)`: whether
 /// the second frame differs from the first at all, and how many pixels
 /// inside the changed region's bounding box match `fill` (±2) in the
