@@ -57,6 +57,12 @@ means the user's own list.
 - **M24 — Text selection** (branch `master`): the reader selects text on the page with the cursor, as on a website — press and drag highlights the range, double-click selects the word, the selection crosses pages, a context menu offers Copy, and Ctrl+C copies (tasks 169–172) — all built on the extracted text geometry the search highlights already use. And the selection reaches the LLM by an explicit action: a menu row and a hotkey quote it into the chat draft, which the user edits before sending (task 173, owner decision 2026-12-10).
 - **M25 — EPUB** (branch `epub`): provoli reads EPUB — rbook parses the container (metadata, EPUB3 nav + NCX TOC, ordered chapters) behind a core seam parallel to the PDF one (task 178); the book view shows the chapter TOC in the left pane and chapter text in the main pane, and the desktop entry claims `application/epub+zip` (task 179). A time-boxed spike measures whether blitz (Servo's component crates, minus the browser) plus the pure-Rust vello_cpu rasterizer can render chapters to page images — a rendered-page mode gets filed only if the spike passes (task 180). The rendering seam is format-agnostic by design (XHTML in, RGBA pages out): EPUB first, other HTML-based formats later (owner decisions, 2026-12-12). (tasks 178–180)
 - **M26 — Rendered book pages** (branch `epub`): the book view shows rendered pages instead of the flowed chapter text — the renderer seam the blitz spike proposed lives in core: a format-agnostic `PageSource` (XHTML in, RGBA pages out) with a thin PDF wrapper and a `BlitzPageSource` rastering on a worker thread with prefetched neighbors (task 184), and the book view's main pane consumes it with the PDF pane's viewport-scroll pagination (task 185). Carries the spike's conditions: the `=0.3.0-beta.7` pin recorded as the churn risk, the binary-size delta measured at landing, MSRV floor 1.96, CSS-styled inline SVG documented unsupported. (tasks 184–185)
+- **M27 — Open-failure feedback** (branch `master`): a failed file
+  open — a recents entry whose file moved away, a corrupt PDF or EPUB,
+  an unreadable file — says so in the UI instead of only the log:
+  clicking a moved file's recents entry did nothing visible (owner
+  report 2026-12-13). The feedback is dismissible and never blocks the
+  app. (task 188)
 
 ## Closed milestones
 - M14 — closed 2026-12-08, version 0.1.4 -> 0.2.0
