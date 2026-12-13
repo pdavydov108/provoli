@@ -1342,3 +1342,46 @@ Closed all four items the 057 review deferred:
 - The pin `the_chapter_tooltip_wraps_at_a_capped_width` reads the diff region's bounding box (the tooltip's box): width within cap + padding, height taller than a single line's box, 190's fill floor holds. Red first: 1374 device px against the 740px cap (the single-line box), green after. The box's padding is the theme's `space_xxs` (8px), not iced's 5px default — the pin reads it from `cosmic::theme::spacing()`. The tests' `fill_pixels_in_diff_region` now shares its bbox scan with the new `diff_region`/`diff_region_size` helpers, behaviour unchanged.
 - The visual check went through the sim's headless dump (no screen): the full label reads on two capped lines inside the dark box; the top row's `Position::Top` box clamps against the viewport and overlaps the row slightly — the overlay's own snap, out of scope, transient.
 - Gate green: 437 lib + 79 ui; the seven tooltip pins (085, 189, 190, 191, 192 ×2, 193) ran together green. Version 0.9.26 → 0.9.27 via `just task-done`.
+
+## 2026-12-13 — task 194: the book's pages run across chapter boundaries
+- The main pane's book slots are a **run** of `(unit, page)` pairs
+  (`book_run` in state) from an origin chapter: `prepare_book_pages`
+  rebuilds it from the origin, `extend_book_run` appends the next
+  chapter's pages while the content's bottom is within two
+  viewport-heights of the scroll (hooked into `on_scrolled` before the
+  render ask, so the appended pages join the same request), and the
+  spine's end or a failed paginate stalls the run until a re-prepare.
+  Zoom and density re-prepares only resize the slots (`prepare_book_slots`)
+  — the pairs are scale-invariant, so an extended tail survives a zoom.
+  Owner decisions (2026-12-13): lazy run (zero startup cost; a TOC click
+  is an origin switch) and chapter-local numbering (the jump field and
+  bookmarks read the chapter under the scroll); recorded in
+  decisions.md. No `PageSource` or worker-protocol change — app-side
+  composition over the seam's per-`(unit, page)` contract, as scoped.
+- The ripples: `BookPageRendered.index` renamed `page`; the stale-render
+  arm re-keyed on the run's position of the pair (185's drop, re-keyed);
+  `book_render` maps slots to pairs through the run and
+  `book_render_context` drops the unit; `page_indicator`/`page_total`
+  and `jump_to_page` (new `book_jump_to_page`) read chapter-local;
+  `UserBookmark` gains `chapter: Option<usize>` (`serde(default)`),
+  `add` takes it, `add_bookmark` records the book's pair, and
+  `bookmark_clicked` branches to a new `on_book_bookmark_click` (re-origin
+  + land on the local page's slot) for bookmarked chapters.
+- Four red-first pins (`update_scrolling_near_a_chapter_end_appends_the_next_chapter`,
+  `update_chapter_clicked_re_origins_the_run`,
+  `update_book_jump_field_reads_the_chapter_under_the_scroll`,
+  `update_book_bookmark_records_the_chapter_and_returns_to_it`) plus the
+  rename updates (stale-render pin, chapter-click pin,
+  `book_page_indices`); red was compile errors first, green after.
+- Visual check through headless sim dumps: the run renders through the
+  same seam, and the book's pages draw contain-fit centered in their
+  slots with dark bands — the PDF column's pre-existing look (a temporary
+  PDF baseline dump confirmed the identical letterbox document-side; the
+  contain-fit math matches the pixels). The boundary frame reads all-dark
+  at the boundary offset because that offset lands in the letterbox bands.
+  Pre-existing (185's slot sizing), out of scope; the observation for the
+  owner — a book slot's void between pages (~1030 px at the default zoom)
+  is much larger than a PDF's (~460 px) — is recorded in the task's Notes.
+  The temporary visual tests were removed before the commit.
+- Gate green: 441 lib + 79 ui; fmt + clippy clean. Version 0.9.27 → 0.9.28
+  via `just task-done`.

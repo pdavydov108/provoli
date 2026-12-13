@@ -22,8 +22,15 @@ use super::store;
 pub struct UserBookmark {
     /// The bookmark's title.
     pub title: String,
-    /// 0-based index of the page the bookmark points to.
+    /// 0-based index of the page the bookmark points to: a document's
+    /// bare page index, or — with `chapter` set — a book chapter's
+    /// local page (task 194).
     pub page: usize,
+    /// The book chapter the page belongs to (task 194): `None` for a
+    /// document's bare page index. `serde(default)` so bookmarks
+    /// written before the field still read.
+    #[serde(default)]
+    pub chapter: Option<usize>,
 }
 
 /// One document's entry in the store: the fingerprinted shape (task
@@ -132,10 +139,19 @@ pub fn relocate(file: &Path, path: &Path, fingerprint: Option<&str>) {
 /// under `fingerprint` as the entry's identity (task 155): an entry
 /// that lives under another key — a relocated document whose open ran
 /// without a fingerprint — follows the write to this key. A bookmark
-/// without a title is stored as "Page {n}" (1-based). A path that is
-/// not valid UTF-8 cannot be stored as a yaml key: it is skipped with
-/// a logged error, `file` left untouched.
-pub fn add(file: &Path, path: &Path, fingerprint: Option<&str>, title: Option<&str>, page: usize) {
+/// without a title is stored as "Page {n}" (1-based). `chapter` names
+/// the book chapter the page belongs to (task 194), `None` for a
+/// document's bare page index. A path that is not valid UTF-8 cannot
+/// be stored as a yaml key: it is skipped with a logged error, `file`
+/// left untouched.
+pub fn add(
+    file: &Path,
+    path: &Path,
+    fingerprint: Option<&str>,
+    title: Option<&str>,
+    page: usize,
+    chapter: Option<usize>,
+) {
     let Some(key) = store::store_key(path, "bookmarks", "recorded") else {
         return;
     };
@@ -153,6 +169,7 @@ pub fn add(file: &Path, path: &Path, fingerprint: Option<&str>, title: Option<&s
             .map(str::to_string)
             .unwrap_or_else(|| format!("Page {}", page + 1)),
         page,
+        chapter,
     });
     map.insert(
         key.to_owned(),
@@ -290,6 +307,7 @@ mod tests {
         UserBookmark {
             title: title.to_string(),
             page,
+            chapter: None,
         }
     }
 
@@ -301,10 +319,10 @@ mod tests {
         // A colon in the key: yaml may quote it; the round trip must
         // either way give back the same string.
         let doc_c = Path::new("/tmp/provoli-c:d.pdf");
-        add(&path, doc_a, Some("fp-a"), Some("Chapter one"), 0);
-        add(&path, doc_a, Some("fp-a"), Some("Chapter two"), 4);
-        add(&path, doc_b, Some("fp-b"), None, 2);
-        add(&path, doc_c, Some("fp-c"), None, 0);
+        add(&path, doc_a, Some("fp-a"), Some("Chapter one"), 0, None);
+        add(&path, doc_a, Some("fp-a"), Some("Chapter two"), 4, None);
+        add(&path, doc_b, Some("fp-b"), None, 2, None);
+        add(&path, doc_c, Some("fp-c"), None, 0, None);
         assert_eq!(
             load(&path),
             BTreeMap::from([
@@ -336,6 +354,7 @@ mod tests {
             Some("fp-a"),
             None,
             2,
+            None,
         );
         add(
             &path,
@@ -343,6 +362,7 @@ mod tests {
             Some("fp-a"),
             Some("Kept"),
             0,
+            None,
         );
         assert_eq!(
             load(&path)
@@ -361,9 +381,9 @@ mod tests {
     fn remove_by_index() {
         let path = temp_file("remove");
         let doc = Path::new("/tmp/provoli-a.pdf");
-        add(&path, doc, Some("fp-a"), Some("First"), 0);
-        add(&path, doc, Some("fp-a"), Some("Second"), 1);
-        add(&path, doc, Some("fp-a"), Some("Third"), 2);
+        add(&path, doc, Some("fp-a"), Some("First"), 0, None);
+        add(&path, doc, Some("fp-a"), Some("Second"), 1, None);
+        add(&path, doc, Some("fp-a"), Some("Third"), 2, None);
         remove(&path, doc, 1);
         assert_eq!(
             load(&path)
@@ -394,8 +414,8 @@ mod tests {
     fn rename_updates_the_title() {
         let path = temp_file("rename");
         let doc = Path::new("/tmp/provoli-a.pdf");
-        add(&path, doc, Some("fp-a"), Some("First"), 0);
-        add(&path, doc, Some("fp-a"), Some("Second"), 1);
+        add(&path, doc, Some("fp-a"), Some("First"), 0, None);
+        add(&path, doc, Some("fp-a"), Some("Second"), 1, None);
         rename(&path, doc, 0, "Renamed");
         // The renamed entry's title changes; its page, and the other
         // entry, are untouched.
@@ -412,7 +432,7 @@ mod tests {
     fn rename_out_of_range_leaves_the_file_untouched() {
         let path = temp_file("rename-out-of-range");
         let doc = Path::new("/tmp/provoli-a.pdf");
-        add(&path, doc, Some("fp-a"), Some("First"), 0);
+        add(&path, doc, Some("fp-a"), Some("First"), 0, None);
         let before = std::fs::read(&path).expect("the file reads");
         rename(&path, doc, 9, "Renamed");
         assert_eq!(
@@ -432,6 +452,7 @@ mod tests {
             Some("fp-a"),
             Some("First"),
             0,
+            None,
         );
         let before = std::fs::read(&path).expect("the file reads");
         rename(&path, Path::new("/tmp/provoli-none.pdf"), 0, "Renamed");
@@ -454,6 +475,7 @@ mod tests {
             Some("fp-valid"),
             Some("First"),
             0,
+            None,
         );
         let before = std::fs::read(&path).expect("the file reads");
         // A filename with an invalid UTF-8 byte (legal on Linux):
@@ -473,9 +495,9 @@ mod tests {
         let path = temp_file("clear");
         let doc_a = Path::new("/tmp/provoli-a.pdf");
         let doc_b = Path::new("/tmp/provoli-b.pdf");
-        add(&path, doc_a, Some("fp-a"), Some("One"), 0);
-        add(&path, doc_a, Some("fp-a"), Some("Two"), 1);
-        add(&path, doc_b, Some("fp-b"), Some("Three"), 0);
+        add(&path, doc_a, Some("fp-a"), Some("One"), 0, None);
+        add(&path, doc_a, Some("fp-a"), Some("Two"), 1, None);
+        add(&path, doc_b, Some("fp-b"), Some("Three"), 0, None);
         clear(&path, doc_a);
         assert_eq!(
             load(&path),
@@ -502,6 +524,7 @@ mod tests {
             Some("fp-recovered"),
             None,
             0,
+            None,
         );
         assert_eq!(
             load(&path),
@@ -543,6 +566,7 @@ mod tests {
             Some("fp-new-dir"),
             None,
             0,
+            None,
         );
         assert_eq!(
             load(&path),
@@ -565,11 +589,12 @@ mod tests {
             Some("fp-valid"),
             None,
             0,
+            None,
         );
         // A filename with an invalid UTF-8 byte (legal on Linux):
         // recorded nowhere, the existing entry untouched.
         let invalid = Path::new(OsStr::from_bytes(b"/tmp/provoli-\xff.pdf"));
-        add(&path, invalid, Some("fp-invalid"), None, 1);
+        add(&path, invalid, Some("fp-invalid"), None, 1, None);
         assert_eq!(
             load(&path),
             BTreeMap::from([(
@@ -584,7 +609,7 @@ mod tests {
     fn add_records_the_fingerprint() {
         let path = temp_file("fingerprint");
         let doc = Path::new("/tmp/provoli-a.pdf");
-        add(&path, doc, Some("fp-1"), Some("First"), 0);
+        add(&path, doc, Some("fp-1"), Some("First"), 0, None);
         assert_eq!(
             entries(&path),
             BTreeMap::from([(
@@ -608,8 +633,8 @@ mod tests {
         let path = temp_file("relocate");
         let old = Path::new("/tmp/provoli-a.pdf");
         let new = Path::new("/tmp/provoli-b.pdf");
-        add(&path, old, Some("fp-1"), Some("First"), 0);
-        add(&path, old, Some("fp-1"), Some("Second"), 2);
+        add(&path, old, Some("fp-1"), Some("First"), 0, None);
+        add(&path, old, Some("fp-1"), Some("Second"), 2, None);
         relocate(&path, new, Some("fp-1"));
         // The entry follows the document: the new key holds it, the
         // old key is gone, the fingerprint rides along.
@@ -631,7 +656,7 @@ mod tests {
             )])
         );
         // A later write under the new key keeps the entry as one.
-        add(&path, new, Some("fp-1"), Some("Third"), 4);
+        add(&path, new, Some("fp-1"), Some("Third"), 4, None);
         assert_eq!(
             load(&path).get("/tmp/provoli-b.pdf"),
             Some(&vec![
@@ -647,7 +672,7 @@ mod tests {
     fn relocate_is_a_noop_without_a_match() {
         let path = temp_file("relocate-noop");
         let old = Path::new("/tmp/provoli-a.pdf");
-        add(&path, old, Some("fp-1"), Some("First"), 0);
+        add(&path, old, Some("fp-1"), Some("First"), 0, None);
         let before = std::fs::read(&path).expect("the file reads");
         // No fingerprint to match: nothing moves.
         relocate(&path, Path::new("/tmp/provoli-b.pdf"), None);
@@ -678,6 +703,7 @@ mod tests {
             Some("fp-1"),
             None,
             1,
+            None,
         );
         // The entry is now fingerprinted, and the legacy bookmark
         // survived the migration.
@@ -733,7 +759,7 @@ mod tests {
     fn an_entry_without_a_fingerprint_stays_path_findable() {
         let path = temp_file("no-fingerprint");
         let old = Path::new("/tmp/provoli-a.pdf");
-        add(&path, old, None, Some("First"), 0);
+        add(&path, old, None, Some("First"), 0, None);
         // A relocation cannot match an entry that carries no
         // fingerprint: it stays under its path, as before task 155.
         relocate(&path, Path::new("/tmp/provoli-b.pdf"), Some("fp-1"));

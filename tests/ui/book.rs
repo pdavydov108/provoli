@@ -12,13 +12,13 @@ use provoli::app::{self, Message};
 use provoli::ui::{LeftMode, Pane};
 use std::collections::BTreeSet;
 
-/// The `(unit, index)` pairs of the book render messages in `messages`:
+/// The `(unit, page)` pairs of the book render messages in `messages`:
 /// which chapter's which page rendered.
 fn book_page_indices(messages: &[Message]) -> BTreeSet<(usize, usize)> {
     messages
         .iter()
         .filter_map(|message| match message {
-            Message::BookPageRendered { unit, index, .. } => Some((*unit, *index)),
+            Message::BookPageRendered { unit, page, .. } => Some((*unit, *page)),
             _ => None,
         })
         .collect()

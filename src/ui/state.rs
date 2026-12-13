@@ -57,15 +57,31 @@ pub struct App {
     document: Option<Arc<crate::core::open::Document>>,
     /// The open EPUB (task 179), kept for the book view: the left pane's
     /// Chapters mode lists its table of contents, the main pane shows the
-    /// selected chapter's rendered pages (task 185 — via
+    /// run of chapters' rendered pages (tasks 185, 194 — via
     /// [`book_source`](Self::book_source)). `None` while a PDF (or
     /// nothing) is loaded — a book and a document never load together;
     /// `load_book`'s wipe and `load`'s reset keep the pair exclusive.
     book: Option<Arc<crate::core::epub::Book>>,
-    /// The index into the open book's chapters the main pane shows (task
-    /// 179); `0` while no book is loaded. `select_chapter` moves it, and
-    /// `load`/`load_book`'s resets restart it at the book's first chapter.
+    /// The index into the open book's chapters the main pane's run
+    /// starts at (tasks 179, 194) — the run's origin chapter; `0` while
+    /// no book is loaded. `select_chapter` moves it, and
+    /// `load`/`load_book`'s resets restart it at the book's first
+    /// chapter. The run's tail may span later chapters as the reader
+    /// scrolls on; this stays the origin.
     book_chapter: usize,
+    /// The run of chapters the main pane's slots span (task 194):
+    /// `(unit, page)` pairs in slot order, from the origin chapter
+    /// onward — the column reads across chapter boundaries, so a slot
+    /// is a chapter's page rather than the pane's page index. The run
+    /// grows at its tail as the reader nears its end
+    /// ([`extend_book_run`](Self::extend_book_run)); empty while no
+    /// book is loaded — the PDF path never touches it.
+    book_run: Vec<(usize, usize)>,
+    /// Whether the run's tail append has stopped trying (task 194): the
+    /// spine ran out, or a chapter would not paginate. Set once, cleared
+    /// when a new run is prepared, so a failed or finished ask is not
+    /// repeated on every scroll report.
+    book_run_stalled: bool,
     /// The open book's rendered-page seam (task 185): the format-agnostic
     /// [`PageSource`](crate::core::pages::PageSource) the main pane's
     /// pages come from — chapters resolve and pages rasterize behind it,
@@ -923,6 +939,8 @@ impl App {
             document: None,
             book: None,
             book_chapter: 0,
+            book_run: Vec::new(),
+            book_run_stalled: false,
             book_source: None,
             properties: None,
             about_open: false,
@@ -1099,13 +1117,20 @@ impl App {
         self.prepare_book_pages();
     }
 
-    /// Prepare one slot per page of the book's current chapter (task
-    /// 185): blitz pages are a fixed [`page_size`][1] each, and the
-    /// chapter's count comes from the seam's lazily-resolved layout —
-    /// the first ask for a chapter is the expensive one (the seam's
-    /// worker resolves it; the count is cached from then on). A chapter
-    /// that will not resolve prepares no slots: the pane stays empty and
-    /// the error is logged, like every other failed open.
+    /// Prepare the main pane's slots for a run of chapters starting at
+    /// the origin chapter (tasks 185, 194): the run's first slots are
+    /// the origin chapter's blitz pages — a fixed [`page_size`][1] each,
+    /// the chapter's count from the seam's lazily-resolved layout (the
+    /// first ask for a chapter is the expensive one; the count is cached
+    /// from then on) — and the tail grows as the reader nears its end
+    /// ([`extend_book_run`](Self::extend_book_run)). A chapter that
+    /// will not resolve prepares no slots: the pane stays empty and the
+    /// error is logged, like every other failed open.
+    ///
+    /// A re-prepare that keeps the origin (a zoom, a density change)
+    /// resizes the slots through [`prepare_book_slots`](Self::
+    /// prepare_book_slots) instead: the run's pairs are layout-derived
+    /// and scale-invariant, so the run — tail included — survives.
     ///
     /// [1]: crate::core::pages::page_size
     fn prepare_book_pages(&mut self) {
@@ -1114,31 +1139,113 @@ impl App {
         let Some(source) = self.book_source.clone() else {
             return;
         };
-        let pages = match source.unit_pages(self.book_chapter) {
+        let origin = self.book_chapter;
+        let pages = match source.unit_pages(origin) {
             Ok(pages) => pages,
             Err(e) => {
-                tracing::error!(chapter = self.book_chapter, %e, "failed to paginate the chapter");
+                tracing::error!(chapter = origin, %e, "failed to paginate the chapter");
+                self.book_run.clear();
                 self.prepare_pages(&[]);
                 return;
             }
         };
-        // The slots' logical sizes: the CSS page geometry times the
-        // viewer's zoom — density-independent, like a document's slots
-        // (`page_sizes`), so a scale-factor change re-rasters without
-        // moving the layout.
-        let size = crate::core::pages::page_size(self.zoom);
-        self.prepare_pages(&vec![size; pages]);
+        // The run starts at the origin chapter (task 194): one slot per
+        // page, in column order; the tail appends the chapters that
+        // follow as the reader scrolls towards their ends.
+        self.book_run = (0..pages).map(|page| (origin, page)).collect();
+        self.book_run_stalled = false;
+        self.prepare_book_slots();
     }
 
-    /// The book's main-pane render inputs (task 185): the seam, the
-    /// chapter to render, and the render scale — one lookup so the app's
-    /// book render tasks need no second trip into the state. `None`
-    /// while no book is open.
+    /// The run's slots at the viewer's current geometry (tasks 185,
+    /// 194): one slot per run pair, the CSS page geometry times the
+    /// zoom — density-independent, like a document's slots
+    /// (`page_sizes`), so a scale-factor change re-rasters without
+    /// moving the layout. The run itself is untouched: its pairs are
+    /// layout-derived and scale-invariant.
+    fn prepare_book_slots(&mut self) {
+        let size = crate::core::pages::page_size(self.zoom);
+        self.prepare_pages(&vec![size; self.book_run.len()]);
+    }
+
+    /// Grow the run's tail (task 194): while the main pane's content
+    /// ends within a screenful of the viewport's bottom, the next
+    /// chapter's pages append — the seam resolves the chapter's count
+    /// lazily, like the origin's did, and the slots join the column
+    /// contiguously. A scroll report calls it before the render ask, so
+    /// the appended pages join the same report's request when the
+    /// viewport reaches them.
+    ///
+    /// The spine ran out, or a chapter would not paginate: the run
+    /// stalls — no more asks until a new origin re-prepares it
+    /// (`book_run_stalled`). The first ask for a chapter resolves its
+    /// layout on the spot (the seam's synchronous contract), the same
+    /// hitch the origin's first prepare carries.
+    fn extend_book_run(&mut self, offset: f32, viewport_height: f32) {
+        let Some(last_unit) = self.book_run.last().map(|&(unit, _)| unit) else {
+            return;
+        };
+        let chapter_count = self.book.as_ref().map_or(0, |book| book.chapters().len());
+        let mut next = last_unit + 1;
+        while !self.book_run_stalled && next < chapter_count {
+            // The content's bottom: the run's last slot's foot. Past a
+            // screenful below the viewport's bottom, the reader has not
+            // reached the end that asks for more.
+            let bottom = match self.pane_geometry(Pane::Main).last() {
+                Some((top, height)) => top + height,
+                None => return,
+            };
+            if bottom > offset + 2.0 * viewport_height {
+                return;
+            }
+            let Some(source) = self.book_source.clone() else {
+                return;
+            };
+            let count = match source.unit_pages(next) {
+                Ok(count) => count,
+                Err(e) => {
+                    tracing::error!(chapter = next, %e, "failed to paginate the chapter");
+                    self.book_run_stalled = true;
+                    return;
+                }
+            };
+            // The chapter's slots join the column — and the run with
+            // them — in page order, at the viewer's zoom like the
+            // origin's.
+            let size = crate::core::pages::page_size(self.zoom);
+            self.book_run.extend((0..count).map(|page| (next, page)));
+            self.pages.extend((0..count).map(|_| PageState {
+                width: size.0,
+                height: size.1,
+                image: None,
+            }));
+            next += 1;
+        }
+        if next >= chapter_count {
+            // The spine ran out: the column ends here for good — until
+            // a new origin re-prepares the run.
+            self.book_run_stalled = true;
+        }
+    }
+
+    /// The run of `(unit, page)` pairs the main pane's slots span (task
+    /// 194): the column's read path — the app maps its slot indices to
+    /// pairs through it, and the tests read the run's shape. Empty while
+    /// no book is loaded; a PDF's column never touches it.
+    pub fn book_run(&self) -> &[(usize, usize)] {
+        &self.book_run
+    }
+
+    /// The book's main-pane render inputs (task 185): the seam and the
+    /// render scale — one lookup so the app's book render tasks need no
+    /// second trip into the state. The pages' `(unit, page)` pairs ride
+    /// the run (task 194), not the context. `None` while no book is
+    /// open.
     pub(crate) fn book_render_context(
         &self,
-    ) -> Option<(Arc<dyn crate::core::pages::PageSource>, usize, f32)> {
+    ) -> Option<(Arc<dyn crate::core::pages::PageSource>, f32)> {
         let source = Arc::clone(self.book_source.as_ref()?);
-        Some((source, self.book_chapter, self.render_scale(Pane::Main)))
+        Some((source, self.render_scale(Pane::Main)))
     }
 
     /// Show the book's `chapter` in the main pane (task 179): `true`
@@ -1147,11 +1254,13 @@ impl App {
     /// out of range or the chapter was already shown, and nothing
     /// changed.
     ///
-    /// The move re-prepares the pages (task 185): the new chapter's
-    /// blitz pages take the main pane's slots, and the recorded offset
-    /// resets with them — the commanded scroll to the chapter's top is
-    /// where the pane is heading, and an eviction keyed to the old
-    /// chapter's position would drop the pages just rendered.
+    /// The move re-origins the run (tasks 185, 194): the clicked
+    /// chapter's blitz pages take the main pane's slots from its first
+    /// page, and the recorded offset resets with them — the commanded
+    /// scroll to the chapter's top is where the pane is heading, and
+    /// an eviction keyed to the old position would drop the pages just
+    /// rendered. The run's tail grows from the new origin as the reader
+    /// scrolls on.
     pub fn select_chapter(&mut self, chapter: usize) -> bool {
         let Some(book) = &self.book else {
             return false;
@@ -1629,7 +1738,14 @@ impl App {
     /// `on_search_step`. Remembers the page, so 008's scroll-sync dedupe
     /// continues from it. `None` while no pages are prepared (no
     /// document): there is nothing to land on.
+    ///
+    /// A book's run reads chapter-locally (task 194): the number is the
+    /// current chapter's local page (the numbering the field mirrors),
+    /// clamped to that chapter's count — see [`book_jump_to_page`].
     pub fn jump_to_page(&mut self, page: usize) -> Option<(f32, Option<f32>)> {
+        if self.has_book() && !self.book_run.is_empty() {
+            return self.book_jump_to_page(page);
+        }
         let total = self.pages.len();
         if total == 0 {
             return None;
@@ -1638,6 +1754,34 @@ impl App {
         let main_top = self.page_tops(Pane::Main)[index];
         let left_top = self.left_top_for_page(index);
         self.current_page = index;
+        if let Some(left_top) = left_top {
+            // The jump commands the left pane too: it supersedes any
+            // in-flight recenter (see `mark_left_command`).
+            self.mark_left_command(left_top);
+        }
+        Some((main_top, left_top))
+    }
+
+    /// The jump field's book path (task 194): the typed number is the
+    /// current chapter's local page — the numbering the field mirrors —
+    /// clamped to that chapter's count. The chapter's pages are
+    /// contiguous in the run (the origin chapter whole, each appended
+    /// chapter whole), so the landing slot is the chapter's first slot
+    /// plus the local page. `None` while the current page names no run
+    /// slot or the chapter's count will not resolve.
+    fn book_jump_to_page(&mut self, page: usize) -> Option<(f32, Option<f32>)> {
+        let &(unit, _) = self.book_run.get(self.current_page)?;
+        let source = self.book_source.as_ref()?;
+        let count = source.unit_pages(unit).ok()?;
+        if count == 0 {
+            return None;
+        }
+        let local = page.clamp(1, count) - 1;
+        let first = self.book_run.iter().position(|&(u, _)| u == unit)?;
+        let slot = first + local;
+        let main_top = *self.page_tops(Pane::Main).get(slot)?;
+        let left_top = self.left_top_for_page(slot);
+        self.current_page = slot;
         if let Some(left_top) = left_top {
             // The jump commands the left pane too: it supersedes any
             // in-flight recenter (see `mark_left_command`).
@@ -1711,20 +1855,72 @@ impl App {
     /// `core::user_bookmarks::add`, so state and file keep the same
     /// order. `None` while no document is loaded — there is no page to
     /// bookmark.
+    ///
+    /// A book's run records the chapter too (task 194): the stored page
+    /// is the chapter's local page — the numbering the row displays —
+    /// and `chapter` names the chapter it belongs to, so the bookmark
+    /// survives the run's origin moving.
     pub fn add_bookmark(&mut self) -> Option<crate::core::user_bookmarks::UserBookmark> {
-        let page = self.current_page;
         if self.pages.is_empty() {
             return None;
         }
-        let bookmark = crate::core::user_bookmarks::UserBookmark {
-            // The page is stored 0-based; the default title is its
-            // 1-based number, as the core's titleless `add` names it.
-            title: format!("Page {}", page + 1),
-            page,
+        let bookmark = match self.book_run.get(self.current_page).copied() {
+            // A book's page (task 194): the chapter's local page, with
+            // the chapter recorded beside it.
+            Some((unit, page)) => crate::core::user_bookmarks::UserBookmark {
+                // The default title is the 1-based local page number,
+                // as the core's titleless `add` names it.
+                title: format!("Page {}", page + 1),
+                page,
+                chapter: Some(unit),
+            },
+            // A document's page: the bare 0-based slot index.
+            None => {
+                let page = self.current_page;
+                crate::core::user_bookmarks::UserBookmark {
+                    title: format!("Page {}", page + 1),
+                    page,
+                    chapter: None,
+                }
+            }
         };
         // Cloned to store the entry and return it.
         self.user_bookmarks.push(bookmark.clone());
         Some(bookmark)
+    }
+
+    /// The user clicked a bookmark of the book (task 194): the bookmark
+    /// names a chapter and the chapter-local page. The run re-origins to
+    /// the chapter — the run is lazy, and the bookmark may name a
+    /// chapter beyond its materialized tail — and the main pane lands on
+    /// the page's top, remembering it like any slot click. The caller
+    /// commands the pane and renders from there, as `chapter_clicked`
+    /// does. `None` while no book is open, the chapter is out of range,
+    /// or the page will not resolve.
+    pub fn on_book_bookmark_click(&mut self, chapter: usize, page: usize) -> Option<(Pane, f32)> {
+        let chapter_count = self.book.as_ref()?.chapters().len();
+        if chapter >= chapter_count {
+            return None;
+        }
+        // Re-origin even when the chapter is already the run's origin
+        // (`select_chapter` reports no move then): the reader may have
+        // scrolled deep into the run, and the click lands on the page.
+        self.select_chapter(chapter);
+        let source = self.book_source.as_ref()?;
+        let count = source.unit_pages(chapter).ok()?;
+        if page >= count {
+            return None;
+        }
+        // The re-origin run holds the chapter from its first slot, so
+        // the page's slot is the local page itself; the scan is the
+        // belt-and-braces that the run really holds it.
+        let slot = self
+            .book_run
+            .iter()
+            .position(|&(unit, local)| unit == chapter && local == page)?;
+        let top = *self.page_tops(Pane::Main).get(slot)?;
+        self.current_page = slot;
+        Some((Pane::Main, top))
     }
 
     /// Drop the user bookmark at `index` from the open document's list
@@ -2280,6 +2476,13 @@ impl App {
             // it anchors the eviction keep-window (task 057). The left
             // pane's offset is recorded by the sync logic.
             self.last_main_offset = offset;
+            // The run grows at its tail (task 194): near the column's
+            // end the next chapter's pages append — before the render
+            // ask below, so the appended pages join the same report's
+            // request when the viewport reaches them.
+            if self.book_source.is_some() {
+                self.extend_book_run(offset, viewport_height);
+            }
         }
         // The reporting pane's viewport, requested for rendering (task
         // 056). A left report while the pane shows bookmarks or the
@@ -2695,14 +2898,29 @@ impl App {
     /// The header's jump field's mirrored value while it mirrors the
     /// scroll state (task 060; task 111): the current page (1-based),
     /// the bare number — the total is the static suffix beside the
-    /// field, `page_total` — `None` while no pages are prepared.
+    /// field, `page_total` — `None` while no pages are prepared. A
+    /// book's run reads chapter-locally (task 194): the page of the
+    /// chapter whose page is under the scroll, within that chapter.
     pub(crate) fn page_indicator(&self) -> Option<String> {
+        if self.has_book() {
+            return self
+                .book_run
+                .get(self.current_page)
+                .map(|&(_, page)| (page + 1).to_string());
+        }
         (!self.pages.is_empty()).then(|| (self.current_page + 1).to_string())
     }
 
     /// The document's page count (task 111): the jump field's static
-    /// " / N" suffix; `None` while no document is loaded.
+    /// " / N" suffix; `None` while no document is loaded. A book's run
+    /// reads chapter-locally too (task 194): the chapter under the
+    /// scroll's own page count.
     pub(crate) fn page_total(&self) -> Option<usize> {
+        if self.has_book() {
+            let &(unit, _) = self.book_run.get(self.current_page)?;
+            let source = self.book_source.as_ref()?;
+            return source.unit_pages(unit).ok();
+        }
         (!self.pages.is_empty()).then_some(self.pages.len())
     }
 
@@ -2772,12 +2990,13 @@ impl App {
                 offset,
             });
         }
-        // The book (task 185): the chapter's page count is
-        // scale-invariant, so the re-prepare only resizes the slots.
-        // A chapter that will not paginate (its resolve failed — the
+        // The book (tasks 185, 194): the run's pairs are scale-invariant
+        // (the layout they came from does not move with the zoom), so
+        // the re-prepare only resizes the slots — the run and its tail
+        // survive. A run that will not resolve (its prepare failed — the
         // worker may be gone) leaves the pane empty: the zoom still
         // landed, and the empty pane asks for no renders.
-        self.prepare_book_pages();
+        self.prepare_book_slots();
         if self.pages.is_empty() {
             return Some(ZoomRefresh::Book {
                 pages: Vec::new(),
@@ -2871,7 +3090,9 @@ impl App {
     /// text, nothing to re-raster.
     fn refresh_book_density(&mut self) -> DensityRefresh {
         let current = self.current_page;
-        self.prepare_book_pages();
+        // The run survives (task 194): its pairs are layout-derived, so
+        // only the slots' sizes move with the density.
+        self.prepare_book_slots();
         self.current_page = current;
         let main =
             self.request_rendering(Pane::Main, self.last_main_offset, self.viewport(Pane::Main));
@@ -5906,9 +6127,9 @@ mod tests {
         let file = temp_file("bookmarks-load");
         let a = Path::new("/tmp/provoli-bookmarks-a.pdf");
         let b = Path::new("/tmp/provoli-bookmarks-b.pdf");
-        crate::core::user_bookmarks::add(&file, b, Some("fp-b"), None, 0);
-        crate::core::user_bookmarks::add(&file, a, Some("fp-a"), None, 1);
-        crate::core::user_bookmarks::add(&file, a, Some("fp-a"), None, 3);
+        crate::core::user_bookmarks::add(&file, b, Some("fp-b"), None, 0, None);
+        crate::core::user_bookmarks::add(&file, a, Some("fp-a"), None, 1, None);
+        crate::core::user_bookmarks::add(&file, a, Some("fp-a"), None, 3, None);
 
         let mut app = App::new();
         app.load_user_bookmarks(&file, a, Some("fp-a"));
@@ -5920,10 +6141,12 @@ mod tests {
                 crate::core::user_bookmarks::UserBookmark {
                     title: "Page 2".into(),
                     page: 1,
+                    chapter: None,
                 },
                 crate::core::user_bookmarks::UserBookmark {
                     title: "Page 4".into(),
                     page: 3,
+                    chapter: None,
                 },
             ]
         );

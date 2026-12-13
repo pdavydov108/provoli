@@ -316,3 +316,30 @@
 - **what**: the book view's pages are slices of the chapter's continuous layout (scroll the viewport to `page × PAGE_HEIGHT_CSS` and raster — 180's spike shape, inherited by 184), so a page break falls wherever the slice math lands: mid-line, mid-heading, or through an illustration — the owner's first real-book run (2026-12-12) surfaced both cuts. Decision (owner, 2026-12-12): page breaks snap to block boundaries at resolve time — a paragraph, heading, or image box moves whole to the next page, and a page may end early with whitespace at its bottom, like a print page break. The owner's words: "as long as we have chosen to split epubs to pages for now, this feels like the right thing to do."
 - **consequences**: pages no longer pack to the bottom edge — the whitespace is the accepted cost of never cutting content; a block taller than one page still splits (documented limit, not fixed); the fix is seam-internal (`src/core/pages.rs`, task 187) — slots stay `page_size(zoom)` uniform and the `PageSource` contract (unit-scoped, fixed-size pages) is untouched.
 - **implementation record (task 187, 2026-12-13)**: a page renders as the slice `[offset, next offset or content end)`, rastered at the slice's device height (the truncation `page_size` uses, capped at the slot) and padded with white rows to the uniform slot — the padding is the page's bottom margin, and `PageImage`, the trait and the UI stay exactly as 185 landed them. The first offset is the first block top, not 0: the leading margin (a body's 8px, say) is not shown, and a full-page first block (a cover image) no longer strands an empty sliver page above it. Break candidates: block boxes via blitz's `is_or_contains_block` plus in-flow replaced tags mirrored from blitz's `pub(crate)` list (an inline `<img>` is not a block box), the root element skipped. Consequences: page counts may exceed the old `ceil` math; `BLITZ_PAGE0_SIGNATURE` moved because page 0 now starts at the content's top — both recorded in the task's Notes.
+
+## The book's column is a lazy run of chapters; numbering stays chapter-local (task 194, M26, 2026-12-13)
+- **what**: the owner (2026-12-13) asked for the book's main pane to read
+  like the PDF's — one continuous column, the next chapter's pages after
+  a chapter's end instead of a TOC click. Two decisions were put to the
+  owner and answered the same day: **(1) lazy run** — the tail's chapters
+  append as the reader scrolls towards their end (the seam resolves each
+  count on demand), not whole-book pagination at boot: zero startup cost,
+  and a TOC click is an origin switch so lazy growth costs nothing on
+  jumps; **(2) chapter-local numbering** — the jump field, the PageStep
+  hotkeys and the bookmark rows keep reading per chapter (the page of the
+  chapter whose page is under the scroll), not run-global. The column
+  stays contiguous with no visual chapter separator: the previous
+  chapter's bottom margin (187's whitespace) reads as the gap before the
+  next chapter's first page.
+- **consequences**: the slots are `(unit, page)` pairs in a run
+  (`book_run`), so the render request/answer, the stale-render arm and
+  the bookmark's stored identity all key on the pair —
+  `UserBookmark` gains `chapter: Option<usize>` (`serde(default)`, old
+  files load) and a bookmarked chapter click re-origins the run and lands
+  on the local page. Zoom/density re-prepares resize the slots only: the
+  pairs are layout-derived, so an extended tail survives a zoom. The run
+  stalls (no more tail asks) on spine exhaustion or a failed paginate
+  until a re-prepare. Accepted limitations, recorded in the task's Notes:
+  the first count resolve per chapter is synchronous (a hitch at each
+  boundary; prefetch is a possible follow-up), and the PageStep hotkeys
+  become chapter-local for books through the shared numbering accessors.

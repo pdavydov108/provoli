@@ -1173,6 +1173,7 @@ mod tests {
         crate::core::user_bookmarks::UserBookmark {
             title: title.into(),
             page,
+            chapter: None,
         }
     }
 

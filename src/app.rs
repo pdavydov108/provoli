@@ -28,12 +28,14 @@ pub enum Message {
         image: Handle,
     },
     /// A page of the open book's rendered view (task 185): the seam's
-    /// worker painted page `index` of chapter `unit`. The unit rides
-    /// along so a chapter switch mid-render drops the stale image —
-    /// the slots it would land in belong to another chapter by then.
+    /// worker painted page `page` of chapter `unit`. The pair rides
+    /// along so a render whose `(unit, page)` the run no longer holds
+    /// drops at the arm (task 194) — a chapter switch mid-render leaves
+    /// the old run's jobs in flight; their images would land in another
+    /// chapter's slots.
     BookPageRendered {
         unit: usize,
-        index: usize,
+        page: usize,
         image: Handle,
     },
     ThumbnailRendered {
@@ -1109,20 +1111,20 @@ fn page_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Message
     Task::none()
 }
 
-/// The `BookPageRendered` arm (task 185): store the book's page — but
-/// only while its chapter is still the one shown. A chapter switch
-/// mid-render re-prepared the slots for the new chapter: the image's
-/// unit no longer matches, and landing it would paint another
-/// chapter's page. The stale image drops; the new chapter's own
-/// render task fills its slots.
-fn book_page_rendered(
-    app: &mut ui::App,
-    unit: usize,
-    index: usize,
-    image: Handle,
-) -> Task<Message> {
-    if app.book_chapter() == unit {
-        app.complete_page(index, image);
+/// The `BookPageRendered` arm (tasks 185, 194): store the book's page —
+/// but only while the run still holds the image's `(unit, page)` pair.
+/// A chapter switch mid-render re-prepares the slots for the new run:
+/// the pair is no longer in it, and landing the image would paint
+/// another chapter's page. The stale image drops; the new run's own
+/// render task fills its slots. The pair's slot is the run's index —
+/// the column's read path.
+fn book_page_rendered(app: &mut ui::App, unit: usize, page: usize, image: Handle) -> Task<Message> {
+    let slot = app
+        .book_run()
+        .iter()
+        .position(|&(u, p)| u == unit && p == page);
+    if let Some(slot) = slot {
+        app.complete_page(slot, image);
         // The render can land after the user scrolled past its page
         // (task 057): evict what the viewports left behind.
         app.evict_offscreen();
@@ -1264,8 +1266,8 @@ fn zoom(app: &mut ui::App, change: ui::Zoom) -> Task<Message> {
             // here).
             render_task(doc, ui::Pane::Main, app.render_scale(ui::Pane::Main), pages),
         ),
-        // The book (task 185): the seam re-renders the shown
-        // chapter's pages at the new scale.
+        // The book (tasks 185, 194): the seam re-renders the run's
+        // pages at the new scale.
         ui::ZoomRefresh::Book { pages, offset } => {
             (offset, book_render(app, pages).unwrap_or(Task::none()))
         }
@@ -1451,6 +1453,7 @@ fn bookmark_added(app: &mut ui::App) -> Task<Message> {
             app.document_fingerprint(),
             None,
             bookmark.page,
+            bookmark.chapter,
         );
     }
     Task::none()
@@ -1481,17 +1484,34 @@ fn bookmark_removed(app: &mut ui::App, index: usize) -> Task<Message> {
 }
 
 /// The `BookmarkClicked` arm: a single press navigates to the row's
-/// page (task 070).
+/// page (task 070). A book's bookmark (task 194) carries its chapter:
+/// the run re-origins to the chapter and the pane lands on the
+/// chapter-local page's top, as a chapter click does.
 fn bookmark_clicked(app: &mut ui::App, index: usize) -> Task<Message> {
-    let Some(page) = app
+    let Some((chapter, page)) = app
         .user_bookmarks()
         .get(index)
-        .map(|bookmark| bookmark.page)
+        .map(|bookmark| (bookmark.chapter, bookmark.page))
     else {
         // No such row (nothing loaded): nothing to do.
         return Task::none();
     };
-    thumbnail_clicked(app, page)
+    match chapter {
+        Some(chapter) => match app.on_book_bookmark_click(chapter, page) {
+            Some((target, offset)) => {
+                let pages = app.request_rendering(ui::Pane::Main, offset, None);
+                Task::batch(vec![
+                    command_scroll(target.id(), offset),
+                    book_render(app, pages).unwrap_or(Task::none()),
+                ])
+            }
+            // No book open, or the bookmark names no page: nothing
+            // to do.
+            None => Task::none(),
+        },
+        // A document's bookmark: the bare page index, as before.
+        None => thumbnail_clicked(app, page),
+    }
 }
 
 /// The `BookmarkDoubleClicked` arm (task 094, the fork's native
@@ -1858,8 +1878,8 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
         Message::PageRendered { index, image } => page_rendered(app, index, image),
-        Message::BookPageRendered { unit, index, image } => {
-            book_page_rendered(app, unit, index, image)
+        Message::BookPageRendered { unit, page, image } => {
+            book_page_rendered(app, unit, page, image)
         }
         Message::ThumbnailRendered { index, image } => thumbnail_rendered(app, index, image),
         Message::Scrolled {
@@ -2213,10 +2233,10 @@ fn scrolled_task(
     let render_task = if pages.is_empty() {
         None
     } else if app.has_book() && pane == ui::Pane::Main {
-        // The book's viewport (task 185): the seam renders the shown
-        // chapter's pages — one job per page on its worker, nearest
-        // first. The book's left pane is the TOC: its reports name no
-        // pages (the previews are never prepared for it).
+        // The book's viewport (tasks 185, 194): the seam renders the
+        // run's pages — one job per page on its worker, nearest first.
+        // The book's left pane is the TOC: its reports name no pages
+        // (the previews are never prepared for it).
         book_render(app, pages)
     } else {
         // The viewport the report names: one background render per new
@@ -2251,56 +2271,66 @@ fn page_handle(page: core::render::PageImage) -> Handle {
     Handle::from_rgba(page.width, page.height, page.rgba)
 }
 
-/// The book's render task for `pages` (task 185): the seam, the shown
-/// chapter, and the render scale come from the state in one lookup.
-/// `None` while no book is open or `pages` is empty — nothing to do.
+/// The book's render task for `pages` (tasks 185, 194): the seam and
+/// the render scale come from the state in one lookup, and each slot
+/// names its `(unit, page)` pair through the run. `None` while no book
+/// is open or `pages` is empty — nothing to do.
 fn book_render(app: &ui::App, pages: Vec<usize>) -> Option<Task<Message>> {
     if pages.is_empty() {
         return None;
     }
-    let (source, unit, scale) = app.book_render_context()?;
-    Some(book_render_task(source, unit, scale, pages))
+    let (source, scale) = app.book_render_context()?;
+    // The slots are the run's indices (task 194): each names the
+    // `(unit, page)` pair to render — a slot the run does not hold
+    // (nothing prepared it) asks for nothing.
+    let jobs: Vec<(usize, usize)> = pages
+        .iter()
+        .filter_map(|&slot| app.book_run().get(slot).copied())
+        .collect();
+    if jobs.is_empty() {
+        return None;
+    }
+    Some(book_render_task(source, scale, jobs))
 }
 
 /// The book's background render (task 185): [`render_task`]'s stream
 /// shape over the [`PageSource`][1] seam — one job per page, the
 /// requests' order (nearest first) the workers' queue order, failures
 /// logged and skipped like the document's, their placeholders staying
-/// pending. The unit rides in every message, so a chapter switch
-/// mid-render drops the stale images at the arm.
+/// pending. The `(unit, page)` pair rides in every message (task 194),
+/// so a render whose pair the run no longer holds drops at the arm.
 ///
 /// [1]: crate::core::pages::PageSource
 fn book_render_task(
     source: Arc<dyn core::pages::PageSource>,
-    unit: usize,
     scale: f32,
-    pages: Vec<usize>,
+    jobs: Vec<(usize, usize)>,
 ) -> Task<Message> {
     Task::stream(
-        stream::iter(pages)
-            .then(move |index| {
+        stream::iter(jobs)
+            .then(move |(unit, page)| {
                 let source = Arc::clone(&source);
                 async move {
-                    match source.render_page(unit, index, scale) {
-                        Ok(page) => Some(book_render_message(unit, index, page)),
+                    match source.render_page(unit, page, scale) {
+                        Ok(image) => Some(book_render_message(unit, page, image)),
                         Err(e) => {
-                            tracing::error!(unit, page = index, %e, "failed to render book page");
+                            tracing::error!(unit, page, %e, "failed to render book page");
                             None
                         }
                     }
                 }
             })
-            .filter_map(|page| async move { page }),
+            .filter_map(|message| async move { message }),
     )
 }
 
-/// The message for the book's render of page `index` of chapter
-/// `unit` (task 185).
-fn book_render_message(unit: usize, index: usize, page: core::render::PageImage) -> Message {
+/// The message for the book's render of page `page` of chapter
+/// `unit` (tasks 185, 194).
+fn book_render_message(unit: usize, page: usize, image: core::render::PageImage) -> Message {
     Message::BookPageRendered {
         unit,
-        index,
-        image: page_handle(page),
+        page,
+        image: page_handle(image),
     }
 }
 
@@ -4044,7 +4074,7 @@ mod tests {
         let rendered: Vec<(usize, usize)> = messages
             .iter()
             .filter_map(|message| match message {
-                Message::BookPageRendered { unit, index, .. } => Some((*unit, *index)),
+                Message::BookPageRendered { unit, page, .. } => Some((*unit, *page)),
                 _ => None,
             })
             .collect();
@@ -4076,7 +4106,7 @@ mod tests {
                 message,
                 Message::BookPageRendered {
                     unit: 1,
-                    index: 0,
+                    page: 0,
                     ..
                 }
             )),
@@ -4102,7 +4132,7 @@ mod tests {
             &mut app,
             Message::BookPageRendered {
                 unit: 0,
-                index: 0,
+                page: 0,
                 image,
             },
         );
@@ -4171,6 +4201,241 @@ mod tests {
         assert_eq!(app.book_chapter(), 1, "an out-of-range chapter is ignored");
         let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
         assert_eq!(app.book_chapter(), 1, "a repeat changes nothing");
+    }
+
+    /// Task 194: the column runs across chapter boundaries — a scroll
+    /// report near the run's tail appends the next chapter's pages:
+    /// the slots span the boundary, the column's geometry grows with
+    /// the run, and the render ask covers the appended pages.
+    #[test]
+    fn update_scrolling_near_a_chapter_end_appends_the_next_chapter() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // The origin chapter's pages: the run starts there.
+        let tops = app.page_tops(ui::Pane::Main);
+        let n = tops.len();
+        assert!(n > 0, "the chapter's pages are prepared");
+        // A report at the chapter's last page: the viewport sits
+        // within a screenful of the column's end, so the run's tail
+        // grows.
+        let task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[n - 1],
+                viewport_height: 4000.0,
+            },
+        );
+        let run = app.book_run();
+        assert!(run.len() > n, "the run grew past the chapter's end");
+        assert_eq!(
+            run.get(n),
+            Some(&(1, 0)),
+            "the next chapter's first page joins the column"
+        );
+        assert_eq!(
+            app.page_tops(ui::Pane::Main).len(),
+            run.len(),
+            "the column's geometry grew with the run"
+        );
+        // The render ask covers the appended pages: chapter 2's first
+        // page renders.
+        let rendered: Vec<(usize, usize)> = task_messages(task)
+            .iter()
+            .filter_map(|message| match message {
+                Message::BookPageRendered { unit, page, .. } => Some((*unit, *page)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            rendered.contains(&(1, 0)),
+            "the appended chapter's first page renders"
+        );
+    }
+
+    /// Task 194: a table-of-contents click re-origins the run — the
+    /// slots rebuild from the clicked chapter (the extended run's
+    /// chapter-1 slots are gone), and the stale arm is keyed on the
+    /// run: a render of the old run's page drops while the new run's
+    /// own lands.
+    #[test]
+    fn update_chapter_clicked_re_origins_the_run() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // Extend the run into chapter 2: the report near chapter 1's
+        // end appends it (the pin above).
+        let tops = app.page_tops(ui::Pane::Main);
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[tops.len() - 1],
+                viewport_height: 4000.0,
+            },
+        );
+        assert!(
+            app.book_run().iter().any(|&(unit, _)| unit == 1),
+            "the run spans into chapter 2 before the click"
+        );
+        // The click re-origins: the run restarts at the clicked
+        // chapter, and the pane is commanded to its top.
+        let task = update(&mut app, Message::ChapterClicked { chapter: 1 });
+        assert_eq!(app.book_chapter(), 1);
+        assert_eq!(
+            app.book_run().first(),
+            Some(&(1, 0)),
+            "the run restarts at the clicked chapter"
+        );
+        assert!(
+            app.book_run().iter().all(|&(unit, _)| unit == 1),
+            "the old run's chapter-1 slots are gone"
+        );
+        // The re-origin run renders from its top (the scroll command
+        // itself carries no message).
+        assert!(
+            task_messages(task).iter().any(|message| matches!(
+                message,
+                Message::BookPageRendered {
+                    unit: 1,
+                    page: 0,
+                    ..
+                }
+            )),
+            "the re-origin run renders from its top"
+        );
+        // The stale arm is keyed on the run: a render of a page the
+        // run no longer holds drops, the run's own lands.
+        let stale = Handle::from_rgba(2, 2, vec![0u8; 16]);
+        let _task = update(
+            &mut app,
+            Message::BookPageRendered {
+                unit: 0,
+                page: 0,
+                image: stale,
+            },
+        );
+        assert_eq!(app.pages_rendered(), 0, "the old run's render drops");
+        let fresh = Handle::from_rgba(2, 2, vec![0u8; 16]);
+        let _task = update(
+            &mut app,
+            Message::BookPageRendered {
+                unit: 1,
+                page: 0,
+                image: fresh,
+            },
+        );
+        assert_eq!(app.pages_rendered(), 1, "the run's own render lands");
+    }
+
+    /// Task 194: the numbering stays chapter-local — in a multi-chapter
+    /// run the jump field mirrors the local page of the chapter under
+    /// the scroll, its total is that chapter's own count, and a jump
+    /// lands on the local page within the run.
+    #[test]
+    fn update_book_jump_field_reads_the_chapter_under_the_scroll() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let tops = app.page_tops(ui::Pane::Main);
+        let n = tops.len();
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[n - 1],
+                viewport_height: 4000.0,
+            },
+        );
+        let run_len = app.book_run().len();
+        let chapter_2_pages = run_len - n;
+        assert!(chapter_2_pages > 0, "the run spans into chapter 2");
+        // The scroll settles on the run's tail chapter: the field
+        // reads that chapter's local pages.
+        let tops = app.page_tops(ui::Pane::Main);
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[n],
+                viewport_height: 4000.0,
+            },
+        );
+        assert_eq!(
+            app.page_indicator().as_deref(),
+            Some("1"),
+            "the field reads the chapter under the scroll, locally"
+        );
+        assert_eq!(
+            app.page_total(),
+            Some(chapter_2_pages),
+            "the total is the chapter's own count"
+        );
+        // A jump lands on the local page within the run: the chapter's
+        // last page is the run's tail slot.
+        let (top, left) = app
+            .jump_to_page(chapter_2_pages)
+            .expect("the chapter has the page");
+        assert_eq!(
+            app.current_page(),
+            run_len - 1,
+            "the jump lands on the chapter's local last page"
+        );
+        assert_eq!(top, app.page_tops(ui::Pane::Main)[run_len - 1]);
+        assert_eq!(left, None, "the book's left pane is the TOC");
+    }
+
+    /// Task 194: a bookmark recorded mid-run carries its chapter — the
+    /// stored page is the chapter's local page, and clicking the row
+    /// re-origins the run to the chapter and lands on the page.
+    #[test]
+    fn update_book_bookmark_records_the_chapter_and_returns_to_it() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let tops = app.page_tops(ui::Pane::Main);
+        let n = tops.len();
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[n - 1],
+                viewport_height: 4000.0,
+            },
+        );
+        let chapter_2_pages = app.book_run().len() - n;
+        assert!(chapter_2_pages > 0, "the run spans into chapter 2");
+        // Settle on the tail chapter, land on its last page, record
+        // it.
+        let tops = app.page_tops(ui::Pane::Main);
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[n],
+                viewport_height: 4000.0,
+            },
+        );
+        app.jump_to_page(chapter_2_pages)
+            .expect("the chapter has the page");
+        let bookmark = app.add_bookmark().expect("a page to bookmark");
+        assert_eq!(
+            bookmark.chapter,
+            Some(1),
+            "the bookmark carries its chapter"
+        );
+        assert_eq!(
+            bookmark.page,
+            chapter_2_pages - 1,
+            "the stored page is the chapter's local page"
+        );
+        // The click re-origins the run to the chapter and lands on
+        // the page: the run restarts at chapter 2, so the slot is the
+        // local page itself.
+        let _task = update(&mut app, Message::BookmarkClicked { index: 0 });
+        assert_eq!(
+            app.book_run().first(),
+            Some(&(1, 0)),
+            "the run re-origins to the chapter"
+        );
+        assert_eq!(
+            app.current_page(),
+            chapter_2_pages - 1,
+            "the pane lands on the bookmarked page"
+        );
     }
 
     #[test]
