@@ -578,17 +578,110 @@ fn tooltips_scale_with_the_pane_width() {
     harness::remove_temp_files_prefixed(&prefix);
 }
 
-/// Diffs two same-size frames and returns `(changed, boxed)`: whether
-/// the second frame differs from the first at all, and how many pixels
-/// inside the changed region's bounding box match `fill` (±2) in the
-/// second frame — the tooltip box's fill when a box opened, zero when
-/// the changed region holds no fill (a fitting row's hover paints
-/// nothing, and a boxless label's glyphs match no fill).
-fn fill_pixels_in_diff_region(
-    before: &image::RgbImage,
-    after: &image::RgbImage,
-    fill: (u8, u8, u8),
-) -> (bool, usize) {
+/// Task 193: the chapter tooltip wraps at a capped width — the owner's
+/// ask (2026-12-13) — instead of stretching the full label on one line
+/// across the window. The rendered frame stays the observable (task
+/// 085: the tooltip overlay exposes no operation): the baseline→hover
+/// diff region's bounding box is the tooltip's painted box. The
+/// fixture's 110-character label spans ~742px on one line (task 192's
+/// calibration); a box wrapped at the cap is the cap plus the
+/// tooltip's padding wide and several lines tall. The full label still
+/// rides in it — the tooltip's content is the same `text(node.label())`
+/// task 189 pins, only width-constrained — and the fill floor (task
+/// 190's helper) holds for the wrapped box.
+#[test]
+fn the_chapter_tooltip_wraps_at_a_capped_width() {
+    const HEAD: &str = "A chapter title lo";
+    // The view's wrap cap (task 193), mirrored here because the view
+    // keeps it private: the label wraps at this width, and the box adds
+    // the tooltip's padding on each side.
+    const TOOLTIP_WRAP_CAP: f32 = 360.0;
+    // The tooltip's padding — the theme's `space_xxs`, the value the
+    // cosmic helper attaches (not iced's own 5px default).
+    let padding = cosmic::theme::spacing().space_xxs as f32;
+
+    let harness = harness::Harness::boot("long-toc.epub");
+    let mut sim = harness::view_simulator(&harness.app);
+    let row = sim
+        .find(
+            |candidate: iced_test::selector::Candidate<'_>| match candidate {
+                iced_test::selector::Candidate::Text {
+                    content,
+                    bounds,
+                    visible_bounds,
+                    ..
+                } if content.starts_with(HEAD) => Some(visible_bounds.unwrap_or(bounds)),
+                _ => None,
+            },
+        )
+        .expect("the truncated chapter row");
+
+    let theme = cosmic::Theme::dark();
+    // The tooltip's fill — the theme's own style for the class the
+    // cosmic helper attaches.
+    let fill = match theme.style(&cosmic::theme::Container::Tooltip).background {
+        Some(cosmic::iced::Background::Color(color)) => (
+            (color.r * 255.0).round() as u8,
+            (color.g * 255.0).round() as u8,
+            (color.b * 255.0).round() as u8,
+        ),
+        background => panic!("the tooltip class carries a solid fill: {background:?}"),
+    };
+
+    let prefix = format!("provoli-tooltip-wrap-{}", std::process::id());
+    // Stale dumps under a reused pid would be compared against instead
+    // of rewritten, so the prefix is cleared first.
+    harness::remove_temp_files_prefixed(&prefix);
+    let base_png = dump_png(&mut sim, &theme, &prefix, "base");
+    let center = row.center();
+    sim.point_at(center);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: center },
+    )]);
+    let hover_png = dump_png(&mut sim, &theme, &prefix, "hover");
+
+    let base = image::open(&base_png).expect("the baseline dump").to_rgb8();
+    let hovered = image::open(&hover_png).expect("the hovered dump").to_rgb8();
+    assert_eq!(base.dimensions(), hovered.dimensions());
+    // The dump's pixels per logical pixel: the sim's window is 1024
+    // logical px wide, the dump carries the renderer's scale.
+    let scale = base.width() as f32 / 1024.0;
+
+    let (width, height) =
+        diff_region_size(&base, &hovered).expect("hovering the truncated row opens its tooltip");
+
+    // Capped: the box is the cap plus the padding, well under the
+    // single-line width the unwrapped label stretched to.
+    let capped = (TOOLTIP_WRAP_CAP + 2.0 * padding) * scale;
+    assert!(
+        width as f32 <= capped + 4.0 * scale,
+        "the tooltip box stays within the wrap cap: {width}px vs {capped}px"
+    );
+
+    // Wrapped: taller than a single line's box (the row is one line
+    // tall; the box adds the padding) — the label stacks lines at the
+    // cap instead of stretching.
+    let single_line = (row.height + 2.0 * padding) * scale;
+    assert!(
+        height as f32 > single_line,
+        "the label wraps to more than one line: {height}px vs a single-line box's {single_line}px"
+    );
+
+    // The fill floor still holds for the wrapped box (task 190).
+    let (changed, boxed) = fill_pixels_in_diff_region(&base, &hovered, fill);
+    assert!(changed, "hovering paints the tooltip");
+    assert!(
+        boxed >= 100,
+        "the wrapped label sits on a box of the theme's tooltip fill: {boxed} px"
+    );
+
+    harness::remove_temp_files_prefixed(&prefix);
+}
+
+/// The bounding box (inclusive) of the pixels two same-size frames
+/// differ on, or `None` when the frames are identical — the changed
+/// region's extent, which the tooltip pins read the box from.
+fn diff_region(before: &image::RgbImage, after: &image::RgbImage) -> Option<(u32, u32, u32, u32)> {
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for (index, (a, b)) in before.pixels().zip(after.pixels()).enumerate() {
         if a != b {
@@ -600,8 +693,33 @@ fn fill_pixels_in_diff_region(
         }
     }
     if x1 < x0 || y1 < y0 {
-        return (false, 0);
+        None
+    } else {
+        Some((x0, y0, x1, y1))
     }
+}
+
+/// The bounding box's `(width, height)` in pixels, or `None` when the
+/// frames are identical (task 193's wrap pin measures the tooltip
+/// box's extent with it).
+fn diff_region_size(before: &image::RgbImage, after: &image::RgbImage) -> Option<(u32, u32)> {
+    diff_region(before, after).map(|(x0, y0, x1, y1)| (x1 - x0 + 1, y1 - y0 + 1))
+}
+
+/// Diffs two same-size frames and returns `(changed, boxed)`: whether
+/// the second frame differs from the first at all, and how many pixels
+/// inside the changed region's bounding box match `fill` (±2) in the
+/// second frame — the tooltip box's fill when a box opened, zero when
+/// the changed region holds no fill (a fitting row's hover paints
+/// nothing, and a boxless label's glyphs match no fill).
+fn fill_pixels_in_diff_region(
+    before: &image::RgbImage,
+    after: &image::RgbImage,
+    fill: (u8, u8, u8),
+) -> (bool, usize) {
+    let Some((x0, y0, x1, y1)) = diff_region(before, after) else {
+        return (false, 0);
+    };
     let boxed = after
         .pixels()
         .enumerate()

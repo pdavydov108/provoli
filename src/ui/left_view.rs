@@ -90,6 +90,12 @@ const PANE_CHROME: f32 = 27.5;
 /// 192), calibrated once from the sim: "Chapter 2" — 9 characters —
 /// spans 60.7px, so 6.744px per character.
 const CHAR_ADVANCE: f32 = 6.744;
+/// The chapter tooltip's wrap cap (task 193): the full label wraps at
+/// this width instead of stretching on one line across the window —
+/// the owner's ask (2026-12-13). Fixed rather than pane-derived: a cap
+/// that grew with the pane would stretch back towards the window for
+/// long labels on wide panes, the very complaint the cap answers.
+const TOOLTIP_WRAP_CAP: f32 = 360.0;
 /// The vertical gap between the Chapters list's rows (task 186): the
 /// theme's `space_xxs` — more room between rows than the bookmark
 /// list's `space_xxxs`, so a wrapped label never runs into the row
@@ -476,10 +482,11 @@ fn label_overflows(label: &str, depth: usize, pane_width: f32) -> bool {
 
 /// One chapter row (task 179): the entry's label, indented by its depth
 /// in the table of contents and shown as a single line ellipsized at the
-/// pane's width — the full label rides in a hover tooltip, and only on
-/// the rows the pane truncates (tasks 191 and 192 — the threshold scales
-/// with the pane's rendered width; owner trial 2026-12-13: wrapped
-/// multi-line labels are what made a big TOC read as a solid block).
+/// pane's width — the full label rides in a hover tooltip, wrapped at
+/// the cap (task 193), and only on the rows the pane truncates (tasks
+/// 191 and 192 — the threshold scales with the pane's rendered width;
+/// owner trial 2026-12-13: wrapped multi-line labels are what made a
+/// big TOC read as a solid block).
 /// A row whose entry resolves to a chapter is clickable —
 /// the press emits `on_press` (the chapter's index), and the row shows
 /// the pointer cursor on hover, like the bookmark rows; a row without a
@@ -506,7 +513,16 @@ fn chapter_entry<'a, M: 'a + Clone>(
     // The tooltip rides only the rows the pane truncates (task 191): a
     // label that fits needs no spelling out over the pane.
     let row = if label_overflows(node.label(), depth, pane_width) {
-        tooltip(row, text(node.label()), Position::Top).into()
+        // The label wraps at the cap (task 193) instead of stretching
+        // across the window: a fixed width makes parley break it at
+        // word boundaries, and the overlay boxes the wrapped text and
+        // snaps it inside the viewport.
+        tooltip(
+            row,
+            text(node.label()).width(Length::Fixed(TOOLTIP_WRAP_CAP)),
+            Position::Top,
+        )
+        .into()
     } else {
         row
     };
