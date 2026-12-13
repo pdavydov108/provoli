@@ -1,0 +1,8 @@
+/* The page-break fixture (task 187): fixed-height blocks with fixed
+   gaps, so the block tops land at predictable offsets — the blocks sit
+   at 0, 131, 262, ... and the figure's 40px top margin puts the image
+   across the first page's old cut at 1131. */
+body { margin: 0; }
+.block { height: 100px; margin-bottom: 31px; background-color: #eeeeee; }
+.figure { margin-top: 40px; }
+.figure img { width: 200px; height: 400px; }

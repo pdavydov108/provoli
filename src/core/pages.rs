@@ -37,7 +37,7 @@ use std::sync::{
 
 use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{DocumentConfig, Point, util::Color};
+use blitz_dom::{DocumentConfig, LocalName, Node, Point, local_name, util::Color};
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
 use blitz_traits::{
@@ -374,7 +374,7 @@ struct ResolvedDoc {
 }
 
 /// The book's resolved state, living on the render worker thread: the
-/// resource provider, the spine, and each chapter's cached page count
+/// resource provider, the spine, and each chapter's cached page offsets
 /// and resolved document.
 struct WorkerState {
     net: Arc<ZipNet>,
@@ -382,9 +382,10 @@ struct WorkerState {
     /// ([`epub::xhtml_chapters`]), the same one the book view's chapters
     /// come from.
     sources: Vec<SpineSource>,
-    /// Page counts, keyed by unit — cached once known, layout-derived
-    /// and the same at every scale.
-    pages: HashMap<usize, usize>,
+    /// Page slice offsets (CSS px from the chapter's top), keyed by
+    /// unit — cached once known, layout-derived and the same at every
+    /// scale; the page count is the offsets' length (task 187).
+    offsets: HashMap<usize, Vec<f64>>,
     /// Resolved documents, keyed by unit — at the last resolved scale.
     resolved: HashMap<usize, ResolvedDoc>,
 }
@@ -394,7 +395,7 @@ impl WorkerState {
         Self {
             net,
             sources,
-            pages: HashMap::new(),
+            offsets: HashMap::new(),
             resolved: HashMap::new(),
         }
     }
@@ -415,20 +416,22 @@ impl WorkerState {
     /// it — layout-derived, the same at every scale — else resolved at
     /// `scale` now.
     fn pages_for(&mut self, unit: usize, scale: f32) -> Result<usize, PageError> {
-        if let Some(pages) = self.pages.get(&unit) {
-            return Ok(*pages);
+        if let Some(offsets) = self.offsets.get(&unit) {
+            return Ok(offsets.len());
         }
         self.check_unit(unit)?;
-        let (pages, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
-        self.pages.insert(unit, pages);
+        let (offsets, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
+        let pages = offsets.len();
+        self.offsets.insert(unit, offsets);
         self.resolved.insert(unit, ResolvedDoc { scale, doc });
         Ok(pages)
     }
 
     /// Resolves unit `unit` at `scale` if its document is not cached
     /// there, checks `page` against the chapter's page count, and
-    /// paints: scroll the document to the page's slice and rasterize the
-    /// viewport-sized buffer — the spike's one-shot shape (180).
+    /// paints: scroll the document to the page's slice offset and
+    /// rasterize the viewport-sized buffer — the spike's one-shot shape
+    /// (180), with the offsets block-aligned since task 187.
     fn render_page(
         &mut self,
         unit: usize,
@@ -441,33 +444,34 @@ impl WorkerState {
             .get(&unit)
             .is_some_and(|resolved| resolved.scale == scale);
         if !fresh {
-            // A scale change rebuilds the document; the page count
-            // rides along with the resolve.
-            let (pages, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
-            self.pages.insert(unit, pages);
+            // A scale change rebuilds the document; the offsets ride
+            // along with the resolve.
+            let (offsets, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
+            self.offsets.insert(unit, offsets);
             self.resolved.insert(unit, ResolvedDoc { scale, doc });
         }
-        let pages = self
-            .pages
-            .get(&unit)
-            .copied()
-            .ok_or(PageError::OutOfRange {
-                // The resolve above records the count with the document, so
-                // this cannot happen; the fallback pins the invariant rather
-                // than panicking.
+        let Some(offsets) = self.offsets.get(&unit) else {
+            // The resolve above records the offsets with the document, so
+            // this cannot happen; the fallback pins the invariant rather
+            // than panicking.
+            return Err(PageError::OutOfRange {
                 what: "unit",
                 index: unit,
                 count: self.sources.len(),
-            })?;
-        if page >= pages {
+            });
+        };
+        let Some(&top) = offsets.get(page) else {
             return Err(PageError::OutOfRange {
                 what: "page",
                 index: page,
-                count: pages,
+                count: offsets.len(),
             });
-        }
+        };
+        // The slice runs to the next page's offset — or, on the last
+        // page, to the chapter's end.
+        let next_top = offsets.get(page + 1).copied();
         let Some(resolved) = self.resolved.get_mut(&unit) else {
-            // Same invariant as the count above: painted only after a
+            // Same invariant as the offsets above: painted only after a
             // resolve recorded it.
             return Err(PageError::OutOfRange {
                 what: "unit",
@@ -475,19 +479,27 @@ impl WorkerState {
                 count: self.sources.len(),
             });
         };
-        Ok(paint_page(&mut resolved.doc, page, scale))
+        let content_height = f64::from(resolved.doc.root_element().final_layout().size.height);
+        let slice_end = next_top.unwrap_or(content_height);
+        Ok(paint_page(&mut resolved.doc, top, slice_end - top, scale))
     }
 }
 
 /// Paints one page of a resolved document: scroll the viewport to the
-/// page's slice and rasterize that viewport-sized buffer over white —
-/// the spike's one-shot shape (180), on the worker thread.
-fn paint_page(doc: &mut HtmlDocument, page: usize, scale: f32) -> PageImage {
+/// page's slice offset (CSS px from the chapter's top) and rasterize
+/// the slice's rows over white — the spike's one-shot shape (180), on
+/// the worker thread. The slice ends at the next page's break (task
+/// 187), so the page never shows a block cut in half; below the slice,
+/// the slot keeps its uniform height as white — the page's bottom
+/// margin.
+fn paint_page(doc: &mut HtmlDocument, top: f64, slice_height: f64, scale: f32) -> PageImage {
     let (width, height) = page_size(scale);
-    doc.set_viewport_scroll(Point {
-        x: 0.0,
-        y: page as f64 * PAGE_HEIGHT_CSS as f64,
-    });
+    // The slice's device rows: the same truncation `page_size` uses,
+    // capped at the slot's full height. The sub-pixel row it drops sits
+    // below the slice's last row: in the margin before the break, or —
+    // when a block ends flush at it — the block's own last row.
+    let slice_h = ((slice_height * f64::from(scale)) as u32).min(height);
+    doc.set_viewport_scroll(Point { x: 0.0, y: top });
     let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(
         |scene| {
             scene.fill(
@@ -495,18 +507,20 @@ fn paint_page(doc: &mut HtmlDocument, page: usize, scale: f32) -> PageImage {
                 Affine::IDENTITY,
                 Color::WHITE,
                 None,
-                &Rect::new(0.0, 0.0, width as f64, height as f64),
+                &Rect::new(0.0, 0.0, width as f64, slice_h as f64),
                 AntiAliasing::Enabled,
             );
-            paint_scene(scene, doc, scale as f64, width, height, 0, 0);
+            paint_scene(scene, doc, scale as f64, width, slice_h, 0, 0);
         },
         width,
-        height,
+        slice_h,
     );
+    let mut rgba = vec![255u8; (width * height) as usize * 4];
+    rgba[..buffer.len()].copy_from_slice(&buffer);
     PageImage {
         width,
         height,
-        rgba: buffer,
+        rgba,
     }
 }
 
@@ -536,13 +550,18 @@ fn worker_loop(mut state: WorkerState, rx: Receiver<Job>) {
 
 /// Parses and resolves one chapter at `scale`: the viewport is set at
 /// parse time (it is parse-time state), the resolve loop ingests fetched
-/// resources until nothing new arrives, and the page count comes from the
-/// final layout height. Returns the page count and the document — the
-/// caller caches the count beside the document, so it outlives a rebuild
-/// at another scale. The shape task 180's spike measured, kept verbatim —
+/// resources until nothing new arrives, and the page offsets are picked
+/// at block boundaries from the final layout (task 187). Returns the
+/// offsets and the document — the caller caches them beside the
+/// document, so they outlive a rebuild at another scale. The shape task
+/// 180's spike measured, kept verbatim —
 /// the blitz API is beta (`=0.3.0-beta.7`), and the spike example is its
 /// smoke test.
-fn resolve_chapter(net: &Arc<ZipNet>, source: &SpineSource, scale: f32) -> (usize, HtmlDocument) {
+fn resolve_chapter(
+    net: &Arc<ZipNet>,
+    source: &SpineSource,
+    scale: f32,
+) -> (Vec<f64>, HtmlDocument) {
     let (width, height) = page_size(scale);
     let mut doc = HtmlDocument::from_xml(
         source.xhtml(),
@@ -564,11 +583,105 @@ fn resolve_chapter(net: &Arc<ZipNet>, source: &SpineSource, scale: f32) -> (usiz
         }
         seen_fetches = fetches;
     }
-    let content_height = doc.root_element().final_layout().size.height;
-    let pages = ((content_height / PAGE_HEIGHT_CSS as f32).ceil() as usize).max(1);
-    // The count travels back to the caller, which caches it beside the
-    // document — it outlives a rebuild at another scale.
-    (pages, doc)
+    let content_height = f64::from(doc.root_element().final_layout().size.height);
+    let offsets = page_offsets(content_height, &block_tops(&doc));
+    // The offsets travel back to the caller, which caches them beside
+    // the document — they outlive a rebuild at another scale; the page
+    // count is their length.
+    (offsets, doc)
+}
+
+/// The y of every block-box top in a resolved chapter, in CSS px from
+/// the chapter's top, in document order — the places a page break may
+/// land (task 187). [`page_offsets`] sorts them. The root element is
+/// skipped: it always sits at 0 and would pin the first page's start to
+/// the margin above the content instead of the content's own top.
+fn block_tops(doc: &HtmlDocument) -> Vec<f64> {
+    let mut tops = Vec::new();
+    for &child_id in &doc.root_element().children {
+        if let Some(child) = doc.get_node(child_id) {
+            collect_block_tops(doc, child, &mut tops);
+        }
+    }
+    tops
+}
+
+/// Walks the chapter's DOM collecting the block-box tops (see
+/// [`block_tops`]); text and inline nodes contribute nothing of their
+/// own.
+fn collect_block_tops(doc: &HtmlDocument, node: &Node, tops: &mut Vec<f64>) {
+    if node.try_layout_data().is_some() && is_break_boundary(node) {
+        tops.push(f64::from(node.absolute_position(0.0, 0.0).y));
+    }
+    for &child_id in &node.children {
+        if let Some(child) = doc.get_node(child_id) {
+            collect_block_tops(doc, child, tops);
+        }
+    }
+}
+
+/// Whether a page break may land at this node's top: a block-level box —
+/// blitz's own predicate, which already passes over `display: none`,
+/// floats and out-of-flow boxes — or an in-flow replaced element, so an
+/// `<img>` moves whole to the next page even at its default inline
+/// display.
+fn is_break_boundary(node: &Node) -> bool {
+    if node.is_or_contains_block() {
+        return true;
+    }
+    let Some(el) = node.element_data() else {
+        return false;
+    };
+    is_replaced_tag(&el.name.local) && node.oof_containing_block.get().is_none()
+}
+
+/// The replaced tags — blitz-dom's own list (`is_replaced_element`,
+/// crate-private there), mirrored so an inline `<img>` counts as a
+/// break boundary.
+fn is_replaced_tag(name: &LocalName) -> bool {
+    *name == local_name!("img")
+        || *name == local_name!("svg")
+        || *name == local_name!("canvas")
+        || *name == local_name!("video")
+        || *name == local_name!("embed")
+        || *name == local_name!("iframe")
+}
+
+/// The y offsets (CSS px from the chapter's top) each page's slice
+/// starts at. Every offset after the first is the last block top at or
+/// before `start + PAGE_HEIGHT_CSS`: the break lands between blocks and
+/// the page ends early, the margin below it the page's bottom whitespace
+/// (task 187). With no block top in that window — a box taller than a
+/// page — the offset falls back to `start + PAGE_HEIGHT_CSS` and the box
+/// splits: the documented limit.
+fn page_offsets(content_height: f64, block_tops: &[f64]) -> Vec<f64> {
+    // A top at or past the content's end would open a zero-height
+    // slice — a trailing zero-height block, say — so it is not a
+    // candidate.
+    let mut tops: Vec<f64> = block_tops
+        .iter()
+        .copied()
+        .filter(|&top| top < content_height)
+        .collect();
+    tops.sort_by(f64::total_cmp);
+    tops.dedup();
+    let page = PAGE_HEIGHT_CSS as f64;
+    // The first page starts at the document's first block top, not at
+    // 0: the margin above the content is not something a page should
+    // show, and starting a full-page first block at 0 would strand an
+    // empty sliver page above it instead.
+    let mut start = tops.first().copied().unwrap_or(0.0);
+    let mut offsets = vec![start];
+    while start + page < content_height {
+        let ideal = start + page;
+        // The last block top the page can break at without cutting a
+        // block open — `rposition` over the sorted tops finds it from
+        // the end.
+        let cut = tops.iter().rposition(|&top| start < top && top <= ideal);
+        start = cut.map_or(ideal, |i| tops[i]);
+        offsets.push(start);
+    }
+    offsets
 }
 
 // --- the book's own resources, served to blitz ---
@@ -806,6 +919,62 @@ mod tests {
         assert!(source.unit_pages(count).is_err());
     }
 
+    // --- block-aligned page breaks (task 187) ---
+
+    /// Whether a raster's last device row is pure white: the page ends
+    /// in its bottom margin, not mid-block.
+    fn last_row_is_white(image: &PageImage) -> bool {
+        let row = (image.height - 1) as usize * image.width as usize * 4;
+        image.rgba[row..].iter().all(|&byte| byte == 255)
+    }
+
+    /// Whether a raster carries the fixture image's red — the only red
+    /// thing in `blocks.epub`.
+    fn has_red(image: &PageImage) -> bool {
+        image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[0] > 200 && px[1] < 80 && px[2] < 80)
+    }
+
+    #[test]
+    fn book_pages_end_in_whitespace_not_mid_block() {
+        let source = BlitzPageSource::open(&fixture("blocks.epub")).expect("book opens");
+        let pages = source.unit_pages(0).expect("unit pages");
+        assert!(pages >= 2, "the fixture chapter must slice into pages");
+        for page in 0..pages {
+            let image = source
+                .render_page(0, page, DEFAULT_SCALE)
+                .expect("page renders");
+            assert!(
+                last_row_is_white(&image),
+                "page {page} ends mid-block: its last raster row carries content"
+            );
+        }
+    }
+
+    #[test]
+    fn book_image_moves_whole_to_a_single_page() {
+        let source = BlitzPageSource::open(&fixture("blocks.epub")).expect("book opens");
+        let pages = source.unit_pages(0).expect("unit pages");
+        let with_red: Vec<usize> = (0..pages)
+            .filter(|&page| {
+                has_red(
+                    &source
+                        .render_page(0, page, DEFAULT_SCALE)
+                        .expect("page renders"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            with_red.len(),
+            1,
+            "the fixture image is cut across pages {with_red:?}"
+        );
+    }
+
     // --- the resource provider ---
 
     /// What a fetch's handler received — the test's eyes on the
@@ -880,6 +1049,8 @@ mod tests {
     // scale 1.0, and book.epub chapter 0 page 0 at scale 2.0. A pixel
     // anywhere in a page moves the value; updating it is then a
     // deliberate, recorded change (task Notes convention).
+    // `BLITZ_PAGE0_SIGNATURE` was re-recorded by task 187 (2026-12-13,
+    // block-aligned breaks — see tasks/done/187.md's Notes).
     const PDF_PAGE0_SIGNATURE: u64 = 9150924769324219991;
-    const BLITZ_PAGE0_SIGNATURE: u64 = 6969092957833346931;
+    const BLITZ_PAGE0_SIGNATURE: u64 = 15128627105569947507;
 }

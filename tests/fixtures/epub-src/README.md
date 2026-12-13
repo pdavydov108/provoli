@@ -1,6 +1,6 @@
 # EPUB fixture sources
 
-The sources of the two EPUB fixtures in the parent directory
+The sources of the EPUB fixtures in the parent directory
 (`tests/fixtures/`), kept here so the fixtures stay rebuildable —
 an `.epub` is a zip, and the binaries alone say nothing.
 
@@ -14,6 +14,11 @@ an `.epub` is a zip, and the binaries alone say nothing.
   task 189's single-line chapter rows and hover tooltip. The other two
   books' TOCs are pinned entry-for-entry by the core's tests, so the
   long label lives here instead.
+- `epub3-blocks/` → `blocks.epub` — a one-chapter EPUB 3 of fixed-height
+  blocks, a 400px-tall image and fixed gaps (the CSS comments record
+  the offsets): the fixture for task 187's block-aligned page breaks —
+  tall enough to slice, with the image straddling the first page's cut
+  under the old slice math.
 
 Both chapters carry character references (`&nbsp;`, `&amp;`,
 `&#8212;`) so the text extraction's entity handling is exercised
@@ -45,6 +50,11 @@ cd ../epub3-long-toc
 rm -f ../../long-toc.epub
 zip -q -X -0 ../../long-toc.epub mimetype
 zip -q -r -X ../../long-toc.epub META-INF OEBPS
+
+cd ../epub3-blocks
+rm -f ../../blocks.epub
+zip -q -X -0 ../../blocks.epub mimetype
+zip -q -r -X ../../blocks.epub META-INF OEBPS
 ```
 
 `zip` updates an existing archive instead of replacing it — that is
