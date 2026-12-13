@@ -1,5 +1,26 @@
 # Progress
 
+## 2026-12-13 — task 189: chapter rows single-line, the full label in a hover tooltip (M25)
+- The owner's "hairy TOC" report after 186: wrapped multi-line labels were the
+  solid block. Trial (owner, 2026-12-13): single-line rows + tooltip against
+  both spacings — 186's two-level break (chosen) vs the bookmark-uniform 4 px
+  (rejected: the depth groups blur into a flat wall at 4 px density).
+- `chapter_entry`: the label ellipsizes at the pane (`Wrapping::None` +
+  `Ellipsize::End(EllipsizeHeightLimit::Lines(1))`, the vendored libcosmic
+  header bar's idiom); the row rides `tooltip(row, text(label), Position::Top)`.
+  ~12 → ~30 entries on screen; 186's breaks kept (screenshot 09-48-17 on the
+  112-entry Том 2).
+- Fixture `long-toc.epub` (one long label + one short row, so the height pin
+  compares rows instead of hardcoding pixels; the existing books' TOCs stay
+  pinned entry-for-entry by the core tests). Test
+  `chapter_rows_are_single_lines_with_the_full_label_in_a_tooltip`: height pin
+  + frame-hash diff for the tooltip — 085's precedent, iced's tooltip overlay
+  exposes no operation to the simulator's tree walk, "the rendered frame is
+  the observable". The temp-hash cleanup helper moves to the harness, shared
+  with 085's test (owner-approved scope extension). design.md: no entry — the
+  task's conditional doesn't fire and 179 left the book view undocumented
+  there. Gate green: 435 lib + 75 ui.
+
 ## 2026-12-13 — task 186: the Chapters list's entries get their separation (M25)
 - The Chapters TOC's rows move off the bookmark list's `space_xxxs` (4 px,
   invisible between wrapped labels — the owner's solid-block report) to two

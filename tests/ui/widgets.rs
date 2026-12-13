@@ -107,21 +107,7 @@ fn tooltips_render_on_hover_and_clear_on_leave() {
             "leaving {control} restores the baseline frame"
         );
     }
-    remove_temp_files_prefixed(&hash_base);
-}
-
-/// Remove every file in the temp dir whose name starts with `prefix` —
-/// the `<prefix>-<renderer>.sha256` hash file a `Snapshot::matches_hash`
-/// call leaves behind (its real path is derived from the base name).
-fn remove_temp_files_prefixed(prefix: &str) {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(prefix) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
+    harness::remove_temp_files_prefixed(&hash_base);
 }
 
 /// Task 085: every icon-only control is wrapped in a tooltip; the

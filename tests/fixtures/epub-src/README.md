@@ -9,6 +9,11 @@ an `.epub` is a zip, and the binaries alone say nothing.
 - `epub2-ncx/` → `book-ncx.epub` — the same book as an EPUB 2
   package: no nav document, the TOC is a legacy `toc.ncx`
   (`<spine toc="ncx">`).
+- `epub3-long-toc/` → `long-toc.epub` — a one-chapter EPUB 3 whose
+  long TOC label is far wider than the left pane: the fixture for
+  task 189's single-line chapter rows and hover tooltip. The other two
+  books' TOCs are pinned entry-for-entry by the core's tests, so the
+  long label lives here instead.
 
 Both chapters carry character references (`&nbsp;`, `&amp;`,
 `&#8212;`) so the text extraction's entity handling is exercised
@@ -35,6 +40,11 @@ cd ../epub2-ncx
 rm -f ../../book-ncx.epub
 zip -q -X -0 ../../book-ncx.epub mimetype
 zip -q -r -X ../../book-ncx.epub META-INF OEBPS
+
+cd ../epub3-long-toc
+rm -f ../../long-toc.epub
+zip -q -X -0 ../../long-toc.epub mimetype
+zip -q -r -X ../../long-toc.epub META-INF OEBPS
 ```
 
 `zip` updates an existing archive instead of replacing it — that is

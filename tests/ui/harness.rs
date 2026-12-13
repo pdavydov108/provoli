@@ -351,6 +351,21 @@ pub fn feed_task(app: &mut App, task: cosmic::iced::Task<Message>) -> Vec<Messag
     rendered
 }
 
+/// Remove every file in the temp dir whose name starts with `prefix` —
+/// the `<prefix>-<renderer>.sha256` hash file a `Snapshot::matches_hash`
+/// call leaves behind (its real path is derived from the base name;
+/// task 085, shared with task 189's tooltip frame diff).
+pub fn remove_temp_files_prefixed(prefix: &str) {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// The messages a task produces, in order. Widget-operation actions
 /// (the panes' scroll commands) carry no message: they act on the UI
 /// directly.

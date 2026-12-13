@@ -15,6 +15,7 @@ use cosmic::iced::advanced::widget::Operation;
 use cosmic::iced::advanced::widget::tree::{self, Tree};
 use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
 use cosmic::iced::alignment::Horizontal;
+use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit, Wrapping};
 use cosmic::iced::keyboard;
 use cosmic::iced::mouse::Interaction;
 use cosmic::iced::widget::Column;
@@ -444,16 +445,24 @@ fn flatten_toc<'a>(nodes: &'a [TocNode], depth: usize, out: &mut Vec<(usize, &'a
 }
 
 /// One chapter row (task 179): the entry's label, indented by its depth
-/// in the table of contents. A row whose entry resolves to a chapter is
-/// clickable — the press emits `on_press` (the chapter's index), and the
-/// row shows the pointer cursor on hover, like the bookmark rows; a row
-/// without a chapter is plain text, there being nothing to navigate to.
+/// in the table of contents and shown as a single line ellipsized at the
+/// pane's width — the full label rides in a hover tooltip (owner trial
+/// 2026-12-13: wrapped multi-line labels are what made a big TOC read as
+/// a solid block). A row whose entry resolves to a chapter is clickable —
+/// the press emits `on_press` (the chapter's index), and the row shows
+/// the pointer cursor on hover, like the bookmark rows; a row without a
+/// chapter is plain text, there being nothing to navigate to.
 fn chapter_entry<'a, M: 'a + Clone>(
     node: &'a TocNode,
     depth: usize,
     on_press: Option<M>,
 ) -> cosmic::Element<'a, M> {
-    let label = text(node.label());
+    // A single line (owner trial 2026-12-13): the label ellipsizes at the
+    // pane's width and the full text rides in a hover tooltip — wrapped
+    // multi-line labels are what make a big TOC read as a solid block.
+    let label = text(node.label())
+        .wrapping(Wrapping::None)
+        .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
     let row: cosmic::Element<'a, M> = if depth == 0 {
         label.into()
     } else {
@@ -461,12 +470,13 @@ fn chapter_entry<'a, M: 'a + Clone>(
             .padding(Padding::new(0.0).left(depth as f32 * CHAPTER_INDENT))
             .into()
     };
+    let row = tooltip(row, text(node.label()), Position::Top);
     match on_press {
         Some(press) => MouseArea::new(row)
             .on_press(press)
             .interaction(Interaction::Pointer)
             .into(),
-        None => row,
+        None => row.into(),
     }
 }
 

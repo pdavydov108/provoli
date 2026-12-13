@@ -149,6 +149,90 @@ fn chapter_rows_carry_the_break_and_the_row_gap() {
     );
 }
 
+/// Task 189: chapter rows are single lines — a long label ellipsizes at
+/// the pane's width, so the row stands as tall as the list's short row,
+/// and hovering the row brings up its tooltip. The tooltip body is not
+/// findable in the sim (task 085: iced's tooltip overlay exposes no
+/// operation), so the rendered frame is the observable: hovering adds
+/// the tooltip — the pane's only place the full label can be read — and
+/// leaving restores the baseline frame.
+#[test]
+fn chapter_rows_are_single_lines_with_the_full_label_in_a_tooltip() {
+    // The long fixture label: far wider than the left pane, so a wrapped
+    // row would stack lines while an ellipsized one keeps only its head.
+    const HEAD: &str = "A chapter title lo";
+    // A point in the main pane with no hover styling of its own, so
+    // leaving changes nothing but the tooltip.
+    const LEAVE_AT: cosmic::iced::Point = cosmic::iced::Point::new(800.0, 400.0);
+
+    let harness = harness::Harness::boot("long-toc.epub");
+    let mut sim = harness::view_simulator(&harness.app);
+
+    // The long row: the ellipsized label still starts with the label's
+    // head. Single line: as tall as the list's short row — no hardcoded
+    // pixels, the two rows share the theme's line height. A wrapped row
+    // would stack as many lines as the label needs.
+    let row = sim
+        .find(
+            |candidate: iced_test::selector::Candidate<'_>| match candidate {
+                iced_test::selector::Candidate::Text {
+                    content,
+                    bounds,
+                    visible_bounds,
+                    ..
+                } if content.starts_with(HEAD) => Some(visible_bounds.unwrap_or(bounds)),
+                _ => None,
+            },
+        )
+        .expect("the single-line chapter row");
+    let short = sim
+        .find(harness::text_match("Chapter 2"))
+        .expect("the short row")
+        .bounds();
+    assert!(
+        row.height <= short.height * 1.2,
+        "the long row is one line tall like the short row: {} vs {}",
+        row.height,
+        short.height
+    );
+
+    // The tooltip: the rendered frame is the observable (task 085). The
+    // app runs on the always-dark cosmic theme (task 101), so the
+    // snapshot's theme is the dark one; the per-process hash base keeps
+    // a stale baseline from a previous run out of the comparison (task
+    // 085's contract).
+    let theme = cosmic::Theme::dark();
+    let hash_base = format!("provoli-chapter-tooltip-{}-hash", std::process::id());
+    let hash_file = std::env::temp_dir().join(&hash_base);
+    let baseline = sim.snapshot(&theme).expect("snapshot");
+    assert!(baseline.matches_hash(&hash_file).expect("hash"));
+
+    // Hovering the row opens its tooltip (zero delay — the gesture
+    // iced's tooltip opens on): the frame gains it.
+    let center = row.center();
+    sim.point_at(center);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: center },
+    )]);
+    let hovered = sim.snapshot(&theme).expect("snapshot");
+    assert!(
+        !hovered.matches_hash(&hash_file).expect("hash"),
+        "hovering the chapter row renders its tooltip"
+    );
+
+    // Leaving restores the baseline frame — the tooltip is not stuck open.
+    sim.point_at(LEAVE_AT);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: LEAVE_AT },
+    )]);
+    let left = sim.snapshot(&theme).expect("snapshot");
+    assert!(
+        left.matches_hash(&hash_file).expect("hash"),
+        "leaving the row restores the baseline frame"
+    );
+    harness::remove_temp_files_prefixed(&hash_base);
+}
+
 /// Task 179: the Chapters tab rides only on an open book — a PDF's left
 /// pane keeps its three tabs (the PDF view is untouched), and a book's
 /// pane carries the fourth.
