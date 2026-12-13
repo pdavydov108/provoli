@@ -1,5 +1,25 @@
 # Progress
 
+## 2026-12-13 — task 186: the Chapters list's entries get their separation (M25)
+- The Chapters TOC's rows move off the bookmark list's `space_xxxs` (4 px,
+  invisible between wrapped labels — the owner's solid-block report) to two
+  levels in `src/ui/left_view.rs`: `chapter_row_spacing()` = the theme's
+  `space_xxs` (8 px) between all rows, and `chapter_break()` = the theme's
+  `space_s` (16 px) as a spacer before every top-level row but the first
+  (`chapter_break_before` = `depth == 0 && index > 0`) — a chapter's nested
+  entries read as one group and the next chapter opens with a 32 px break at
+  Standard. The helpers stay local (the `tab_spacing()` precedent); view.rs
+  untouched.
+- Pinned three ways: the rule (`chapter_breaks_fall_before_top_level_rows_only`),
+  the tokens (`chapter_spacing_reads_the_theme_scale`), and the assembled
+  layout — `chapter_rows_carry_the_break_and_the_row_gap` measures the
+  fixture's two top-level rows' real bounds gap and expects
+  `2 × space_xxs + space_s` from the live theme scale (density-proof).
+  Screenshot on a real 112-entry book (before: the solid block; after: the
+  break at every depth-0 boundary, checked against the book's ncx depths);
+  the design.md spacing table gains the two rows (owner-approved scope
+  extension). Gate green: 435 lib + 74 ui.
+
 ## 2026-12-12 — task 185: the M26 book view — rendered pages through the `PageSource` seam (M26)
 - The book view's main pane now paints the shown chapter's blitz pages through 184's seam into the same `PageState` slots a PDF's pages take (`page_size(zoom)` each, so the scroll range settles before any pixel): one seam-backed render path (`book_render_task`, mirroring `render_task`'s stream shape) drives boot, chapter clicks, scroll reports, zoom and density; `BookPageRendered { unit, index, image }` drops images whose chapter switched mid-render. The chapter-text view is gone (180's proposal landed) and the empty-state hint is gated on no document *and* no book.
 - **Zoom is enabled for books** — the out-of-scope escape clause fired (`render_page` takes a scale, the seam rebuilds the chapter's document): `set_zoom`/`set_scale_factor` return `ZoomRefresh`/`DensityRefresh` enums whose Book branches resize (zoom) or keep (density) the slots and re-request the main viewport; slots stay density-independent like a PDF's (`page_sizes` ignores the factor), so a density change re-rasters without moving the layout.

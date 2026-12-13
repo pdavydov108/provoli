@@ -123,6 +123,32 @@ fn clicking_a_chapter_renders_its_pages() {
     );
 }
 
+/// Task 186: the Chapters list separates its rows — the fixture's two
+/// top-level entries sit at the theme's row gap on both sides of the
+/// top-level break (the spacer), so a big book's TOC reads as groups
+/// instead of one solid block. The expected gap reads the same theme
+/// scale the view reads, so it holds at every density.
+#[test]
+fn chapter_rows_carry_the_break_and_the_row_gap() {
+    let harness = harness::Harness::boot("book.epub");
+    let mut sim = harness::view_simulator(&harness.app);
+    let first = sim
+        .find(harness::text_match("Chapter 1"))
+        .expect("the chapter 1 row")
+        .bounds();
+    let second = sim
+        .find(harness::text_match("Chapter 2"))
+        .expect("the chapter 2 row")
+        .bounds();
+    let spacing = cosmic::theme::spacing();
+    let expected = 2.0 * spacing.space_xxs as f32 + spacing.space_s as f32;
+    assert_eq!(
+        second.y - (first.y + first.height),
+        expected,
+        "the top-level break frames the row gap"
+    );
+}
+
 /// Task 179: the Chapters tab rides only on an open book — a PDF's left
 /// pane keeps its three tabs (the PDF view is untouched), and a book's
 /// pane carries the fourth.

@@ -75,6 +75,21 @@ const TAB_GLYPH_SIZE: f32 = 16.0;
 /// The indent one depth level of the Chapters mode's table of contents
 /// adds to a row's label (task 179): a nested entry reads as nested.
 const CHAPTER_INDENT: f32 = 16.0;
+/// The vertical gap between the Chapters list's rows (task 186): the
+/// theme's `space_xxs` — more room between rows than the bookmark
+/// list's `space_xxxs`, so a wrapped label never runs into the row
+/// below. Density-aware like every list gap (task 098).
+fn chapter_row_spacing() -> f32 {
+    cosmic::theme::spacing().space_xxs as f32
+}
+/// The extra gap before a top-level Chapters row (task 186): the
+/// theme's `space_s`, added to the row gap by a spacer between the
+/// rows — the stronger break that separates one chapter's group from
+/// the next, deeper than the gap the group's nested rows carry
+/// between them.
+fn chapter_break() -> f32 {
+    cosmic::theme::spacing().space_s as f32
+}
 /// The mode tabs' glyph line height (task 088): fixed, and shorter than
 /// the tab button's content height (the row's `TAB_HEIGHT` less the
 /// button's default vertical padding, twice 5) minus twice the largest
@@ -125,10 +140,12 @@ pub fn tab_button_id(mode: LeftMode) -> cosmic::iced::widget::Id {
 /// bookmarks yet" hint while the document has none. In `Outline` mode:
 /// one entry per outline bookmark — its title and the page it points
 /// to, sorted by page, or a "No bookmarks" note while the document has
-/// none. In `Chapters` mode (task 179): one row per table-of-contents
-/// entry of the open book, nested entries indented, a row whose entry
-/// resolves to a chapter pressing to it — and the mode's tab itself shows
-/// only while a book is open (`book` is `Some`).
+/// none. In `Chapters` mode (task 179, 186): one row per
+/// table-of-contents entry of the open book, nested entries indented
+/// and the rows separated — a stronger break before top-level entries
+/// than between their nested ones — a row whose entry resolves to a
+/// chapter pressing to it — and the mode's tab itself shows only while
+/// a book is open (`book` is `Some`).
 ///
 /// Each mode's scrollable carries its mode's stable id, and each mode
 /// remembers its own scroll position (the app's `left_offsets`, task
@@ -375,12 +392,16 @@ fn tab_class(active: bool) -> cosmic::theme::iced::Button {
     cosmic::theme::iced::Button::Custom(Box::new(move |theme, _| tab_style(theme, active)))
 }
 
-/// The Chapters mode's content (task 179): one row per table-of-contents
-/// entry, in book order, nested entries indented by their depth — a row
-/// whose entry resolves to a chapter pressing to it, one that does not
-/// plain text. The muted hint stands in while no book is open: the mode
-/// is only reachable with one, and the hint keeps a stray mode from
-/// rendering an empty pane.
+/// The Chapters mode's content (task 179, 186): one row per
+/// table-of-contents entry, in book order, nested entries indented by
+/// their depth and the rows separated by the theme's row gap — a
+/// top-level entry also carries the stronger break before it (a
+/// spacer), so a chapter's nested entries read as one group and the
+/// next chapter starts with a clear separation. A row whose entry
+/// resolves to a chapter pressing to it, one that does not plain text.
+/// The muted hint stands in while no book is open: the mode is only
+/// reachable with one, and the hint keeps a stray mode from rendering
+/// an empty pane.
 fn chapter_list<'a, M: 'a + Clone>(
     book: Option<&'a Book>,
     on_chapter_click: impl Fn(usize) -> M + 'a,
@@ -392,14 +413,24 @@ fn chapter_list<'a, M: 'a + Clone>(
     };
     let mut entries = Vec::new();
     flatten_toc(book.toc(), 0, &mut entries);
-    let rows: Vec<cosmic::Element<'a, M>> = entries
-        .into_iter()
-        .map(|(depth, node)| {
-            let press = node.chapter().map(&on_chapter_click);
-            chapter_entry(node, depth, press)
-        })
-        .collect();
-    Column::with_children(rows).spacing(bookmark_spacing())
+    let mut list = Column::new();
+    for (index, (depth, node)) in entries.into_iter().enumerate() {
+        if chapter_break_before(depth, index) {
+            list = list.push(space().height(chapter_break()));
+        }
+        let press = node.chapter().map(&on_chapter_click);
+        list = list.push(chapter_entry(node, depth, press));
+    }
+    list.spacing(chapter_row_spacing())
+}
+
+/// Whether the row at `index` of the flattened Chapters list carries
+/// the extra break before it (task 186): a top-level entry opens a new
+/// chapter's group with the stronger separation; the first row heads
+/// the list, and the nested rows stay inside their group at the plain
+/// row gap.
+fn chapter_break_before(depth: usize, index: usize) -> bool {
+    depth == 0 && index > 0
 }
 
 /// The table of contents flattened depth-first into `(depth, node)`
@@ -1212,5 +1243,35 @@ mod tests {
         // calls must return the same id, or focus-on-edit-start would
         // miss the field.
         assert_eq!(bookmark_edit_field_id(), bookmark_edit_field_id());
+    }
+
+    #[test]
+    fn chapter_breaks_fall_before_top_level_rows_only() {
+        // Task 186: the first row heads the list — no break before it;
+        // every other top-level row opens a new chapter's group with
+        // the break; the nested rows stay at the plain row gap.
+        assert!(!chapter_break_before(0, 0), "the first row heads the list");
+        assert!(chapter_break_before(0, 1), "a top-level row breaks");
+        assert!(!chapter_break_before(1, 2), "a nested row does not");
+        assert!(!chapter_break_before(2, 3), "a deeper row does not");
+        assert!(
+            chapter_break_before(0, 4),
+            "consecutive top-level rows break too"
+        );
+    }
+
+    #[test]
+    fn chapter_spacing_reads_the_theme_scale() {
+        // Task 186: the rows' gap is the theme's `space_xxs` — more
+        // room than the bookmark list's `space_xxxs` — and the
+        // top-level break adds the theme's `space_s` on top, the
+        // stronger of the two (density-aware, task 098's contract).
+        let spacing = cosmic::theme::spacing();
+        assert_eq!(chapter_row_spacing(), spacing.space_xxs as f32);
+        assert_eq!(chapter_break(), spacing.space_s as f32);
+        assert!(
+            chapter_break() > chapter_row_spacing(),
+            "the break is the stronger separation"
+        );
     }
 }

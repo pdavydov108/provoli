@@ -143,6 +143,8 @@ standard.
 | `tab_content_spacing()` (task 098) | theme token: `space_xxs` (8 px at the Standard scale) | Tabs row → pane content |
 | `TAB_LINE_HEIGHT` | 12.5 px | Mode-tab glyph line height (task 088) |
 | `bookmark_spacing()` (task 098) | theme token: `space_xxxs` (4 px at the Standard scale) | Bookmark/outline rows |
+| `chapter_row_spacing()` (task 186) | theme token: `space_xxs` (8 px at the Standard scale) | Chapters list rows |
+| `chapter_break()` (task 186) | theme token: `space_s` (16 px at the Standard scale) | Extra break before top-level Chapters rows |
 | `counter_padding()` (task 098) | theme token: `space_xxs` (8 px at the Standard scale) | Search counter chip |
 | `header_spacing()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties header → first row |
 | `panel_padding()` (task 098) | theme token: `space_xs` (12 px at the Standard scale) | Properties panel |
