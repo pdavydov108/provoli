@@ -294,30 +294,148 @@ fn tooltips_render_a_dark_box_behind_the_label() {
         .to_rgb8();
     assert_eq!(base.dimensions(), hovered.dimensions());
 
-    // The diff region: what hovering painted over the baseline frame.
+    // The box: pixels of the theme's fill inside the baseline→hover diff
+    // region. The bare constructor leaves the region as nothing but
+    // glyphs over the pane — the count stays zero there.
+    let (changed, boxed) = fill_pixels_in_diff_region(&base, &hovered, fill);
+    assert!(changed, "hovering paints the tooltip");
+    // The floor: the box is a filled rectangle around the label —
+    // thousands of pixels at the sim's 2x scale — while the red run has
+    // none; 100 sits conservatively between the two.
+    assert!(
+        boxed >= 100,
+        "the label sits on a box of the theme's tooltip fill, not on the pane: {boxed} px"
+    );
+
+    harness::remove_temp_files_prefixed(&prefix);
+}
+
+/// Task 191: the tooltip rides only the rows the pane truncates. The
+/// fixture straddles any calibrated capacity — "Chapter 2" (9 chars)
+/// fits at every sane threshold while the ~110-char label ellipsizes —
+/// so hovering the short row must leave the frame at the baseline, and
+/// hovering the long row must gain the box. The frames go through PNG
+/// dumps for task 085's wall: the snapshot exposes no pixels of its own.
+#[test]
+fn tooltips_ride_only_the_rows_that_do_not_fit() {
+    const HEAD: &str = "A chapter title lo";
+    // A point in the main pane with no hover styling of its own, so the
+    // leave between the two hovers changes nothing but the tooltips.
+    const LEAVE_AT: cosmic::iced::Point = cosmic::iced::Point::new(800.0, 400.0);
+
+    let harness = harness::Harness::boot("long-toc.epub");
+    let mut sim = harness::view_simulator(&harness.app);
+    let short = sim
+        .find(harness::text_match("Chapter 2"))
+        .expect("the fitting row")
+        .bounds();
+    let long = sim
+        .find(
+            |candidate: iced_test::selector::Candidate<'_>| match candidate {
+                iced_test::selector::Candidate::Text {
+                    content,
+                    bounds,
+                    visible_bounds,
+                    ..
+                } if content.starts_with(HEAD) => Some(visible_bounds.unwrap_or(bounds)),
+                _ => None,
+            },
+        )
+        .expect("the truncated row");
+
+    let theme = cosmic::Theme::dark();
+    // The tooltip's fill — the theme's own style for the class the
+    // cosmic helper attaches.
+    let fill = match theme.style(&cosmic::theme::Container::Tooltip).background {
+        Some(cosmic::iced::Background::Color(color)) => (
+            (color.r * 255.0).round() as u8,
+            (color.g * 255.0).round() as u8,
+            (color.b * 255.0).round() as u8,
+        ),
+        background => panic!("the tooltip class carries a solid fill: {background:?}"),
+    };
+
+    let prefix = format!("provoli-tooltip-fit-{}", std::process::id());
+    // Stale dumps under a reused pid would be compared against instead
+    // of rewritten, so the prefix is cleared first.
+    harness::remove_temp_files_prefixed(&prefix);
+    let base_png = dump_png(&mut sim, &theme, &prefix, "base");
+
+    // Hovering the fitting row: the frame stays at the baseline — no
+    // tooltip, neither the box nor the bare label's glyphs.
+    let center = short.center();
+    sim.point_at(center);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: center },
+    )]);
+    let fitting_png = dump_png(&mut sim, &theme, &prefix, "fitting");
+
+    // Leaving before the next hover closes the first tooltip, so the
+    // second diff holds only the truncated row's box.
+    sim.point_at(LEAVE_AT);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: LEAVE_AT },
+    )]);
+    let center = long.center();
+    sim.point_at(center);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: center },
+    )]);
+    let truncated_png = dump_png(&mut sim, &theme, &prefix, "truncated");
+
+    let base = image::open(&base_png).expect("the baseline dump").to_rgb8();
+    let fitting = image::open(&fitting_png)
+        .expect("the fitting hover dump")
+        .to_rgb8();
+    let truncated = image::open(&truncated_png)
+        .expect("the truncated hover dump")
+        .to_rgb8();
+    assert_eq!(base.dimensions(), fitting.dimensions());
+    assert_eq!(base.dimensions(), truncated.dimensions());
+
+    let (changed, quiet) = fill_pixels_in_diff_region(&base, &fitting, fill);
+    assert!(
+        !changed,
+        "a row whose label fits opens no tooltip, so the frame stays at the baseline ({quiet} fill px)"
+    );
+    let (_, boxed) = fill_pixels_in_diff_region(&base, &truncated, fill);
+    assert!(
+        boxed >= 100,
+        "a row the pane truncates keeps its tooltip box: {boxed} px"
+    );
+
+    harness::remove_temp_files_prefixed(&prefix);
+}
+
+/// Diffs two same-size frames and returns `(changed, boxed)`: whether
+/// the second frame differs from the first at all, and how many pixels
+/// inside the changed region's bounding box match `fill` (±2) in the
+/// second frame — the tooltip box's fill when a box opened, zero when
+/// the changed region holds no fill (a fitting row's hover paints
+/// nothing, and a boxless label's glyphs match no fill).
+fn fill_pixels_in_diff_region(
+    before: &image::RgbImage,
+    after: &image::RgbImage,
+    fill: (u8, u8, u8),
+) -> (bool, usize) {
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
-    for (index, (before, after)) in base.pixels().zip(hovered.pixels()).enumerate() {
-        if before != after {
-            let (x, y) = (index as u32 % base.width(), index as u32 / base.width());
+    for (index, (a, b)) in before.pixels().zip(after.pixels()).enumerate() {
+        if a != b {
+            let (x, y) = (index as u32 % before.width(), index as u32 / before.width());
             x0 = x0.min(x);
             y0 = y0.min(y);
             x1 = x1.max(x);
             y1 = y1.max(y);
         }
     }
-    assert!(x1 >= x0 && y1 >= y0, "hovering paints the tooltip");
-
-    // The box: pixels of the theme's fill inside the diff region. The
-    // bare constructor leaves the region as nothing but glyphs over the
-    // pane — the count stays zero there.
-    let boxed = hovered
+    if x1 < x0 || y1 < y0 {
+        return (false, 0);
+    }
+    let boxed = after
         .pixels()
         .enumerate()
         .filter(|&(index, pixel)| {
-            let (x, y) = (
-                index as u32 % hovered.width(),
-                index as u32 / hovered.width(),
-            );
+            let (x, y) = (index as u32 % after.width(), index as u32 / after.width());
             let channels = pixel.channels();
             x0 <= x
                 && x <= x1
@@ -328,15 +446,7 @@ fn tooltips_render_a_dark_box_behind_the_label() {
                 && channels[2].abs_diff(fill.2) <= 2
         })
         .count();
-    // The floor: the box is a filled rectangle around the label —
-    // thousands of pixels at the sim's 2x scale — while the red run has
-    // none; 100 sits conservatively between the two.
-    assert!(
-        boxed >= 100,
-        "the label sits on a box of the theme's tooltip fill, not on the pane: {boxed} px"
-    );
-
-    harness::remove_temp_files_prefixed(&prefix);
+    (true, boxed)
 }
 
 /// Dumps the simulator's current frame as a PNG under `prefix-{stem}`

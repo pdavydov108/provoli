@@ -1,5 +1,24 @@
 # Progress
 
+## 2026-12-13 — task 191: tooltips only for chapter rows that do not fit (M25)
+- The owner's ask after 190: a tooltip on every chapter row is noise for rows whose label
+  already fits. Fitting is iced's layout decision (the ellipsis), invisible to the view, so
+  the view approximates with a calibrated character count — the owner's pick over width-scaled
+  and exact-measurement variants. `label_overflows(label, depth)` in left_view.rs compares the
+  label against the pane's capacity (14 chars at depth 0, less 2.4 per indent level);
+  `chapter_entry` wraps the row in the cosmic tooltip only when the label overflows.
+- Calibration probe (temporary, not committed): sim's ellipsized label spans 100.5px, "Chapter
+  2" 60.7px over 9 chars → 6.744px/char → capacity 14.9; the 16px indent costs 2.37 chars. The
+  constants floor/ceil those (14.0, 2.4) so the estimate is at or below the true capacity at
+  every depth: every pane at least as wide as the sim's default — including the owner's 160px
+  one — keeps "truncated rows keep their tooltip"; wider panes err a few fitting rows into
+  showing one, the safe side.
+- Pin, red first: `tooltips_ride_only_the_rows_that_do_not_fit` — the fitting-row leg failed
+  with an 8772-px box on the unfixed view; green, the fitting hover leaves the frame
+  byte-identical to baseline and the truncated hover gains the box. The diff machinery is now
+  the shared helper `fill_pixels_in_diff_region`, adopted by 190's pin too. Gate green:
+  435 lib + 77 ui; 085's, 189's and 190's tooltip tests untouched.
+
 ## 2026-12-13 — task 190: tooltips carry their dark box (M25)
 - The owner's report after 189: the chapter tooltip's full label rendered
   white-on-yellow over the book cover — no box. Root cause: all five

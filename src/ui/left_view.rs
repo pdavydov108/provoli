@@ -80,6 +80,20 @@ const TAB_GLYPH_SIZE: f32 = 16.0;
 /// The indent one depth level of the Chapters mode's table of contents
 /// adds to a row's label (task 179): a nested entry reads as nested.
 const CHAPTER_INDENT: f32 = 16.0;
+/// The left pane's label capacity in characters at depth 0 (task 191),
+/// calibrated once from the sim's default window (the probe is recorded
+/// in the task's Notes): an ellipsized label spans the pane's text
+/// width — 100.5px at the sim's default pane — over the 6.74px average
+/// character advance: 14.9 characters, floored. The floor is the bias:
+/// every pane at least as wide as the sim's default keeps the invariant
+/// that a truncated row keeps its tooltip, and a wider pane (the owner's
+/// 160px one truncates near 20 characters) errs at most a few fitting
+/// rows into showing one — the safe side of the guess.
+const TOOLTIP_LABEL_CAPACITY: f32 = 14.0;
+/// What one depth level of the indent costs in characters (task 191):
+/// the indent's 16px over the same 6.74px character advance — 2.37,
+/// rounded up so the capacity stays biased low at every depth.
+const CHAPTER_INDENT_CHARS: f32 = 2.4;
 /// The vertical gap between the Chapters list's rows (task 186): the
 /// theme's `space_xxs` — more room between rows than the bookmark
 /// list's `space_xxxs`, so a wrapped label never runs into the row
@@ -448,11 +462,24 @@ fn flatten_toc<'a>(nodes: &'a [TocNode], depth: usize, out: &mut Vec<(usize, &'a
     }
 }
 
+/// Whether the row's label overflows the pane at `depth` and so carries
+/// the hover tooltip (task 191): fitting is iced's layout decision — the
+/// ellipsis — which the view cannot see, so the view approximates it with
+/// the pane's calibrated character capacity less the depth's indent (the
+/// two constants above, calibrated once from the sim). A label at or
+/// under the capacity stays quiet: "Chapter 2" does not need its own
+/// text spelled out over the pane.
+fn label_overflows(label: &str, depth: usize) -> bool {
+    let capacity = TOOLTIP_LABEL_CAPACITY - depth as f32 * CHAPTER_INDENT_CHARS;
+    label.chars().count() as f32 > capacity
+}
+
 /// One chapter row (task 179): the entry's label, indented by its depth
 /// in the table of contents and shown as a single line ellipsized at the
-/// pane's width — the full label rides in a hover tooltip (owner trial
-/// 2026-12-13: wrapped multi-line labels are what made a big TOC read as
-/// a solid block). A row whose entry resolves to a chapter is clickable —
+/// pane's width — the full label rides in a hover tooltip, and only on
+/// the rows the pane truncates (task 191; owner trial 2026-12-13: wrapped
+/// multi-line labels are what made a big TOC read as a solid block).
+/// A row whose entry resolves to a chapter is clickable —
 /// the press emits `on_press` (the chapter's index), and the row shows
 /// the pointer cursor on hover, like the bookmark rows; a row without a
 /// chapter is plain text, there being nothing to navigate to.
@@ -474,13 +501,19 @@ fn chapter_entry<'a, M: 'a + Clone>(
             .padding(Padding::new(0.0).left(depth as f32 * CHAPTER_INDENT))
             .into()
     };
-    let row = tooltip(row, text(node.label()), Position::Top);
+    // The tooltip rides only the rows the pane truncates (task 191): a
+    // label that fits needs no spelling out over the pane.
+    let row = if label_overflows(node.label(), depth) {
+        tooltip(row, text(node.label()), Position::Top).into()
+    } else {
+        row
+    };
     match on_press {
         Some(press) => MouseArea::new(row)
             .on_press(press)
             .interaction(Interaction::Pointer)
             .into(),
-        None => row.into(),
+        None => row,
     }
 }
 
