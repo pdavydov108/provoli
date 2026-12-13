@@ -1,5 +1,30 @@
 # Progress
 
+## 2026-12-13 — task 190: tooltips carry their dark box (M25)
+- The owner's report after 189: the chapter tooltip's full label rendered
+  white-on-yellow over the book cover — no box. Root cause: all five
+  `tooltip(...)` call sites imported iced's bare constructor; `Tooltip::new`
+  leaves the class at `Theme::default()` → the vendored theme's
+  `#[default]` `Container::Transparent` arm → `Style::default()` (no fill),
+  and the overlay draws exactly that style's background (vendored iced
+  tooltip.rs:566). The theme and renderer were innocent — the sim's hovered
+  frame showed the same boxless text. libcosmic's `cosmic::widget::tooltip`
+  helper attaches `Container::Tooltip` (opaque `neutral_2`) plus padding;
+  left_view (tab, chapter row, remove), properties (close) and chat
+  (settings) now ride it — imports only, no call-site bodies changed.
+- Pin first, red then green (rules):
+  `tooltips_render_a_dark_box_behind_the_label` — dumps the baseline and
+  hovered frames through `matches_image` (the snapshot exposes no pixels —
+  085's wall), decodes with the `image` dev-dep (already in the tree), and
+  counts pixels of the theme's tooltip fill — read from the theme's own
+  style, no hardcoded pixels — inside the baseline→hover diff region. Red on
+  the bare constructor ("0 px"), green on the helper; the pane fill (36,36,36)
+  sits far from the tooltip fill (22,22,22), so no false positive.
+- The box only appears on hover and a static capture has no mouse (189's
+  wall): the evidence is the sim's hovered frame, cropped
+  task190-tooltip-box.png; `just visual` records the healthy launch. Gate
+  green: 435 lib + 76 ui; 085's and 189's tooltip tests untouched.
+
 ## 2026-12-13 — task 189: chapter rows single-line, the full label in a hover tooltip (M25)
 - The owner's "hairy TOC" report after 186: wrapped multi-line labels were the
   solid block. Trial (owner, 2026-12-13): single-line rows + tooltip against

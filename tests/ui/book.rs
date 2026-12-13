@@ -6,6 +6,8 @@
 //! rides only on an open book: a PDF's left pane keeps its three tabs.
 
 use crate::harness;
+use cosmic::widget::container::Catalog as _;
+use image::Pixel as _;
 use provoli::app::{self, Message};
 use provoli::ui::{LeftMode, Pane};
 use std::collections::BTreeSet;
@@ -231,6 +233,137 @@ fn chapter_rows_are_single_lines_with_the_full_label_in_a_tooltip() {
         "leaving the row restores the baseline frame"
     );
     harness::remove_temp_files_prefixed(&hash_base);
+}
+
+/// Task 190: the tooltip's label sits on the theme's dark box, not
+/// straight on the pane — the owner's report was white text unreadable
+/// over a bright book cover. The pin reads the fill from the theme's
+/// `Container::Tooltip` style (no hardcoded pixels) and counts matching
+/// pixels in the baseline→hover diff region: on iced's bare `tooltip`
+/// constructor — the default `Container::Transparent` class, no fill —
+/// the region holds only the label's glyphs and the count stays zero.
+/// The frames go through PNG dumps because the snapshot exposes no
+/// pixels of its own (task 085: the rendered frame is the observable).
+#[test]
+fn tooltips_render_a_dark_box_behind_the_label() {
+    const HEAD: &str = "A chapter title lo";
+
+    let harness = harness::Harness::boot("long-toc.epub");
+    let mut sim = harness::view_simulator(&harness.app);
+    let row = sim
+        .find(
+            |candidate: iced_test::selector::Candidate<'_>| match candidate {
+                iced_test::selector::Candidate::Text {
+                    content,
+                    bounds,
+                    visible_bounds,
+                    ..
+                } if content.starts_with(HEAD) => Some(visible_bounds.unwrap_or(bounds)),
+                _ => None,
+            },
+        )
+        .expect("the chapter row");
+
+    let theme = cosmic::Theme::dark();
+    // The tooltip's fill — the theme's own style for the class the
+    // cosmic helper attaches.
+    let fill = match theme.style(&cosmic::theme::Container::Tooltip).background {
+        Some(cosmic::iced::Background::Color(color)) => (
+            (color.r * 255.0).round() as u8,
+            (color.g * 255.0).round() as u8,
+            (color.b * 255.0).round() as u8,
+        ),
+        background => panic!("the tooltip class carries a solid fill: {background:?}"),
+    };
+
+    let prefix = format!("provoli-tooltip-box-{}", std::process::id());
+    // Stale dumps under a reused pid would be compared against instead
+    // of rewritten, so the prefix is cleared first.
+    harness::remove_temp_files_prefixed(&prefix);
+    let base_png = dump_png(&mut sim, &theme, &prefix, "base");
+    let center = row.center();
+    sim.point_at(center);
+    sim.simulate([cosmic::iced::Event::Mouse(
+        cosmic::iced::mouse::Event::CursorMoved { position: center },
+    )]);
+    let hovered_png = dump_png(&mut sim, &theme, &prefix, "hover");
+
+    let base = image::open(&base_png).expect("the baseline dump").to_rgb8();
+    let hovered = image::open(&hovered_png)
+        .expect("the hovered dump")
+        .to_rgb8();
+    assert_eq!(base.dimensions(), hovered.dimensions());
+
+    // The diff region: what hovering painted over the baseline frame.
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for (index, (before, after)) in base.pixels().zip(hovered.pixels()).enumerate() {
+        if before != after {
+            let (x, y) = (index as u32 % base.width(), index as u32 / base.width());
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    assert!(x1 >= x0 && y1 >= y0, "hovering paints the tooltip");
+
+    // The box: pixels of the theme's fill inside the diff region. The
+    // bare constructor leaves the region as nothing but glyphs over the
+    // pane — the count stays zero there.
+    let boxed = hovered
+        .pixels()
+        .enumerate()
+        .filter(|&(index, pixel)| {
+            let (x, y) = (
+                index as u32 % hovered.width(),
+                index as u32 / hovered.width(),
+            );
+            let channels = pixel.channels();
+            x0 <= x
+                && x <= x1
+                && y0 <= y
+                && y <= y1
+                && channels[0].abs_diff(fill.0) <= 2
+                && channels[1].abs_diff(fill.1) <= 2
+                && channels[2].abs_diff(fill.2) <= 2
+        })
+        .count();
+    // The floor: the box is a filled rectangle around the label —
+    // thousands of pixels at the sim's 2x scale — while the red run has
+    // none; 100 sits conservatively between the two.
+    assert!(
+        boxed >= 100,
+        "the label sits on a box of the theme's tooltip fill, not on the pane: {boxed} px"
+    );
+
+    harness::remove_temp_files_prefixed(&prefix);
+}
+
+/// Dumps the simulator's current frame as a PNG under `prefix-{stem}`
+/// and returns the written path: `matches_image` appends the renderer's
+/// name before the extension, and the snapshot exposes no pixels of its
+/// own, so the file is found by prefix.
+fn dump_png(
+    sim: &mut iced_test::simulator::Simulator<'_, Message, cosmic::Theme, cosmic::Renderer>,
+    theme: &cosmic::Theme,
+    prefix: &str,
+    stem: &str,
+) -> std::path::PathBuf {
+    let requested = std::env::temp_dir().join(format!("{prefix}-{stem}.png"));
+    sim.snapshot(theme)
+        .expect("snapshot")
+        .matches_image(&requested)
+        .expect("frame dump");
+    let written = format!("{prefix}-{stem}-");
+    std::fs::read_dir(std::env::temp_dir())
+        .expect("the temp dir")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&written))
+        })
+        .expect("the written dump")
 }
 
 /// Task 179: the Chapters tab rides only on an open book — a PDF's left

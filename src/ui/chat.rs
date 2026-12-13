@@ -20,9 +20,13 @@ use cosmic::iced::keyboard::{Key, key::Named};
 use cosmic::iced::theme::{Base, Palette};
 use cosmic::iced::widget::markdown::{self, Settings, Style};
 use cosmic::iced::widget::tooltip::Position;
-use cosmic::iced::widget::{Checkbox, Column, Row, Scrollable, Space, button, text, tooltip};
+use cosmic::iced::widget::{Checkbox, Column, Row, Scrollable, Space, button, text};
 use cosmic::iced::{Background, Border, Color, Length, Pixels};
 use cosmic::widget::text_editor::{Action, Binding, KeyPress, Status};
+// The cosmic helper, not iced's bare constructor: it attaches the
+// theme's `Container::Tooltip` class — the dark box behind the label
+// (task 190).
+use cosmic::widget::tooltip;
 
 use super::properties::{panel_chrome_body, row_spacing};
 use super::state::{ChatPanelState, Turn};

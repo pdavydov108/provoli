@@ -25,8 +25,12 @@ use cosmic::iced::widget::container::Container;
 use cosmic::iced::widget::image::Image;
 use cosmic::iced::widget::scrollable::{Scrollable, Viewport};
 use cosmic::iced::widget::tooltip::Position;
-use cosmic::iced::widget::{Row, column, row, space, text, tooltip};
+use cosmic::iced::widget::{Row, column, row, space, text};
 use cosmic::iced::{Event, Rectangle};
+// The cosmic helper, not iced's bare constructor: it attaches the
+// theme's `Container::Tooltip` class — the dark box behind the label
+// (task 190).
+use cosmic::widget::tooltip;
 
 use crate::core::epub::{Book, TocNode};
 

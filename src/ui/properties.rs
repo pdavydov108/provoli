@@ -28,8 +28,12 @@ use cosmic::iced::advanced::widget::Operation;
 use cosmic::iced::advanced::widget::tree::{self, Tree};
 use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay};
 use cosmic::iced::widget::tooltip::Position;
-use cosmic::iced::widget::{Column, Container, MouseArea, Row, Space, button, text, tooltip};
+use cosmic::iced::widget::{Column, Container, MouseArea, Row, Space, button, text};
 use cosmic::iced::{Alignment, Color, Event, Length, Point, Rectangle, Size, Vector};
+// The cosmic helper, not iced's bare constructor: it attaches the
+// theme's `Container::Tooltip` class — the dark box behind the label
+// (task 190).
+use cosmic::widget::tooltip;
 
 use super::pane_container;
 use crate::core::properties::Properties;
