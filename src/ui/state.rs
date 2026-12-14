@@ -175,6 +175,37 @@ pub struct App {
     /// selection extends there; off every page it keeps the last
     /// focus.
     selection_drag: Option<(usize, usize)>,
+    /// The book's drag selection (task 207): the slices the worker's
+    /// selection job answered — one per page the selection touches,
+    /// keyed by their `(unit, page)` so a run re-origin re-maps them
+    /// (the search's matches' pattern). The overlay's input is the
+    /// mapping rebuilt from them ([`book_selection_view`](Self::
+    /// book_selection_view)); the quote reads the slices' texts here.
+    /// Empty while nothing is selected; a book swap's reset clears it.
+    book_selection: Vec<crate::core::pages::SelectionSlice>,
+    /// The book's selection as the overlay's input (task 207): the
+    /// slices mapped onto the run's slots, rebuilt into the state at
+    /// every site that moves them — the slices' own mutations and the
+    /// run's slot-order shifts (`rebuild_book_selection_view`). The
+    /// view reads it per frame: the built selection's copy text rides
+    /// the overlay's `selection_text` seam, which borrows into the
+    /// widgets, so the mapping cannot live only in the view. `None`
+    /// while nothing is selected.
+    book_selection_view: Option<crate::core::selection::Selection>,
+    /// The book selection drag's anchor (task 207): the press's slot
+    /// and the point in the page's pixel space, while a drag is in
+    /// progress, `None` otherwise — a press off every page anchors
+    /// nothing. The drag's dispatch resolves the slot against the run
+    /// at movement time, so a re-origin mid-drag needs no bookkeeping.
+    book_drag_anchor: Option<(usize, cosmic::iced::Point)>,
+    /// The book selection dispatch's generation (task 207): bumped at
+    /// every press — so an in-flight answer cannot land into the
+    /// cleared selection — and at every dispatch — so an out-of-order
+    /// answer from an earlier dispatch drops. Preserved across the
+    /// document and book swaps like the search's dispatch counter
+    /// (task 206's review): a counter that restarts would let an old
+    /// answer match a new dispatch's stamp.
+    book_select_generation: u64,
     /// The selection's context menu (task 172): `Some` — the
     /// content-space point the menu opened at — while it is open,
     /// `None` while closed. A right-press over the selection's rects
@@ -279,6 +310,22 @@ pub struct App {
     /// (not rebuilt per frame) so iced keeps its state — the divider drag,
     /// the scrollables' positions — across re-renders.
     pane_state: pane_grid::State<Pane>,
+}
+
+/// One book selection drag's dispatch (task 207): the chapter the drag
+/// selects in, the anchor and the focus points in the slice's CSS-px
+/// frame, and the generation the answer carries — the state stamps the
+/// generation at the dispatch, and a stale answer drops at the arm.
+#[derive(Debug, Clone, Copy)]
+pub struct BookSelectDrag {
+    /// The chapter the anchor and the focus live in.
+    pub unit: usize,
+    /// The drag's anchor point.
+    pub anchor: crate::core::pages::SelectPoint,
+    /// The drag's focus point.
+    pub focus: crate::core::pages::SelectPoint,
+    /// The dispatch's generation.
+    pub generation: u64,
 }
 
 /// A change to the main pane's render scale (task 059), from the menu
@@ -1160,6 +1207,10 @@ impl App {
             jump_field: None,
             selection: None,
             selection_drag: None,
+            book_selection: Vec::new(),
+            book_selection_view: None,
+            book_drag_anchor: None,
+            book_select_generation: 0,
             context_menu: None,
             page_texts: Vec::new(),
             pending_left_scroll: None,
@@ -1206,10 +1257,15 @@ impl App {
         self.search.book_dispatches = book_dispatches;
         // The selection and its page texts belong to the outgoing
         // document (task 169): the new document's pages start with no
-        // selection and unbuilt page texts.
+        // selection and unbuilt page texts. The book's selection and
+        // its drag's anchor belong to the outgoing book (task 207),
+        // and clear the same way.
         self.selection = None;
         self.selection_drag = None;
         self.page_texts = Vec::new();
+        self.book_selection = Vec::new();
+        self.book_drag_anchor = None;
+        self.rebuild_book_selection_view();
     }
 
     /// Load `document` (opened from `path`), replacing whatever is loaded
@@ -1253,8 +1309,11 @@ impl App {
         // 206's review): a book search still in flight carries the old
         // state's stamp, and this reset — which the `set_document` call
         // below then reads — would otherwise restart the counter and let
-        // those results match a later dispatch's stamp.
+        // those results match a later dispatch's stamp. The book
+        // selection's generation joins it (task 207) for the same
+        // reason — an answer still in flight carries the old stamp.
         let book_dispatches = self.search.book_dispatches;
+        let book_select_generation = self.book_select_generation;
         *self = Self::new();
         self.window_layout = window_layout;
         self.documents = documents;
@@ -1262,6 +1321,7 @@ impl App {
         self.chat_panel = chat_panel;
         self.chat_backend = chat_backend;
         self.search.book_dispatches = book_dispatches;
+        self.book_select_generation = book_select_generation;
 
         self.document_path = Some(path.to_path_buf());
         // Restore the incoming document's stored layout, then record its live
@@ -1309,7 +1369,10 @@ impl App {
         // 206's review): a book search still in flight carries the old
         // state's stamp, and a counter that restarts with the reset
         // would let those results match the new book's first dispatch.
+        // The book selection's generation joins it (task 207) for the
+        // same reason — an answer still in flight carries the old stamp.
         let book_dispatches = self.search.book_dispatches;
+        let book_select_generation = self.book_select_generation;
         *self = Self::new();
         self.window_layout = window_layout;
         self.documents = documents;
@@ -1317,6 +1380,7 @@ impl App {
         self.chat_panel = chat_panel;
         self.chat_backend = chat_backend;
         self.search.book_dispatches = book_dispatches;
+        self.book_select_generation = book_select_generation;
 
         self.document_path = Some(path.to_path_buf());
         // The stored layout restores like a document's (task 063): the
@@ -1366,6 +1430,9 @@ impl App {
                 tracing::error!(chapter = origin, %e, "failed to paginate the chapter");
                 self.book_run.clear();
                 self.prepare_pages(&[]);
+                // The run is gone: the selection's slices map to no
+                // slot now (task 207).
+                self.rebuild_book_selection_view();
                 return;
             }
         };
@@ -1377,6 +1444,10 @@ impl App {
         self.book_run_stalled = false;
         self.book_run_head_stalled = false;
         self.prepare_book_slots();
+        // The run's slots are new: the selection's slices re-map onto
+        // them, the ones the new run holds dropping the rest (task
+        // 207) — a re-origin mid-read keeps what survived.
+        self.rebuild_book_selection_view();
     }
 
     /// The run's slots at the viewer's current geometry (tasks 185,
@@ -1534,6 +1605,9 @@ impl App {
             // Nothing prepended: no correction, no mark.
             return None;
         }
+        // The prepend shifted every slot below it: the selection's
+        // slices re-map onto their new slot indices (task 207).
+        self.rebuild_book_selection_view();
         // The correction — raw; iced clamps it to the scrollable's
         // range, and the mark stores the settle it clamps to, so the
         // confirmation matches (the `mark_left_command` convention).
@@ -1627,6 +1701,219 @@ impl App {
         hits: Vec<crate::core::search::BookMatch>,
     ) {
         self.search.append_book_matches(&query, generation, hits);
+    }
+
+    /// The book's drag selection's slices (task 207): one per page the
+    /// selection touches, in page order; empty while nothing is
+    /// selected. The quote reads the slices' texts from here — they
+    /// are the selection, no page text to re-extract.
+    pub fn book_selection(&self) -> &[crate::core::pages::SelectionSlice] {
+        &self.book_selection
+    }
+
+    /// The book's selection as the overlay's input (task 207): the
+    /// stored slices mapped onto the run's slots — the highlight
+    /// overlay's seam — `None` while nothing is selected. The mapping
+    /// is rebuilt into the state at every site that moves the slices
+    /// or the run's slot order ([`rebuild_book_selection_view`]), so
+    /// the view reads it per frame without rebuilding: the built
+    /// selection's copy text rides the overlay's `selection_text`
+    /// seam like a document's.
+    ///
+    /// The copy text joins the slices with a single newline — the
+    /// copy's recorded rule (task 171); the quote's join is its own.
+    pub fn book_selection_view(&self) -> Option<&crate::core::selection::Selection> {
+        self.book_selection_view.as_ref()
+    }
+
+    /// Rebuild the overlay's book selection from the stored slices and
+    /// the run (task 207): one [`PageSelection`][1] per slice the run
+    /// holds — a slice beyond the lazy run highlights nothing until the
+    /// reader lands on it, the matches' per-slice rule — with the rects
+    /// flipped into the bottom-left CSS frame the overlay's mapping
+    /// draws in (the search's matches' flip). Called at every site that
+    /// moves the slices or shifts the run's slot order: the press's
+    /// clear, the answer's landing, a new origin's prepare, and the
+    /// head's prepend. The tail's append shifts no slot, and the
+    /// slots' resize (a zoom, a density) moves no pair — neither needs
+    /// a rebuild.
+    ///
+    /// [1]: crate::core::selection::PageSelection
+    fn rebuild_book_selection_view(&mut self) {
+        let mut pages = Vec::with_capacity(self.book_selection.len());
+        let mut texts = Vec::with_capacity(self.book_selection.len());
+        for slice in &self.book_selection {
+            let Some(slot) = self
+                .book_run
+                .iter()
+                .position(|&(unit, page)| (unit, page) == (slice.unit, slice.page))
+            else {
+                // Beyond the lazy run: nothing to highlight yet.
+                continue;
+            };
+            let rects = slice
+                .rects
+                .iter()
+                .map(|rect| {
+                    pdf_oxide::geometry::Rect::new(
+                        rect.x,
+                        crate::core::pages::PAGE_HEIGHT_CSS as f32 - (rect.y + rect.height),
+                        rect.width,
+                        rect.height,
+                    )
+                })
+                .collect();
+            pages.push(crate::core::selection::PageSelection {
+                page: slot,
+                // The book's copy slices the slices' texts, not a page
+                // text — the range names nothing here.
+                range: 0..0,
+                rects,
+            });
+            texts.push(slice.text.clone());
+        }
+        self.book_selection_view = (!pages.is_empty()).then(|| crate::core::selection::Selection {
+            pages,
+            text: texts.join("\n"),
+        });
+    }
+
+    /// The book's selection press (task 207): the wrapper's report of a
+    /// press over the main pane's pages — the slot under the cursor
+    /// (`None` off every page) and the point in the page's pixel space.
+    ///
+    /// A press on a page anchors the drag there — the slot and the
+    /// point, resolved against the run at movement time — and clears
+    /// any stale selection (the press's parity with the PDF's: a press
+    /// ends the previous selection). A press off every page anchors
+    /// nothing and clears. Either way the generation bumps, so an
+    /// answer still in flight from a previous drag cannot land into
+    /// the cleared selection.
+    pub fn book_selection_press(&mut self, slot: Option<usize>, point: cosmic::iced::Point) {
+        self.book_select_generation += 1;
+        self.book_selection.clear();
+        // The press ends the selection: the overlay's built selection
+        // goes with it, not waiting for a drag's answer.
+        self.book_drag_anchor = slot.map(|slot| (slot, point));
+        self.rebuild_book_selection_view();
+    }
+
+    /// The book's selection drag (task 207): the wrapper's report of a
+    /// drag's movement — the slot under the cursor (`None` off every
+    /// page) and the point in the page's pixel space. Returns the
+    /// dispatch to run, stamped with the generation the answer must
+    /// carry, or `None` when there is nothing to dispatch: no anchor
+    /// (no press on a page), a slot off the run (the run re-origined
+    /// past it), or a focus off every page (the focus keeps its last
+    /// position, the PDF's parity).
+    ///
+    /// The anchor and the focus resolve against the run here — the
+    /// slot the press stored names the `(unit, page)` pair at movement
+    /// time — and convert into the slice's CSS-px frame: the page's
+    /// pixel space is the CSS geometry times the zoom, so the point
+    /// divides by it (both frames are top-left origin; no flip).
+    ///
+    /// A drag whose focus leaves the anchor's chapter clamps to the
+    /// chapter's edge — the run's first or last slot of the chapter,
+    /// at the slot's top or bottom edge: cross-chapter selection is a
+    /// follow-up, and the run covers whole chapters, so the clamp
+    /// names the chapter's own edge.
+    pub fn book_select_drag(
+        &mut self,
+        slot: Option<usize>,
+        point: cosmic::iced::Point,
+    ) -> Option<BookSelectDrag> {
+        let (anchor_slot, anchor_point) = self.book_drag_anchor?;
+        let Some(focus_slot) = slot else {
+            // Off every page: the focus keeps its last resolved
+            // position — no dispatch.
+            return None;
+        };
+        let Some(&(anchor_unit, anchor_page)) = self.book_run.get(anchor_slot) else {
+            // The run re-origined past the anchor's slot: the drag's
+            // anchor names nothing now.
+            return None;
+        };
+        let zoom = self.zoom;
+        let anchor = crate::core::pages::SelectPoint {
+            page: anchor_page,
+            x: anchor_point.x / zoom,
+            y: anchor_point.y / zoom,
+        };
+        let focus = self.focus_point(focus_slot, point, anchor_slot, anchor_unit, zoom)?;
+        self.book_select_generation += 1;
+        Some(BookSelectDrag {
+            unit: anchor_unit,
+            anchor,
+            focus,
+            generation: self.book_select_generation,
+        })
+    }
+
+    /// One chapter's selection answer landed (task 207): the slices
+    /// become the book's selection when the answer's generation is
+    /// still the dispatched one — a stale answer (a newer press or
+    /// dispatch superseded it) drops, like a stale search's hits.
+    pub fn on_book_selected(
+        &mut self,
+        generation: u64,
+        slices: Vec<crate::core::pages::SelectionSlice>,
+    ) {
+        if generation != self.book_select_generation {
+            return;
+        }
+        self.book_selection = slices;
+        self.rebuild_book_selection_view();
+    }
+
+    /// The drag's focus point (task 207): the reported slot's point
+    /// converted into the slice's CSS-px frame — and, when the slot
+    /// sits in another chapter than the anchor's, clamped to the
+    /// anchor chapter's edge (the run's first or last slot of the
+    /// chapter, at the slot's top or bottom edge). `None` when the
+    /// slot is off the run.
+    fn focus_point(
+        &self,
+        focus_slot: usize,
+        point: cosmic::iced::Point,
+        anchor_slot: usize,
+        anchor_unit: usize,
+        zoom: f32,
+    ) -> Option<crate::core::pages::SelectPoint> {
+        let &(focus_unit, focus_page) = self.book_run.get(focus_slot)?;
+        if focus_unit == anchor_unit {
+            return Some(crate::core::pages::SelectPoint {
+                page: focus_page,
+                x: point.x / zoom,
+                y: point.y / zoom,
+            });
+        }
+        // Another chapter than the anchor's: clamp to the anchor
+        // chapter's edge — the run's last (a drag past its end) or
+        // first (before its start) slot of the chapter, at the slot's
+        // bottom or top edge. The x keeps the drag's own.
+        let (page, y) = if focus_slot > anchor_slot {
+            let last = self
+                .book_run
+                .iter()
+                .rev()
+                .position(|&(unit, _)| unit == anchor_unit)?;
+            (
+                self.book_run[self.book_run.len() - 1 - last].1,
+                crate::core::pages::PAGE_HEIGHT_CSS as f32,
+            )
+        } else {
+            let first = self
+                .book_run
+                .iter()
+                .position(|&(unit, _)| unit == anchor_unit)?;
+            (self.book_run[first].1, 0.0)
+        };
+        Some(crate::core::pages::SelectPoint {
+            page,
+            x: point.x / zoom,
+            y,
+        })
     }
 
     /// Show the book's `chapter` in the main pane (tasks 179, 197):

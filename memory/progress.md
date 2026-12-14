@@ -1745,3 +1745,35 @@ Closed all four items the 057 review deferred:
   the book view's pre-existing boot layout, noted not filed). Gate
   green: 472 lib + 82 ui. Left for later: cross-inline-root queries
   don't match (decisions.md); slice-break highlight overflow.
+
+## 2026-12-14 — task 207: text selection over EPUB pages (M27)
+- Book drag-select works: the press anchors the drag (slot + page-pixel
+  point, no round trip), each drag dispatches one generation-stamped
+  `Job::Select` on the render worker — blitz's selection state machine
+  (`find_text_position` → `extend_text_selection_to_point` →
+  `get_text_selection_ranges`), points absolute document CSS px, **no
+  scrolling** (hit reads the document frame, not the viewport's). The
+  answer is `Vec<SelectionSlice>` (unit, page, text, rects in slice-local
+  CSS px top-left); the worker clears the selection state after answering
+  so rasters never bake highlights.
+- The answer lands as `Message::BookSelected { generation, slices }`;
+  the App stores the slices keyed by `(unit, page)` (re-origin re-maps
+  them, 206's pattern) and the built overlay `Selection` is stored too
+  (`book_selection_view`) — the copy seam (`selection_text`) borrows into
+  the widgets, so the slot mapping cannot be a view-local per-frame
+  build; it rebuilds at the sites that move the slices or the run's slot
+  order (press clear, answer landing, new-origin prepare, head prepend,
+  document swap). Stale generations drop; the counter survives the
+  `load`/`load_book` resets (206's review rule). A drag leaving the
+  anchor's chapter clamps to the chapter's edge — cross-chapter selection
+  filed as a follow-up.
+- Quote got its own book branch (slice texts as `> ` lines, blank `>`
+  join — the slices are the selection, no page text to re-extract); copy
+  rides the view-built joined text through the existing seam untouched.
+  Double-click word selection stays inert for books (no text layer —
+  follow-up). The context menu never opens over a book (out of scope).
+- Red-first pins: the core drag-range pin, the app press+drag+quote pin,
+  and the stale-answer drop pin. Visual check: the blue selection
+  highlight lands tight on "stormy" (search open it overlaps the yellow
+  match, reading green; closed it's the blue alone) — dumps recorded in
+  the task's Notes. Gate green: 475 lib + 82 ui.

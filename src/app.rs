@@ -93,6 +93,15 @@ pub enum Message {
         generation: u64,
         hits: Vec<core::search::BookMatch>,
     },
+    /// The open book's drag selection landed (task 207): the worker's
+    /// slices for the drag — one per page the selection touches. The
+    /// dispatch's generation rides along so an answer that lands after
+    /// a newer press or dispatch superseded it drops at the arm (the
+    /// `BookSearched` pattern).
+    BookSelected {
+        generation: u64,
+        slices: Vec<core::pages::SelectionSlice>,
+    },
     /// The user pressed the left pane's mode tab for `mode` (task 069).
     LeftModeChanged {
         mode: ui::LeftMode,
@@ -1414,6 +1423,43 @@ fn book_search_task(
     )
 }
 
+/// The book's selection dispatch (task 207): the drag's chapter
+/// resolves on the book's render worker — the same worker the renders
+/// and the search run on, at the app's render scale, so the selection
+/// and the renders share the worker's resolved-document cache. The
+/// answer carries the dispatch's generation; a failed resolve logs and
+/// answers nothing — the selection stays as the press left it (the
+/// press cleared it).
+fn book_select_task(app: &ui::App, drag: ui::BookSelectDrag) -> Task<Message> {
+    let Some((source, scale)) = app.book_render_context() else {
+        // The state says a book is open, so its source is; the
+        // fallback pins the invariant rather than panicking.
+        return Task::none();
+    };
+    let generation = drag.generation;
+    Task::perform(
+        async move {
+            // The downcast pins the invariant: a book's source is the
+            // blitz source, and a foreign one holds nothing to select.
+            let Some(blitz) = source
+                .as_any()
+                .downcast_ref::<core::pages::BlitzPageSource>()
+            else {
+                tracing::error!("the book's page source is not the blitz source");
+                return Vec::new();
+            };
+            match blitz.select_chapter(drag.unit, drag.anchor, drag.focus, scale) {
+                Ok(slices) => slices,
+                Err(e) => {
+                    tracing::error!(unit = drag.unit, %e, "failed to select the chapter");
+                    Vec::new()
+                }
+            }
+        },
+        move |slices| Message::BookSelected { generation, slices },
+    )
+}
+
 /// The `Zoom` arm: re-render the viewport at the new scale, keeping
 /// the current page's top in view — the document's pages or, with no
 /// document open, the book's (task 185).
@@ -1903,7 +1949,15 @@ fn quote_selection(app: &mut ui::App) -> Task<Message> {
 /// line (the quote's recorded join; the copy's single newline is the
 /// copy's rule). `None` when there is no selection or a page's text
 /// will not extract: the action is a no-op then.
+///
+/// With a book open the selection is the book's (task 207): the
+/// slices' texts are the selection already — no page text to
+/// re-extract — and the same blank-quoted-line join carries between
+/// them.
 fn selection_quote(app: &ui::App) -> Option<String> {
+    if app.has_book() {
+        return book_selection_quote(app);
+    }
     let selection = app.selection()?;
     let document = app.document()?;
     let mut lines: Vec<String> = Vec::new();
@@ -1935,6 +1989,27 @@ fn selection_quote(app: &ui::App) -> Option<String> {
         }
     }
     Some(lines.join("\n"))
+}
+
+/// The book's selection quote (task 207): the slices' texts as `> `-
+/// prefixed lines — the slices are the selection, their texts the
+/// worker's own — joined by the blank quoted line between them, the
+/// quote's recorded join. `None` while nothing is selected: the action
+/// is a no-op then.
+fn book_selection_quote(app: &ui::App) -> Option<String> {
+    let slices = app.book_selection();
+    let mut lines: Vec<String> = Vec::new();
+    for (index, slice) in slices.iter().enumerate() {
+        if index > 0 {
+            // The blank quoted line between the slices — the join the
+            // PDF's quote carries (task 173).
+            lines.push(String::from(">"));
+        }
+        for line in slice.text.lines() {
+            lines.push(format!("> {line}"));
+        }
+    }
+    (!lines.is_empty()).then_some(lines.join("\n"))
 }
 
 /// The `ChatReplyArrived` arm (tasks 159, 165): the assistant's turn
@@ -2077,6 +2152,13 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             generation,
             hits,
         } => book_searched(app, query, generation, hits),
+        // The book's selection answer (task 207): the slices become the
+        // book's selection when the generation is still the dispatched
+        // one — a stale answer drops in the state.
+        Message::BookSelected { generation, slices } => {
+            app.on_book_selected(generation, slices);
+            Task::none()
+        }
         Message::Zoom { change } => zoom(app, change),
         Message::JumpField { text } => jump_field(app, text),
         Message::JumpSubmitted { text } => jump_submitted(app, text),
@@ -2138,14 +2220,30 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         // The selection wrapper's press, drag, and double-press (tasks
         // 169 and 170): the state converts the page-pixel point and
         // drives the selection — no task, nothing to render beyond the
-        // next frame's overlay.
+        // next frame's overlay. With a book open the press and the drag
+        // drive the book's selection (task 207): the press anchors the
+        // drag, and the drag dispatches the chapter's resolve as a task
+        // — the answer lands as a `BookSelected`. The double-press is
+        // the PDF's word selection alone for now; a book's pages carry
+        // no word seams yet.
         Message::SelectionPress { page, point } => {
-            app.selection_press(page, point);
+            if app.has_book() {
+                app.book_selection_press(page, point);
+            } else {
+                app.selection_press(page, point);
+            }
             Task::none()
         }
         Message::SelectionDrag { page, point } => {
-            app.selection_drag(page, point);
-            Task::none()
+            if app.has_book() {
+                match app.book_select_drag(page, point) {
+                    Some(drag) => book_select_task(app, drag),
+                    None => Task::none(),
+                }
+            } else {
+                app.selection_drag(page, point);
+                Task::none()
+            }
         }
         Message::SelectionWord { page, point } => {
             app.selection_word(page, point);
@@ -4651,6 +4749,170 @@ mod tests {
             },
         );
         assert_eq!(app.search().book_matches().len(), 1);
+    }
+
+    /// Task 207: the drag selection over a book's page — the press
+    /// anchors the drag, the drag dispatches the chapter's resolve on
+    /// the worker, and the answer lands as the book's selection: the
+    /// slice carries the selected text and the highlight boxes, the
+    /// overlay's selection is built from them, and the quote action
+    /// stages the text into the chat draft.
+    #[test]
+    fn update_book_selection_drags_and_quotes() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // The search's hit box gives the drag's points (the core
+        // pin's shape): the box is CSS px in the bottom-left page
+        // frame, the drag's points in the page's pixel space — the
+        // CSS px times the zoom, top-left origin.
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "stormy".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        let hit = app.search().book_matches()[0].clone();
+        let zoom = app.zoom();
+        let mid_y =
+            (crate::core::pages::PAGE_HEIGHT_CSS as f32 - hit.rect.y - hit.rect.height / 2.0)
+                * zoom;
+        let slot = app
+            .book_run()
+            .iter()
+            .position(|&(unit, page)| (unit, page) == (hit.unit, hit.page))
+            .expect("the run holds the hit");
+        let anchor = Point::new((hit.rect.x + 1.0) * zoom, mid_y);
+        let focus = Point::new((hit.rect.x + hit.rect.width - 1.0) * zoom, mid_y);
+
+        // The press anchors the drag and selects nothing yet — the
+        // selection comes with the drag's answer.
+        let _task = update(
+            &mut app,
+            Message::SelectionPress {
+                page: Some(slot),
+                point: anchor,
+            },
+        );
+        assert!(
+            app.book_selection().is_empty(),
+            "the press selects nothing yet"
+        );
+
+        // The drag dispatches the chapter's resolve; the answer lands
+        // as a `BookSelected` like any other message.
+        let task = update(
+            &mut app,
+            Message::SelectionDrag {
+                page: Some(slot),
+                point: focus,
+            },
+        );
+        for message in task_messages(task) {
+            let _task = update(&mut app, message);
+        }
+
+        // The selection landed: one slice on the hit's page, carrying
+        // the word's text and its highlight boxes.
+        let slices = app.book_selection();
+        assert_eq!(slices.len(), 1, "the drag stays on one page");
+        assert_eq!(
+            (slices[0].unit, slices[0].page),
+            (hit.unit, hit.page),
+            "the slice names the hit's page"
+        );
+        assert!(
+            slices[0].text.contains("stormy"),
+            "the selected text: {:?}",
+            slices[0].text
+        );
+        assert!(!slices[0].rects.is_empty(), "the selection highlights");
+
+        // The overlay's selection is built from the slices: mapped
+        // onto the run's slot, with the copy's joined text.
+        let selection = app.book_selection_view().expect("the overlay's selection");
+        let slice = selection.slice(slot).expect("the slice maps onto the slot");
+        assert!(!slice.rects.is_empty(), "the overlay's rects");
+        assert!(selection.text.contains("stormy"));
+
+        // The quote stages the slice's text into the draft,
+        // `> `-prefixed — the book's branch of the action.
+        let _task = update(&mut app, Message::QuoteSelection);
+        assert!(
+            app.chat_panel().input().contains("> stormy"),
+            "the quote: {:?}",
+            app.chat_panel().input()
+        );
+    }
+
+    /// Task 207: a stale selection answer drops — the press and the
+    /// drag stamp the dispatch's generation, a newer press supersedes
+    /// an in-flight answer, and the answer lands nowhere; the current
+    /// generation's answer lands (the `BookSearched` stale-check's
+    /// shape).
+    #[test]
+    fn update_book_selection_drops_a_stale_answer() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // The press and the drag stamp the dispatch — press 1, drag 2 —
+        // and the drag's answer (never fed back here) would carry 2.
+        let press = || Message::SelectionPress {
+            page: Some(0),
+            point: Point::new(10.0, 10.0),
+        };
+        let _task = update(&mut app, press());
+        let _task = update(
+            &mut app,
+            Message::SelectionDrag {
+                page: Some(0),
+                point: Point::new(20.0, 20.0),
+            },
+        );
+
+        // A newer press supersedes the in-flight dispatch: generation
+        // 3, the selection cleared.
+        let _task = update(&mut app, press());
+        assert!(app.book_selection().is_empty(), "the press cleared it");
+
+        // The superseded answer — stamped with the dispatch's
+        // generation — drops against the newer one.
+        let answer = || Message::BookSelected {
+            generation: 2,
+            slices: vec![crate::core::pages::SelectionSlice {
+                unit: 0,
+                page: 0,
+                text: "stormy".to_string(),
+                rects: vec![crate::core::pages::TextRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                }],
+            }],
+        };
+        let _task = update(&mut app, answer());
+        assert!(app.book_selection().is_empty(), "the stale answer dropped");
+        assert!(app.book_selection_view().is_none());
+
+        // The current generation's answer lands.
+        let _task = update(
+            &mut app,
+            Message::BookSelected {
+                generation: 3,
+                slices: vec![crate::core::pages::SelectionSlice {
+                    unit: 0,
+                    page: 0,
+                    text: "stormy".to_string(),
+                    rects: vec![crate::core::pages::TextRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1.0,
+                        height: 1.0,
+                    }],
+                }],
+            },
+        );
+        assert_eq!(app.book_selection().len(), 1, "the current answer lands");
+        assert!(app.book_selection_view().is_some());
     }
 
     #[test]

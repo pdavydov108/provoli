@@ -119,6 +119,16 @@ pub fn panes_row<'a, M: 'a + Clone>(
     } else {
         matches
     };
+    // The book's drag selection (task 207): the slices mapped onto the
+    // run's slots — the highlight overlay's seam, the mapping the
+    // state rebuilds at every site that moves the slices or the run's
+    // slot order. While a book is open it replaces the document's
+    // selection; the two never overlap (a book swap resets both).
+    let selection = if has_book {
+        app.book_selection_view()
+    } else {
+        selection
+    };
     let zoom = app.zoom();
     let current_page = app.current_page();
     // The grid's content builder is `Fn`, called once per pane, so each

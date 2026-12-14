@@ -418,3 +418,47 @@
   unifies with the lockfile's existing 0.14.0 copy — nothing new
   compiles into the binary's dependency set beyond what blitz already
   pulls.
+
+## Book selection: worker-owned selection state, slice-local CSS px, stored overlay view (task 207, M27, 2026-12-14)
+- **what**: the book's drag selection resolves on the render worker:
+  `Job::Select { unit, anchor, focus, scale, reply }` drives blitz's
+  selection state machine (`find_text_position` → anchor,
+  `extend_text_selection_to_point` → focus,
+  `get_text_selection_ranges` → owned `Vec<SelectionSlice>`), the
+  points are absolute document CSS px (the `TextHit` frame, top-left —
+  blitz's own space, so **no scrolling** to slice-local: `hit()` reads
+  the document frame, not the viewport's), and the worker clears its
+  selection state after answering so later rasters never bake
+  highlights. The App stores the slices keyed by `(unit, page)` and the
+  built overlay `Selection` (`book_selection_view`) is stored in the
+  App too, rebuilt at every site that moves the slices or the run's
+  slot order.
+- **why worker-owned state**: the selection ranges are byte offsets
+  into each inline root's parley-collapsed `TextLayout.text` — the same
+  text the layout lives in on the worker; a host-side copy would need
+  the layout's geometry to map them back and would stale the moment a
+  re-resolve collapses whitespace differently. The worker answers owned
+  text + rects (slice-local CSS px) instead, so nothing but owned data
+  crosses the channel — 206's `Job::Search` rule.
+- **why the overlay view is stored**: the copy seam
+  (`SelectionWrap::selection_text`) borrows `&str` into the widgets, so
+  the slot-mapped `Selection` cannot be a view-local per-frame build;
+  it lives in the state and rebuilds at the mutation sites (press
+  clear, answer landing, new-origin prepare, head prepend, document
+  swap). The tail's append shifts no slot and a resize moves no pair,
+  so neither rebuilds. The quote reads the raw slices — per-slice text
+  is what it stages, and the PDF path's page-text re-extraction has no
+  book equivalent.
+- **clamp rule**: a drag whose focus leaves the anchor's chapter clamps
+  to the anchor chapter's edge — the run's first/last slot of the
+  chapter, at the slot's top (before the start) or bottom (past the
+  end) edge, the x kept. The run always covers whole chapters, so the
+  boundary slots ARE the chapter's edges; cross-chapter selection is
+  filed as 208 rather than approximated.
+- **coordinate convention** (governs the whole book view): taffy boxes
+  CSS px; parley geometry device px at the resolve scale (`/scale`);
+  `TextHit`/worker/`SelectionSlice` rects slice-local CSS px top-left;
+  `BookMatch.rect` and the overlay's `PageSelection.rects` bottom-left
+  CSS px via `PAGE_HEIGHT_CSS − (y + height)`; book slots are
+  `page_size(zoom)` = CSS × zoom logical px, so a page-pixel point /
+  zoom is CSS px (both top-left origin, no flip).
