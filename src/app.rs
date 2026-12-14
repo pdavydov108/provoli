@@ -4751,6 +4751,134 @@ mod tests {
         assert_eq!(app.search().book_matches().len(), 1);
     }
 
+    /// Task 212: the book's results stream in chapter order and each
+    /// landing rebases the counter — the reader sits on chapter 3
+    /// (position `(2, 0)`), so the counter moves onto the reader's
+    /// match when chapter 3's results land: not before (the chapters
+    /// ahead hold nothing at or after the position yet), and not onto
+    /// the list's first.
+    #[test]
+    fn book_search_rebases_to_the_first_match_at_the_readers_position() {
+        let (mut app, _task) = boot_with(&fixture_path("book3.epub"));
+        // The reader lands on chapter 3: the run holds chapters 2 and
+        // 3, the current page the target's slot — position `(2, 0)`.
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 2 });
+        assert_eq!(app.book_run(), &[(1, 0), (2, 0)]);
+
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "story".to_string(),
+            },
+        );
+        // Dispatch without draining: the task would run the real
+        // per-chapter search; the pins land the results by hand.
+        let _ = update(&mut app, Message::SearchSettle);
+        let _task = update(&mut app, Message::SearchSettle);
+        let Some((dispatched, generation)) = app.search().book_dispatch() else {
+            panic!("the settle dispatched the search");
+        };
+        let dispatched = dispatched.to_string();
+        let hit = |unit| crate::core::search::BookMatch {
+            unit,
+            page: 0,
+            rect: pdf_oxide::geometry::Rect::new(0.0, 0.0, 1.0, 1.0),
+        };
+        let land = |app: &mut ui::App, hits| {
+            let _ = update(
+                app,
+                Message::BookSearched {
+                    query: dispatched.clone(),
+                    generation,
+                    hits,
+                },
+            );
+        };
+
+        // Chapter 1 holds no match: the counter has nothing to name.
+        land(&mut app, vec![]);
+        assert_eq!(app.search().current_position(), None);
+
+        // Chapter 2's: behind the reader's `(2, 0)` — the counter
+        // stays at the list's head.
+        land(&mut app, vec![hit(1)]);
+        assert_eq!(app.search().current_position(), Some((1, 1)));
+
+        // Chapter 3's: the reader's own chapter — the counter rebases
+        // onto it, the second match of the list.
+        land(&mut app, vec![hit(2)]);
+        assert_eq!(
+            app.search().current_position(),
+            Some((2, 2)),
+            "the reader's match is current once it lands"
+        );
+    }
+
+    /// Task 212: a step claims the counter — the reader steps to the
+    /// second match of chapter 1's page, and chapter 2's later landing
+    /// must not pull the counter back onto the page's first match (the
+    /// rebase's target precedes the stepped match on the page).
+    #[test]
+    fn a_step_survives_a_later_append() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "n".to_string(),
+            },
+        );
+        let _ = update(&mut app, Message::SearchSettle);
+        let _task = update(&mut app, Message::SearchSettle);
+        let Some((dispatched, generation)) = app.search().book_dispatch() else {
+            panic!("the settle dispatched the search");
+        };
+        let dispatched = dispatched.to_string();
+        let hit = |unit| crate::core::search::BookMatch {
+            unit,
+            page: 0,
+            rect: pdf_oxide::geometry::Rect::new(0.0, 0.0, 1.0, 1.0),
+        };
+
+        // Chapter 1's two matches land on the reader's page: the first
+        // is current (at or after the reader's `(0, 0)`).
+        let _ = update(
+            &mut app,
+            Message::BookSearched {
+                query: dispatched.clone(),
+                generation,
+                hits: vec![hit(0), hit(0)],
+            },
+        );
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+
+        // The reader steps to the second match — the counter is theirs.
+        let _task = update(
+            &mut app,
+            Message::SearchStep {
+                step: ui::SearchStep::Next,
+            },
+        );
+        assert_eq!(app.search().current_position(), Some((2, 2)));
+
+        // Chapter 2's landing arrives after the step: the rebase is a
+        // no-op, and the counter stays on the stepped-to match.
+        let _ = update(
+            &mut app,
+            Message::BookSearched {
+                query: dispatched,
+                generation,
+                hits: vec![hit(1)],
+            },
+        );
+        assert_eq!(
+            app.search().current_position(),
+            Some((2, 3)),
+            "the step survives the later append"
+        );
+    }
+
     /// Task 207: the drag selection over a book's page — the press
     /// anchors the drag, the drag dispatches the chapter's resolve on
     /// the worker, and the answer lands as the book's selection: the

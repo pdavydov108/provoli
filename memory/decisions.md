@@ -477,3 +477,24 @@ one pass, `None` when the current match's chapter is beyond the run —
 and the view reads the pair per format. The rule generalises: any
 index the overlay consumes names an entry of the list it draws, never
 of a list upstream of a dropping mapping.
+
+## The search's current match rebases onto the reader's position, riding the run (task 212, M27, 2026-12-14)
+
+A fresh search's results land ahead of the reader, so the counter
+starts on the first match at or after the reader's position — the
+document's by page (`current_page`), the book's by the `(unit, page)`
+pair of the current run slot — and with none at or after the position
+the list's first stays current (the counter names a real match, never
+nothing). Two invariants shape the design: the rebase is App-driven
+with explicit positions (`SearchState` must not know the view's
+position), and it rides an actual run only — the settle tick is a
+periodic timer (`time::every` while the field is open), so
+`settle_search`/`set_case_sensitive` report whether they ran and a
+quiet tick must not move the counter (the reader scrolled in between).
+The book's results stream chapter by chapter, so its rebase is per
+append — idempotent once a match at or after the position exists — and
+the `stepped` flag (set by `step()`, cleared at every list-reset site)
+keeps a later chapter's append from pulling the counter back off a
+match the reader stepped to. The rule generalises: the position a
+rebase targets is reported to the search state, never read from the
+view, and the rebase follows the run, never the quiet ticks between.

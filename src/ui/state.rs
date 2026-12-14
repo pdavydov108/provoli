@@ -387,6 +387,12 @@ pub struct SearchState {
     book_matches: Vec<crate::core::search::BookMatch>,
     /// Index into the live match list of the result the user is on.
     current: usize,
+    /// Whether the user has stepped through the results (task 212):
+    /// the counter is theirs until the next results landing — a fresh
+    /// search's rebase ([`rebase_current_to_page`](Self::rebase_current_to_page))
+    /// is a no-op while it holds. Every site that resets the match
+    /// lists clears it.
+    stepped: bool,
     /// Whether matching distinguishes case (the default: it does, task
     /// 071).
     case_sensitive: bool,
@@ -420,6 +426,8 @@ impl Default for SearchState {
             matches: Vec::new(),
             book_matches: Vec::new(),
             current: 0,
+            // No stepping yet (task 212).
+            stepped: false,
             // The default search is case-sensitive, as before the toggle.
             case_sensitive: true,
             // Nothing typed, nothing pending (task 168).
@@ -449,6 +457,7 @@ impl SearchState {
         self.matches.clear();
         self.book_matches.clear();
         self.current = 0;
+        self.stepped = false;
         // Nothing is pending on a closed field (task 168) — nor in
         // flight: a book search's results drop as stale (task 206).
         self.pending = false;
@@ -499,11 +508,15 @@ impl SearchState {
     /// The settling tick (task 168): run the pending query when the
     /// field went quiet between ticks — the gate ([`take_pending`])
     /// then the run. An empty query or a missing document holds no
-    /// results, as `run` holds them.
-    pub fn settle_search(&mut self, document: Option<&crate::core::open::Document>) {
-        if self.take_pending() {
-            self.run(document);
+    /// results, as `run` holds them. Returns whether the query ran:
+    /// the tick is a periodic timer, so the quiet ticks run nothing —
+    /// and the results landing's rebase (task 212) rides the run alone.
+    pub fn settle_search(&mut self, document: Option<&crate::core::open::Document>) -> bool {
+        if !self.take_pending() {
+            return false;
         }
+        self.run(document);
+        true
     }
 
     /// The book's settling tick (task 206): the same debounce as
@@ -522,6 +535,7 @@ impl SearchState {
         self.matches.clear();
         self.book_matches.clear();
         self.current = 0;
+        self.stepped = false;
         if self.query.is_empty() {
             self.book_pending = None;
             return false;
@@ -543,18 +557,20 @@ impl SearchState {
     /// (task 168), so the next quiet tick runs nothing. A closed field
     /// is a no-op on the matches — it holds no query — but the flag is
     /// set either way; an empty query or a missing document holds no
-    /// results, as `set_query` does.
+    /// results, as `set_query` does. Returns whether the search ran
+    /// (the field open), as [`settle_search`](Self::settle_search)
+    /// reports its run.
     pub fn set_case_sensitive(
         &mut self,
         case_sensitive: bool,
         document: Option<&crate::core::open::Document>,
-    ) {
+    ) -> bool {
         self.case_sensitive = case_sensitive;
         // A closed field holds no query. The field is only rendered while
         // open, so this guard keeps the invariant airtight for any future
         // caller.
         if !self.open {
-            return;
+            return false;
         }
         self.run(document);
         // The immediate run consumed whatever typing left pending
@@ -563,6 +579,7 @@ impl SearchState {
         // index the user may have stepped to.
         self.pending = false;
         self.changed_since_tick = false;
+        true
     }
 
     /// The book's case toggle (task 206): set the flag and re-run the
@@ -583,6 +600,7 @@ impl SearchState {
         self.matches.clear();
         self.book_matches.clear();
         self.current = 0;
+        self.stepped = false;
         self.pending = false;
         self.changed_since_tick = false;
         self.book_pending = Some((self.query.clone(), self.next_dispatch()));
@@ -630,6 +648,7 @@ impl SearchState {
     fn run(&mut self, document: Option<&crate::core::open::Document>) {
         self.matches.clear();
         self.current = 0;
+        self.stepped = false;
         let Some(document) = document else {
             return;
         };
@@ -680,12 +699,15 @@ impl SearchState {
     }
 
     /// Step `current` to the next or previous match, wrapping around at
-    /// the ends. A no-op while there are no matches.
+    /// the ends. A no-op while there are no matches. The step claims
+    /// the counter (task 212): a later results landing does not rebase
+    /// past it — until the next run clears the claim.
     pub fn step(&mut self, next: bool) {
         let count = self.match_count();
         if count == 0 {
             return;
         }
+        self.stepped = true;
         self.current = if next {
             (self.current + 1) % count
         } else if self.current == 0 {
@@ -693,6 +715,41 @@ impl SearchState {
         } else {
             self.current - 1
         };
+    }
+
+    /// The current match rebases onto the first match at or after the
+    /// reader's page (task 212): a fresh search's results land ahead of
+    /// the reader, so the counter starts on the first match they can
+    /// see — stepping next then moves forward from where they look
+    /// instead of back to the earlier matches. With no match at or
+    /// after the page the list's first stays current. A no-op once the
+    /// user has stepped (the counter is theirs, task 212) or while the
+    /// list is empty.
+    fn rebase_current_to_page(&mut self, page: usize) {
+        if self.stepped || self.matches.is_empty() {
+            return;
+        }
+        self.current = self
+            .matches
+            .iter()
+            .position(|match_| match_.page >= page)
+            .unwrap_or(0);
+    }
+
+    /// The book's rebase (task 212): the first match at or after the
+    /// reader's `(unit, page)` — the results stream in chapter order,
+    /// so each chapter's landing rebases, and the reader's match takes
+    /// the counter when its chapter's results arrive. Same guards as
+    /// [`rebase_current_to_page`](Self::rebase_current_to_page).
+    fn rebase_current_to_book_page(&mut self, unit: usize, page: usize) {
+        if self.stepped || self.book_matches.is_empty() {
+            return;
+        }
+        self.current = self
+            .book_matches
+            .iter()
+            .position(|match_| (match_.unit, match_.page) >= (unit, page))
+            .unwrap_or(0);
     }
 
     /// The match the user is on. `None` for a book's search, whose
@@ -1714,6 +1771,10 @@ impl App {
     /// the book's matches when the query and the dispatch's generation
     /// are still the dispatched ones — a stale result (the field moved
     /// on, a newer dispatch superseded it, or the search closed) drops.
+    /// Each landing rebases the counter onto the first match at or
+    /// after the reader's `(unit, page)` (task 212): the results stream
+    /// in chapter order, so the reader's match takes the counter when
+    /// its chapter's results arrive — a no-op once they've stepped.
     pub fn on_book_searched(
         &mut self,
         query: String,
@@ -1721,6 +1782,9 @@ impl App {
         hits: Vec<crate::core::search::BookMatch>,
     ) {
         self.search.append_book_matches(&query, generation, hits);
+        if let Some(&(unit, page)) = self.book_run.get(self.current_page) {
+            self.search.rebase_current_to_book_page(unit, page);
+        }
     }
 
     /// The book's drag selection's slices (task 207): one per page the
@@ -2455,7 +2519,14 @@ impl App {
         if self.has_book() {
             self.search.settle_book()
         } else {
-            self.search.settle_search(self.document.as_deref());
+            // Task 212: the run's results land on the reader's
+            // position — the current match rebases onto the first they
+            // see. The tick is a periodic timer, so only the run's yes
+            // rebases.
+            let ran = self.search.settle_search(self.document.as_deref());
+            if ran {
+                self.search.rebase_current_to_page(self.current_page);
+            }
             false
         }
     }
@@ -2468,8 +2539,14 @@ impl App {
         if self.has_book() {
             self.search.set_case_sensitive_book(case_sensitive)
         } else {
-            self.search
+            // Task 212: the re-run's results land like the settle's —
+            // the counter rebases onto the reader's position.
+            let ran = self
+                .search
                 .set_case_sensitive(case_sensitive, self.document.as_deref());
+            if ran {
+                self.search.rebase_current_to_page(self.current_page);
+            }
             false
         }
     }
@@ -5430,6 +5507,32 @@ mod tests {
         Ok(())
     }
 
+    /// Task 212: the settle tick reports whether it ran — the
+    /// debounce's first tick and the quiet ticks alike run nothing,
+    /// and the rebase (task 212) rides the run alone.
+    #[test]
+    fn the_settle_tick_reports_whether_it_ran() -> Result<(), crate::core::open::OpenError> {
+        let path = fixture_path("sample.pdf");
+        let document = crate::core::open::open_document(&path)?;
+        let mut state = SearchState::default();
+        state.toggle();
+
+        state.set_query("Provoli fixture");
+        assert!(
+            !state.settle_search(Some(&document)),
+            "the debounce's first tick clears the change flag, running nothing"
+        );
+        assert!(
+            state.settle_search(Some(&document)),
+            "the next tick runs the query"
+        );
+        assert!(
+            !state.settle_search(Some(&document)),
+            "a quiet tick runs nothing"
+        );
+        Ok(())
+    }
+
     /// A closed field runs no settle search (task 168): its tick is
     /// not subscribed while closed, and the guard covers a tick in
     /// flight across the close. Pinned with a query left pending
@@ -5592,6 +5695,104 @@ mod tests {
         // A query without results carries no index either.
         let state = fixture_search_state("no such string")?;
         assert_eq!(state.current_index(), None, "no matches, no index");
+        Ok(())
+    }
+
+    /// Task 212: a fresh search starts at the first match the reader
+    /// sees — the reader sits on page 5 of the ten-page fixture, so the
+    /// page-5 match ("page 6") is current, not the list's first. The
+    /// view does not move, and stepping next moves forward from there
+    /// instead of back to the earlier matches.
+    #[test]
+    fn a_fresh_search_starts_at_the_first_match_the_reader_sees()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = many_pages_app()?;
+        app.toggle_search();
+        // The reader's position: page 5, as a scroll report leaves it.
+        app.current_page = 5;
+        type_query(&mut app, "Provoli fixture");
+
+        assert_eq!(
+            app.search().current_position(),
+            Some((6, 10)),
+            "the first match at or after page 5 is current"
+        );
+        assert_eq!(app.search().current_match().map(|m| m.page), Some(5));
+        assert_eq!(app.current_page(), 5, "the rebase does not scroll the view");
+
+        // Stepping next moves forward from there.
+        let _offsets = app.on_search_step(true).expect("steps to a match");
+        assert_eq!(app.search().current_position(), Some((7, 10)));
+        assert_eq!(
+            app.current_page(),
+            6,
+            "the step lands on the next match's page"
+        );
+        Ok(())
+    }
+
+    /// Task 212: with no match at or after the reader's position, the
+    /// list's first stays current — the counter names a real match
+    /// rather than nothing.
+    #[test]
+    fn a_search_past_the_last_match_keeps_the_first_current()
+    -> Result<(), crate::core::open::OpenError> {
+        let mut app = many_pages_app()?;
+        app.toggle_search();
+        // Beyond every match: the fixture's last sits on page 9.
+        app.current_page = 20;
+        type_query(&mut app, "Provoli fixture");
+
+        assert_eq!(
+            app.search().current_position(),
+            Some((1, 10)),
+            "no match at or after page 20: the list's first stays current"
+        );
+        Ok(())
+    }
+
+    /// Task 212: the settle tick is a periodic timer, so a tick that
+    /// runs nothing must not move the counter — the reader scrolls back
+    /// (without stepping) and a quiet tick arrives: the position the
+    /// results landed on stands.
+    #[test]
+    fn a_quiet_tick_does_not_rebase_the_current_match() -> Result<(), crate::core::open::OpenError>
+    {
+        let mut app = many_pages_app()?;
+        app.toggle_search();
+        app.current_page = 5;
+        type_query(&mut app, "Provoli fixture");
+        assert_eq!(app.search().current_position(), Some((6, 10)));
+
+        // The reader scrolls back — no step — and a tick arrives with
+        // nothing pending.
+        app.current_page = 2;
+        let _ = app.settle_search();
+        assert_eq!(
+            app.search().current_position(),
+            Some((6, 10)),
+            "a tick that ran nothing leaves the counter where the results landed it"
+        );
+        Ok(())
+    }
+
+    /// Task 212: the case toggle's re-run lands fresh results like the
+    /// settle's — the counter rebases onto the reader's match, not the
+    /// list's first.
+    #[test]
+    fn the_case_toggle_rebases_too() -> Result<(), crate::core::open::OpenError> {
+        let mut app = many_pages_app()?;
+        app.toggle_search();
+        app.current_page = 5;
+        type_query(&mut app, "Provoli fixture");
+        assert_eq!(app.search().current_position(), Some((6, 10)));
+
+        app.set_search_case_sensitivity(false);
+        assert_eq!(
+            app.search().current_position(),
+            Some((6, 10)),
+            "the re-run rebases onto the reader's match"
+        );
         Ok(())
     }
 

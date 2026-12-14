@@ -1800,3 +1800,29 @@ Closed all four items the 057 review deferred:
   current and pale yellow stepped past (the fixture's matches sit one
   per page, so a pair of dumps at one scroll position shows both
   colors) — filenames in the task's Notes. Gate green: 478 lib + 82 ui.
+
+## 2026-12-14 — task 212: start the search at the first match the reader sees (M27)
+- A fresh search's results land ahead of the reader, so the current
+  match now rebases onto the first match at or after the reader's
+  position when they land — the document's by page (`current_page`),
+  the book's by the `(unit, page)` pair of `book_run[current_page]` —
+  and with none at or after the position the list's first stays
+  current. The rebase is App-driven with explicit positions
+  (`rebase_current_to_page` / `rebase_current_to_book_page`, private);
+  the book rebases per chapter append, the results streaming in
+  chapter order.
+- The settle tick is a periodic timer, so a quiet tick must not move
+  the counter: `SearchState::settle_search` / `set_case_sensitive`
+  report whether they ran and only the run rebases. A `stepped` flag
+  (set by `step()`, cleared at all four reset sites) keeps a later
+  append from yanking the counter off a match the reader stepped to.
+  The rebase never scrolls the view.
+- Pins (red-first): fresh search from page 5 of the ten-page fixture →
+  the page-6 match current and stepping lands page 7, view unmoved;
+  past the last match → the list's first; the case toggle rebases; a
+  quiet tick moves nothing; the settle reports its run; book3's
+  appends stream behind-then-onto the reader's chapter; a step survives
+  a later chapter's append. Visual check: the amber current box on
+  page 6's match, counter "6 of 10", view unmoved — dump in the task's
+  Notes. Review round 1: APPROVE, no blocking findings. Gate green:
+  485 lib + 82 ui.
