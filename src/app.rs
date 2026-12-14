@@ -4635,7 +4635,7 @@ mod tests {
         assert_eq!(snapshot(&app), before);
         // The overlay's mapping still lands: the match maps onto the
         // run's slot, and its box fits the resized page.
-        let mapped = app.book_search_matches();
+        let (mapped, _) = app.book_search_view();
         assert_eq!(mapped.len(), 1, "the match still maps onto a slot");
         let (width, _) = crate::core::pages::page_size(app.zoom());
         let right = (mapped[0].rect.x + mapped[0].rect.width) * app.zoom();

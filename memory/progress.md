@@ -1777,3 +1777,26 @@ Closed all four items the 057 review deferred:
   highlight lands tight on "stormy" (search open it overlaps the yellow
   match, reading green; closed it's the blue alone) — dumps recorded in
   the task's Notes. Gate green: 475 lib + 82 ui.
+
+## 2026-12-14 — task 211: darker highlight on the current search match (M27)
+- The match the reader is on now reads apart: `SearchState::current_index()`
+  rides from `panes_row` into `main_view` → `page_element`;
+  `page_highlights` splits the current match's box out of the yellow
+  list and `HighlightProgram` draws it last in `CURRENT_HIGHLIGHT_COLOR`
+  (a darker amber). The selection's layer carries no current rect.
+- Review round 1's index-alignment nit verified reachable and fixed:
+  the book's overlay list is a mapping that drops matches beyond the
+  lazy run, so the raw current index could address the wrong entry
+  (a chapter click re-origining the run keeps `book_matches`/`current`).
+  `book_search_matches` became `book_search_view()`, pairing the mapped
+  list with the current index in that mapped list in one pass; the view
+  reads the pair per format, the document's path keeping its raw index.
+- Pins: `current_index` (closed / no matches / stepped), the highlight
+  split (current on its page leaves the list and rides on its own;
+  another page's current names nothing here), and the book seam's
+  pairing (a dropped current maps to `None`, a matched one to its
+  mapped position); the three existing `page_highlights` pins follow
+  the tuple signature. Visual check: the same box read amber while
+  current and pale yellow stepped past (the fixture's matches sit one
+  per page, so a pair of dumps at one scroll position shows both
+  colors) — filenames in the task's Notes. Gate green: 478 lib + 82 ui.

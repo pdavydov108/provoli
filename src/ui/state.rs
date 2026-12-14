@@ -714,6 +714,16 @@ impl SearchState {
         self.book_matches.get(self.current)
     }
 
+    /// The index of the current match in the live list (task 211): the
+    /// one the counter and the stepping read; `None` while the field is
+    /// closed or has no matches.
+    pub fn current_index(&self) -> Option<usize> {
+        if !self.open || self.match_count() == 0 {
+            return None;
+        }
+        Some(self.current)
+    }
+
     /// The (1-based) position of the current match and the total number
     /// of matches; `None` while the field is closed or has no matches.
     /// Reads the live match list, a book's included (task 206) — while
@@ -1667,27 +1677,37 @@ impl App {
         Some((source, self.render_scale(Pane::Main)))
     }
 
-    /// The book's search matches mapped onto the run's slots (task
-    /// 206): the highlight overlay's input — one
+    /// The book's search as the highlight overlay's input (task 206,
+    /// task 211): the matches mapped onto the run's slots — one
     /// [`Match`][crate::core::search::Match] per book match the run
     /// holds, its `page` the run slot to highlight on and its `rect`
-    /// the match's own box. A match beyond the lazy run highlights
-    /// nothing until the reader lands on it.
-    pub fn book_search_matches(&self) -> Vec<crate::core::search::Match> {
-        self.search
-            .book_matches()
-            .iter()
-            .filter_map(|match_| {
-                let slot = self
-                    .book_run
-                    .iter()
-                    .position(|&(unit, page)| (unit, page) == (match_.unit, match_.page))?;
-                Some(crate::core::search::Match {
-                    page: slot,
-                    rect: match_.rect,
-                })
-            })
-            .collect()
+    /// the match's own box — and the current match's index in that
+    /// mapped list. A match beyond the lazy run highlights nothing
+    /// until the reader lands on it, and the current index follows the
+    /// mapping: `None` when the current match's chapter is beyond the
+    /// run, else the mapped list's position — never the raw list's
+    /// index, which the mapping's drops shift.
+    pub fn book_search_view(&self) -> (Vec<crate::core::search::Match>, Option<usize>) {
+        let current = self.search.current_index();
+        let mut mapped = Vec::new();
+        let mut mapped_current = None;
+        for (index, match_) in self.search.book_matches().iter().enumerate() {
+            let Some(slot) = self
+                .book_run
+                .iter()
+                .position(|&(unit, page)| (unit, page) == (match_.unit, match_.page))
+            else {
+                continue;
+            };
+            if current == Some(index) {
+                mapped_current = Some(mapped.len());
+            }
+            mapped.push(crate::core::search::Match {
+                page: slot,
+                rect: match_.rect,
+            });
+        }
+        (mapped, mapped_current)
     }
 
     /// One chapter's book search results landed (task 206): appended to
@@ -5550,6 +5570,67 @@ mod tests {
         state.step(false);
         assert_eq!(state.current_position(), None);
         Ok(())
+    }
+
+    /// Task 211: `current_index` names the match the reader is on in
+    /// the live list — the index the overlay reads to draw the current
+    /// match apart: the first with a query run, moved by stepping, and
+    /// `None` with the field closed or the query without results.
+    #[test]
+    fn current_index_names_the_match_the_reader_is_on() -> Result<(), crate::core::open::OpenError>
+    {
+        let mut state = fixture_search_state("Provoli fixture")?;
+        assert_eq!(state.current_index(), Some(0), "the first match is current");
+
+        state.step(true);
+        assert_eq!(state.current_index(), Some(1), "stepping moves the index");
+
+        // The field closed hides the counter and the index alike.
+        state.toggle();
+        assert_eq!(state.current_index(), None);
+
+        // A query without results carries no index either.
+        let state = fixture_search_state("no such string")?;
+        assert_eq!(state.current_index(), None, "no matches, no index");
+        Ok(())
+    }
+
+    /// Task 211: the book's overlay seam pairs the mapped list with the
+    /// current match's index in *it* — not the raw list's index, which
+    /// the mapping's drops shift. A current match whose chapter the run
+    /// does not hold maps to nothing (the darker fill lands on no other
+    /// match's box), and a current match in the run maps to its position
+    /// in the mapped list.
+    #[test]
+    fn the_books_mapped_current_index_names_the_mapped_lists_entry() {
+        let mut app = App::new();
+        app.search.toggle();
+        // The dispatch the results carry (task 206's stale check).
+        app.search.book_pending = Some(("term".to_string(), 1));
+        let book_match = |unit| crate::core::search::BookMatch {
+            unit,
+            page: 0,
+            rect: pdf_oxide::geometry::Rect::new(10.0, 10.0, 20.0, 12.0),
+        };
+        // Two chapters' matches land, in chapter order.
+        app.search
+            .append_book_matches("term", 1, vec![book_match(0), book_match(1)]);
+        assert_eq!(app.search.book_matches().len(), 2);
+
+        // The run holds only the second chapter: the first match drops
+        // from the mapped list. The current match is the first raw one —
+        // it maps to nothing, not to the second match's entry.
+        app.book_run = vec![(1, 0)];
+        let (mapped, current) = app.book_search_view();
+        assert_eq!(mapped.len(), 1, "only the run's chapter maps");
+        assert_eq!(current, None, "the dropped current match draws nothing");
+
+        // Stepped to the second match: it is in the run, and the current
+        // index is its position in the mapped list — the raw index 1
+        // would name nothing there.
+        app.search.step(true);
+        let (_, current) = app.book_search_view();
+        assert_eq!(current, Some(0), "the mapped list's position");
     }
 
     #[test]

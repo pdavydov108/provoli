@@ -462,3 +462,18 @@
   CSS px via `PAGE_HEIGHT_CSS − (y + height)`; book slots are
   `page_size(zoom)` = CSS × zoom logical px, so a page-pixel point /
   zoom is CSS px (both top-left origin, no flip).
+
+## The overlay's book search seam pairs the mapped list with the mapped current index (task 211, M27, 2026-12-14)
+
+The current match's highlight (the darker fill) is addressed by an
+index into the list the overlay draws — not the search state's raw
+index. For the PDF the two are the same list; for the book the drawn
+list is a mapping onto the lazy run's slots that drops matches beyond
+the run, so the raw index can address the wrong entry (a chapter click
+re-origining the run keeps `book_matches`/`current` intact while
+dropping chapters). `book_search_view()` therefore returns the mapped
+list paired with the current index in that mapped list — computed in
+one pass, `None` when the current match's chapter is beyond the run —
+and the view reads the pair per format. The rule generalises: any
+index the overlay consumes names an entry of the list it draws, never
+of a list upstream of a dropping mapping.

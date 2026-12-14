@@ -104,20 +104,31 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let search = app.search();
     let has_document = app.has_document();
     let has_book = app.has_book();
-    // A book's search matches (task 206): mapped onto the run's slots
-    // — the overlay draws them on the run's pages like a document's —
-    // and computed per build, the run changing often enough that the
+    // A book's search (task 206): the matches mapped onto the run's
+    // slots — the overlay draws them on the run's pages like a
+    // document's — and the current match's index in that mapped list,
+    // computed per build, the run changing often enough that the
     // mapping is not stored. Empty for a document's search, which the
     // list above carries.
-    let book_matches = if has_book {
-        app.book_search_matches()
+    let (book_matches, book_current) = if has_book {
+        app.book_search_view()
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     let matches = if has_book {
         book_matches.as_slice()
     } else {
         matches
+    };
+    // The current match's index in the list above (task 211): the
+    // overlay draws that match's box apart. The book's names an entry
+    // of the mapped list — `None` when the current match's chapter is
+    // beyond the run, where the mapping drops it; the document's
+    // indexes its own list.
+    let current = if has_book {
+        book_current
+    } else {
+        search.current_index()
     };
     // The book's drag selection (task 207): the slices mapped onto the
     // run's slots — the highlight overlay's seam, the mapping the
@@ -209,6 +220,7 @@ pub fn panes_row<'a, M: 'a + Clone>(
                 pane_grid::Content::new(main_view::main_view(
                     pages,
                     matches,
+                    current,
                     selection,
                     zoom,
                     search,

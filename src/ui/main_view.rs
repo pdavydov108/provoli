@@ -25,6 +25,12 @@ use super::{
     pane_container_opaque,
 };
 
+/// The color of the current match's highlight (task 211): a darker,
+/// more saturated amber than the yellow, so the match the reader is
+/// on reads apart from the rest of the results.
+const CURRENT_HIGHLIGHT_COLOR: cosmic::iced::Color =
+    cosmic::iced::Color::from_rgba(1.0, 0.72, 0.0, 0.8);
+
 /// The color of the search result highlights: a translucent yellow, so the
 /// matched text stays readable underneath.
 const HIGHLIGHT_COLOR: cosmic::iced::Color = cosmic::iced::Color::from_rgba(1.0, 1.0, 0.0, 0.5);
@@ -79,6 +85,10 @@ pub fn main_view<'a, M: 'a + Clone>(
     // lifetime is independent of `'a`: the matches are consumed into
     // the overlays' owned data as the elements are built.
     matches: &[Match],
+    // The index of the current match in `matches` (task 211): the one
+    // the overlay draws apart in the darker color. `None` with the
+    // field closed or no matches.
+    current: Option<usize>,
     selection: Option<&'a Selection>,
     zoom: f32,
     search: &'a SearchState,
@@ -103,7 +113,7 @@ pub fn main_view<'a, M: 'a + Clone>(
     let elements: Vec<cosmic::Element<'a, M>> = pages
         .iter()
         .enumerate()
-        .map(|(index, page)| page_element(page, matches, selection, index, zoom))
+        .map(|(index, page)| page_element(page, matches, current, selection, index, zoom))
         .collect();
     let column = Column::with_children(elements).spacing(PAGE_SPACING);
     // The selection wrapper (task 169) sits inside the scrollable,
@@ -237,6 +247,7 @@ fn empty_hint<'a, M: 'a>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> 
 fn page_element<'a, M: 'a>(
     page: &'a PageState,
     matches: &[Match],
+    current: Option<usize>,
     selection: Option<&'a Selection>,
     index: usize,
     zoom: f32,
@@ -250,19 +261,22 @@ fn page_element<'a, M: 'a>(
     // Overlay the highlights and the selection only on the layers that
     // carry something; each canvas sits on top of the image at the same
     // size, so it is positioned exactly over the rendered page.
-    let highlights = page_highlights(matches, index, page.height, zoom);
+    // The page's highlights with the current match's box apart (task
+    // 211): the yellow list never carries what the darker fill draws.
+    let (highlights, current_rect) = page_highlights(matches, index, page.height, zoom, current);
     // The selection's slice on this page (task 171): `None` when the
     // selection does not reach it.
     let selected = selection.and_then(|selection| selection.slice(index));
-    if highlights.is_empty() && selected.is_none() {
+    if highlights.is_empty() && current_rect.is_none() && selected.is_none() {
         return image.into();
     }
     let size = Size::new(page.width as f32, page.height as f32);
     let mut layers = vec![image.into()];
-    if !highlights.is_empty() {
+    if !highlights.is_empty() || current_rect.is_some() {
         layers.push(
             Canvas::new(HighlightProgram {
                 highlights,
+                current: current_rect,
                 color: HIGHLIGHT_COLOR,
                 size,
             })
@@ -284,6 +298,9 @@ fn page_element<'a, M: 'a>(
         layers.push(
             Canvas::new(HighlightProgram {
                 highlights: rects,
+                // The selection carries no current match (task 211):
+                // every rect is the selection color.
+                current: None,
                 color: SELECTION_COLOR,
                 size,
             })
@@ -1293,19 +1310,32 @@ fn menu_padding() -> f32 {
     cosmic::theme::spacing().space_xs as f32
 }
 
-/// The matches on `page` as highlight rectangles in page pixel space
-/// (top-left origin).
+/// The page's highlights with the current match apart (task 211): the
+/// page's other matches as highlight rectangles in page pixel space
+/// (top-left origin), and the current match's box on its own — `None`
+/// when the current match sits on another page or there is no current
+/// one, so the yellow list never carries what the darker fill draws.
 fn page_highlights(
     matches: &[Match],
     page: usize,
     height_px: u32,
     scale: f32,
-) -> Vec<Rectangle<f32>> {
-    matches
-        .iter()
-        .filter(|match_| match_.page == page)
-        .map(|match_| page_rect(&match_.rect, height_px, scale))
-        .collect()
+    current: Option<usize>,
+) -> (Vec<Rectangle<f32>>, Option<Rectangle<f32>>) {
+    let mut others = Vec::new();
+    let mut current_rect = None;
+    for (index, match_) in matches.iter().enumerate() {
+        if match_.page != page {
+            continue;
+        }
+        let rect = page_rect(&match_.rect, height_px, scale);
+        if current == Some(index) {
+            current_rect = Some(rect);
+        } else {
+            others.push(rect);
+        }
+    }
+    (others, current_rect)
 }
 
 /// A PDF-point rect mapped to the page's pixel space (top-left origin,
@@ -1323,10 +1353,15 @@ fn page_rect(rect: &pdf_oxide::geometry::Rect, height_px: u32, scale: f32) -> Re
 
 /// A canvas program that fills rectangles in one color: the search
 /// highlights in yellow (task 067) and the selection's rects in the
-/// selection color (task 169).
+/// selection color (task 169) — and the search's current match's box
+/// apart in the darker amber (task 211), filled after the rest.
 struct HighlightProgram {
     /// The highlights in page pixel space (top-left origin).
     highlights: Vec<Rectangle<f32>>,
+    /// The current match's highlight, drawn in `CURRENT_HIGHLIGHT_COLOR`
+    /// after the rest; `None` when there is no current match (the
+    /// selection's layer carries none).
+    current: Option<Rectangle<f32>>,
     /// The fill color.
     color: cosmic::iced::Color,
     /// The page's pixel size at the render scale.
@@ -1361,6 +1396,15 @@ impl<M> Program<M, cosmic::Theme, cosmic::Renderer> for HighlightProgram {
                 origin + Vector::new(highlight.x * scale, highlight.y * scale),
                 Size::new(highlight.width * scale, highlight.height * scale),
                 self.color,
+            );
+        }
+        // The current match's box last, in the darker color (task
+        // 211): the match the reader is on reads apart from the rest.
+        if let Some(current) = &self.current {
+            frame.fill_rectangle(
+                origin + Vector::new(current.x * scale, current.y * scale),
+                Size::new(current.width * scale, current.height * scale),
+                CURRENT_HIGHLIGHT_COLOR,
             );
         }
         vec![frame.into_geometry()]
@@ -1413,6 +1457,7 @@ mod tests {
             &pages,
             matches,
             None,
+            None,
             DEFAULT_ZOOM,
             &search,
             true,
@@ -1436,6 +1481,7 @@ mod tests {
         let _pane = main_view(
             &pages,
             matches,
+            None,
             None,
             DEFAULT_ZOOM,
             &search,
@@ -1461,6 +1507,7 @@ mod tests {
         let _pane = main_view(
             &pages,
             matches,
+            None,
             None,
             DEFAULT_ZOOM,
             &search,
@@ -1490,6 +1537,7 @@ mod tests {
             &pages,
             matches,
             None,
+            None,
             DEFAULT_ZOOM,
             &search,
             false,
@@ -1513,6 +1561,7 @@ mod tests {
         let _pane = main_view(
             &pages,
             &matches,
+            None,
             None,
             DEFAULT_ZOOM,
             &search,
@@ -1556,6 +1605,7 @@ mod tests {
         let _pane = main_view(
             &pages,
             matches,
+            None,
             Some(&selection),
             DEFAULT_ZOOM,
             &search,
@@ -1700,20 +1750,46 @@ mod tests {
         // (120 px) below the page top and 72 pt (144 px) from the left.
         let matches = [match_on(0, 129.4), match_on(1, 128.1)];
 
-        let highlights = page_highlights(&matches, 0, 1584, DEFAULT_ZOOM);
+        let (highlights, current) = page_highlights(&matches, 0, 1584, DEFAULT_ZOOM, None);
 
         assert_eq!(highlights.len(), 1, "only this page's matches");
+        assert_eq!(current, None, "no current match to draw apart");
         assert_eq!(highlights[0].x, 144.0);
         assert_eq!(highlights[0].y, 120.0);
         assert_eq!(highlights[0].width, 258.8);
         assert_eq!(highlights[0].height, 24.0);
     }
 
+    /// Task 211: the current match's box leaves the yellow list and
+    /// comes back on its own — on its page only. A current match on
+    /// another page leaves this page's list whole and the current box
+    /// `None`.
+    #[test]
+    fn the_current_match_highlight_is_drawn_apart() {
+        let matches = [match_on(0, 129.4), match_on(1, 128.1)];
+
+        // The current match sits on the page asked about: it leaves
+        // the page's list and rides on its own.
+        let (highlights, current) = page_highlights(&matches, 0, 1584, DEFAULT_ZOOM, Some(0));
+        assert!(highlights.is_empty(), "the current match leaves the list");
+        let current = current.expect("the current match's box");
+        assert_eq!(current.x, 144.0);
+        assert_eq!(current.y, 120.0);
+
+        // The other page keeps its own match whole; the current one
+        // sits there, not here.
+        let (highlights, current) = page_highlights(&matches, 0, 1584, DEFAULT_ZOOM, Some(1));
+        assert_eq!(highlights.len(), 1, "the page's match stays");
+        assert_eq!(current, None, "the current match is on the other page");
+    }
+
     #[test]
     fn highlights_without_matches_are_empty() {
         let matches: [Match; 0] = [];
 
-        assert!(page_highlights(&matches, 0, 1584, DEFAULT_ZOOM).is_empty());
+        let (highlights, current) = page_highlights(&matches, 0, 1584, DEFAULT_ZOOM, None);
+        assert!(highlights.is_empty());
+        assert_eq!(current, None);
     }
 
     #[test]
@@ -1723,7 +1799,7 @@ mod tests {
         let matches = [match_on(0, 129.4)];
         let height_px = (792.0 * 1.0) as u32; // 100%: 792 px
 
-        let highlights = page_highlights(&matches, 0, height_px, 1.0);
+        let (highlights, _) = page_highlights(&matches, 0, height_px, 1.0, None);
 
         assert_eq!(highlights[0].x, 72.0, "scaled by the zoom");
         assert_eq!(highlights[0].y, 60.0, "scaled by the zoom");
