@@ -1533,3 +1533,18 @@ Closed all four items the 057 review deferred:
   book's Bookmarks pane shows the restored "Chapter 1" row.
 - Review round 1: APPROVE, 0 blocking, 0 nits.
 - Gate green: 456 lib + 80 ui; fmt + clippy clean.
+
+## 2026-12-14 — task 199: the bookmark-order comment names the legacy mix (M26)
+- Task 196's review NIT: `user_bookmark_order`'s sort comment claimed
+  "the two kinds never mix in one file", but book bookmarks stored
+  before task 194 carry `chapter: None` and can coexist with chaptered
+  ones in a book's file. The comment now names the legacy case: both
+  kinds can mix, and the sort keeps each coherent — the chaptered ones
+  group by (chapter, page), the chapter-less follow in page order.
+- Comment-only: the sort key is untouched, already pinned by
+  `user_bookmark_order_sorts_book_entries_by_chapter_then_page` (it
+  mixes the kinds and expects the chapter-less last). No visual check —
+  the UI is untouched.
+- Review round 1: APPROVE, 0 blocking, 0 nits (the missing progress
+  entry was the wrap-up step, appended here).
+- Gate green: 456 lib + 80 ui; fmt + clippy clean.

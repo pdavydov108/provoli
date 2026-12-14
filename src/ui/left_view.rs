@@ -636,8 +636,12 @@ fn user_bookmark_list<'a, M: 'a + Clone>(
 /// file's, so a row's × maps straight onto the file.
 fn user_bookmark_order(bookmarks: &[crate::core::user_bookmarks::UserBookmark]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..bookmarks.len()).collect();
-    // A chapter-less entry sorts last: the two kinds never mix in one
-    // file, and the key only has to keep each kind coherent.
+    // A chapter-less entry sorts last: a document's entries carry no
+    // chapter, and so do a book's entries stored before task 194 —
+    // chapters became the recorded anchor then — so the two kinds can
+    // mix in a book's file, and the sort keeps each coherent: the
+    // chaptered ones group by (chapter, page), the chapter-less ones
+    // follow them in page order.
     order.sort_by_key(|&index| {
         (
             bookmarks[index].chapter.unwrap_or(usize::MAX),
