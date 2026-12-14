@@ -1967,14 +1967,13 @@ impl App {
     /// same top-aligned, deduped scroll-command pattern as
     /// `on_search_step`. Remembers the page, so 008's scroll-sync dedupe
     /// continues from it. `None` while no pages are prepared (no
-    /// document): there is nothing to land on.
-    ///
-    /// A book's run reads chapter-locally (task 194): the number is the
-    /// current chapter's local page (the numbering the field mirrors),
-    /// clamped to that chapter's count — see [`book_jump_to_page`].
+    /// document): there is nothing to land on — and for a book (task
+    /// 203): its page field is gone, chapters navigate from the left
+    /// pane, and the old chapter-local landing disagreed with the
+    /// field's own numbering.
     pub fn jump_to_page(&mut self, page: usize) -> Option<(f32, Option<f32>)> {
-        if self.has_book() && !self.book_run.is_empty() {
-            return self.book_jump_to_page(page);
+        if self.has_book() {
+            return None;
         }
         let total = self.pages.len();
         if total == 0 {
@@ -1992,41 +1991,14 @@ impl App {
         Some((main_top, left_top))
     }
 
-    /// The jump field's book path (task 194): the typed number is the
-    /// current chapter's local page — the numbering the field mirrors —
-    /// clamped to that chapter's count. The chapter's pages are
-    /// contiguous in the run (the origin chapter whole, each appended
-    /// chapter whole), so the landing slot is the chapter's first slot
-    /// plus the local page. `None` while the current page names no run
-    /// slot or the chapter's count will not resolve.
-    fn book_jump_to_page(&mut self, page: usize) -> Option<(f32, Option<f32>)> {
-        let &(unit, _) = self.book_run.get(self.current_page)?;
-        let source = self.book_source.as_ref()?;
-        let count = source.unit_pages(unit).ok()?;
-        if count == 0 {
-            return None;
-        }
-        let local = page.clamp(1, count) - 1;
-        let first = self.book_run.iter().position(|&(u, _)| u == unit)?;
-        let slot = first + local;
-        let main_top = *self.page_tops(Pane::Main).get(slot)?;
-        let left_top = self.left_top_for_page(slot);
-        self.current_page = slot;
-        if let Some(left_top) = left_top {
-            // The jump commands the left pane too: it supersedes any
-            // in-flight recenter (see `mark_left_command`).
-            self.mark_left_command(left_top);
-        }
-        Some((main_top, left_top))
-    }
-
     /// The 1-based page a navigation hotkey lands on (task 131), or
     /// `None` when the press would not move the panes: no document is
-    /// loaded, or the step is a no-op — the first page already current
-    /// (Page Up), the last (Page Down), the page the jump names
-    /// (Ctrl+Home / Ctrl+End). The callers treat `None` as "do
-    /// nothing": no scroll command, and the jump field keeps whatever
-    /// it shows.
+    /// loaded, a book is open (task 203 — no page total to step
+    /// through; chapters navigate from the left pane), or the step is
+    /// a no-op — the first page already current (Page Up), the last
+    /// (Page Down), the page the jump names (Ctrl+Home / Ctrl+End).
+    /// The callers treat `None` as "do nothing": no scroll command,
+    /// and the jump field keeps whatever it shows.
     pub fn navigation_target(&self, step: PageStep) -> Option<usize> {
         let total = self.page_total()?;
         let current = self.current_page() + 1;
@@ -3230,7 +3202,8 @@ impl App {
     /// the user is typing, else the mirrored current page — the bare
     /// number; the total is the static " / N" suffix beside the field
     /// (task 111) — empty while no document is loaded, a state in which
-    /// the field itself is not shown (task 114).
+    /// the field itself is not shown (task 114), and absent for a book
+    /// as well (task 203).
     pub fn jump_field_text(&self) -> String {
         self.jump_field
             .clone()
@@ -3240,28 +3213,25 @@ impl App {
     /// The header's jump field's mirrored value while it mirrors the
     /// scroll state (task 060; task 111): the current page (1-based),
     /// the bare number — the total is the static suffix beside the
-    /// field, `page_total` — `None` while no pages are prepared. A
-    /// book's run reads chapter-locally (task 194): the page of the
-    /// chapter whose page is under the scroll, within that chapter.
+    /// field, `page_total` — `None` while no pages are prepared, and
+    /// always for a book (task 203): the old chapter-local reading
+    /// reset at every chapter and read as broken, so the owner
+    /// (2026-12-14) removed the field for books.
     pub(crate) fn page_indicator(&self) -> Option<String> {
         if self.has_book() {
-            return self
-                .book_run
-                .get(self.current_page)
-                .map(|&(_, page)| (page + 1).to_string());
+            return None;
         }
         (!self.pages.is_empty()).then(|| (self.current_page + 1).to_string())
     }
 
     /// The document's page count (task 111): the jump field's static
-    /// " / N" suffix; `None` while no document is loaded. A book's run
-    /// reads chapter-locally too (task 194): the chapter under the
-    /// scroll's own page count.
+    /// " / N" suffix; `None` while no document is loaded, and always
+    /// for a book (task 203 — the field is gone for books; a book's
+    /// whole-page total would mean paginating every chapter up front,
+    /// the work the lazy run exists to avoid).
     pub(crate) fn page_total(&self) -> Option<usize> {
         if self.has_book() {
-            let &(unit, _) = self.book_run.get(self.current_page)?;
-            let source = self.book_source.as_ref()?;
-            return source.unit_pages(unit).ok();
+            return None;
         }
         (!self.pages.is_empty()).then_some(self.pages.len())
     }

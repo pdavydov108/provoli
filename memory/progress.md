@@ -1636,3 +1636,26 @@ Closed all four items the 057 review deferred:
 - Review round 1: APPROVE, 0 blocking, 1 nit — the missing progress
   entry (this one).
 - Gate green: 463 lib + 81 ui; fmt + clippy clean. Backlog empty.
+
+## 2026-12-14 — task 203: the EPUB header drops the page field (M27)
+- The owner reported the top-right page field "doesn't work properly"
+  for EPUBs and chose removal (2026-12-14). It read chapter-locally
+  (task 194): the current chapter's page / that chapter's count,
+  resetting per chapter — and the page-navigation hotkeys' numbering
+  disagreed with the landing (`navigation_target` read the run slot
+  index while `book_jump_to_page` landed chapter-locally).
+- The field is gone for books: `page_indicator`/`page_total` are
+  `None` for a book (the menu bar gates the field on `page_total`),
+  `jump_to_page` declines one, `book_jump_to_page` is deleted. The
+  hotkeys no-op for books — the recorded consequence: they shared the
+  broken numbering. PDFs are untouched.
+- Red first: `a_book_carries_no_page_numbers` (lib) +
+  `a_books_frame_carries_no_jump_field` (e2e). The bookmark pin's
+  landing switched from the removed jump to a scroll report — same
+  assertions.
+- Visual check (headless frame dump):
+  `/tmp/provoli-203-book-header-tiny-skia.png` — the book's header
+  ends at the magnifier; the temp test removed.
+- Review round 1: APPROVE, 0 blocking, 5 nits — four comment/pin
+  hardenings fixed in close-out, the progress entry (this one).
+- Gate green: 463 lib + 82 ui; fmt + clippy clean. Backlog empty.

@@ -98,8 +98,10 @@ pub fn header_end<'a, M: 'a + 'static + Clone>(
                 .on_press(on_toggle()),
         ));
     }
-    // The jump field is absent while no document is open (task 114):
-    // with nothing to jump to, its right end is just the magnifier.
+    // The jump field is absent while no document is open (task 114),
+    // and for a book (task 203): with nothing to jump to — or no page
+    // numbering a book can honestly show — its right end is just the
+    // magnifier.
     if let Some(total) = app.page_total() {
         elements.push(jump_field(app, total, on_jump_input, on_jump_submit));
     }
@@ -279,8 +281,9 @@ const SEARCH_FIELD_TEXT_SIZE: f32 = 14.0;
 /// same value: the vendored iced's `on_submit` takes a pre-built
 /// message, so the closure captures the displayed text at build time.
 /// `header_end` builds it only while a document is open (`total` from
-/// `app.page_total()`, task 114); without one the header's right end
-/// is just the magnifier.
+/// `app.page_total()`, task 114) — and never for a book (task 203:
+/// `page_total` is `None` for one; the gate's comment above); without
+/// one the header's right end is just the magnifier.
 fn jump_field<'a, M: 'a + Clone>(
     app: &'a App,
     total: usize,

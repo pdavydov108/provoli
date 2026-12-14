@@ -1437,9 +1437,10 @@ fn key_pressed(
 /// current page updates, and the field mirrors it again.
 fn page_navigated(app: &mut ui::App, step: ui::PageStep) -> Task<Message> {
     let Some(page) = app.navigation_target(step) else {
-        // No document, or the step would not move the panes (the first
-        // or last page already current — no wrap): nothing is done, and
-        // the field keeps whatever it shows.
+        // No document, a book open (task 203 — it has no page
+        // numbering to step through), or the step would not move the
+        // panes (the first or last page already current — no wrap):
+        // nothing is done, and the field keeps whatever it shows.
         return Task::none();
     };
     // The panes move, so the field mirrors the (new) current page
@@ -4607,13 +4608,25 @@ mod tests {
         assert_eq!(app.current_page(), 0);
     }
 
-    /// Task 194: the numbering stays chapter-local — in a multi-chapter
-    /// run the jump field mirrors the local page of the chapter under
-    /// the scroll, its total is that chapter's own count, and a jump
-    /// lands on the local page within the run.
+    /// Task 203: a book carries no page numbers in the header — the
+    /// chapter-local reading reset at every chapter and the hotkeys'
+    /// numbering disagreed with the landing, so the owner (2026-12-14)
+    /// removed the field for books. The indicator and the total are
+    /// `None` at boot and mid-run, and a jump declines a book.
     #[test]
-    fn update_book_jump_field_reads_the_chapter_under_the_scroll() {
+    fn a_book_carries_no_page_numbers() {
         let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        assert!(app.has_book(), "the fixture opens a book");
+        assert_eq!(app.page_indicator(), None, "no mirrored page at boot");
+        assert_eq!(app.page_total(), None, "no total at boot");
+        assert!(app.jump_to_page(1).is_none(), "the jump declines a book");
+        assert!(
+            app.navigation_target(ui::PageStep::Next).is_none(),
+            "the hotkeys have no page to step through"
+        );
+
+        // Mid-run — the run spans into chapter 2 — the numbers stay
+        // absent: the field never shows, however far the run grows.
         let tops = app.page_tops(ui::Pane::Main);
         let n = tops.len();
         let _task = update(
@@ -4624,42 +4637,9 @@ mod tests {
                 viewport_height: 4000.0,
             },
         );
-        let run_len = app.book_run().len();
-        let chapter_2_pages = run_len - n;
-        assert!(chapter_2_pages > 0, "the run spans into chapter 2");
-        // The scroll settles on the run's tail chapter: the field
-        // reads that chapter's local pages.
-        let tops = app.page_tops(ui::Pane::Main);
-        let _task = update(
-            &mut app,
-            Message::Scrolled {
-                pane: ui::Pane::Main,
-                offset: tops[n],
-                viewport_height: 4000.0,
-            },
-        );
-        assert_eq!(
-            app.page_indicator().as_deref(),
-            Some("1"),
-            "the field reads the chapter under the scroll, locally"
-        );
-        assert_eq!(
-            app.page_total(),
-            Some(chapter_2_pages),
-            "the total is the chapter's own count"
-        );
-        // A jump lands on the local page within the run: the chapter's
-        // last page is the run's tail slot.
-        let (top, left) = app
-            .jump_to_page(chapter_2_pages)
-            .expect("the chapter has the page");
-        assert_eq!(
-            app.current_page(),
-            run_len - 1,
-            "the jump lands on the chapter's local last page"
-        );
-        assert_eq!(top, app.page_tops(ui::Pane::Main)[run_len - 1]);
-        assert_eq!(left, None, "the book's left pane is the TOC");
+        assert!(app.book_run().len() > n, "the run spans into chapter 2");
+        assert_eq!(app.page_indicator(), None, "still no mirror mid-run");
+        assert_eq!(app.page_total(), None, "still no total mid-run");
     }
 
     /// Task 194, 197: a bookmark recorded mid-run carries its chapter —
@@ -4696,8 +4676,9 @@ mod tests {
         );
         let chapter_2_pages = app.book_run().len() - n;
         assert!(chapter_2_pages > 0, "the run spans into chapter 2");
-        // Settle on the tail chapter, land on its last page, record
-        // it.
+        // Settle on the tail chapter, then land on its last page with
+        // a scroll report — the field's jump is gone (task 203) — and
+        // record it.
         let tops = app.page_tops(ui::Pane::Main);
         let _task = update(
             &mut app,
@@ -4707,8 +4688,21 @@ mod tests {
                 viewport_height: 4000.0,
             },
         );
-        app.jump_to_page(chapter_2_pages)
-            .expect("the chapter has the page");
+        let run_len = app.book_run().len();
+        let tops = app.page_tops(ui::Pane::Main);
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[run_len - 1],
+                viewport_height: 2000.0,
+            },
+        );
+        assert_eq!(
+            app.current_page(),
+            run_len - 1,
+            "the scroll lands on the chapter's last page"
+        );
         let bookmark = app.add_bookmark().expect("a page to bookmark");
         assert_eq!(
             bookmark.chapter,

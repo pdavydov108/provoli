@@ -133,6 +133,25 @@ fn ui_jump_submit_scrolls_both_panes() {
     assert_eq!(harness.app.current_page(), 9, "the panes did not move");
 }
 
+/// Task 203: a book's frame carries no jump field — its chapter-local
+/// numbers reset at every chapter and read as broken, so the owner
+/// (2026-12-14) removed it for books; the header's right end is the
+/// magnifier alone. A PDF's field is untouched (the pins above).
+#[test]
+fn a_books_frame_carries_no_jump_field() {
+    let mut harness = harness::Harness::boot("book.epub");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    assert!(
+        harness.app.has_book(),
+        "the fixture opens a book — the field's absence means something"
+    );
+    let mut sim = harness::frame_simulator(&harness.app);
+    assert!(
+        sim.find(jump_field_id()).is_err(),
+        "no jump field for a book"
+    );
+}
+
 /// Task 114: while no document is open the jump field is absent — no
 /// input, no " / total" suffix, and (with the field) no placeholder.
 /// With a document, the bare-page mirror fills the input (no
