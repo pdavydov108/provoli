@@ -90,10 +90,13 @@ fn opening_an_epub_lists_its_chapters_and_renders_the_first() {
     );
 }
 
-/// Task 179, 185: clicking a chapter row navigates — the row's press
-/// names the chapter it points to, and the main pane then renders that
-/// chapter's pages: the slots re-prepare for the clicked chapter and
-/// its top renders from there.
+/// Task 179, 185, 197: clicking a chapter row navigates — the row's
+/// press names the chapter it points to, and the main pane then renders
+/// that chapter's pages. The click goes beyond the run's span, so the
+/// run re-origins with the buffer chapter — the target's predecessor,
+/// putting the landing above the run's floor so there is always
+/// something to scroll back to — and the clicked chapter's page renders
+/// with the buffer's above it.
 #[test]
 fn clicking_a_chapter_renders_its_pages() {
     let mut harness = harness::Harness::boot("book.epub");
@@ -108,21 +111,22 @@ fn clicking_a_chapter_renders_its_pages() {
         );
     };
     assert_eq!(*chapter, 1, "the row names the chapter it points to");
-    // The selection moved: the new chapter's slots are prepared, its
-    // top pages render, and the previous chapter's image is gone with
-    // the re-prepared slots.
+    // The selection moved: the run re-origins with the buffer chapter
+    // (task 197), and the clicked chapter's page renders with the
+    // buffer's above it — the render ask covers the landing and its
+    // buffer.
     let task = app::update(&mut harness.app, Message::ChapterClicked { chapter: 1 });
     let rendered = harness::feed_task(&mut harness.app, task);
     assert_eq!(
         book_page_indices(&rendered),
-        BTreeSet::from([(1, 0)]),
-        "the clicked chapter's page renders"
+        BTreeSet::from([(0, 0), (1, 0)]),
+        "the clicked chapter's page renders, with the buffer above it"
     );
     assert_eq!(harness.app.book_chapter(), 1);
     assert_eq!(
         harness.app.pages_rendered(),
-        1,
-        "the new chapter's page landed"
+        2,
+        "the clicked chapter's page and the buffer's landed"
     );
 }
 

@@ -1440,3 +1440,65 @@ Closed all four items the 057 review deferred:
   call `load_user_bookmarks`, so a book's persisted bookmarks are not
   restored on open (pre-existing since 194).
 - Gate green: 447 lib + 80 ui; fmt + clippy clean.
+
+## 2026-12-14 — task 197: the book's column scrolls in both directions (M26)
+- The owner's report (2026-12-14): nothing to scroll back to after a
+  chapter or bookmark click — 194's origin switch rebuilt the run from
+  the clicked chapter and everything before it left the pane. The
+  owner's pick: the full two-way run (over capped catch-up and
+  in-span-only).
+- `select_chapter` (src/ui/state.rs) returns the landing offset
+  (`Option<f32>`): a click inside the run's span lands on the
+  chapter's first slot and the run keeps its shape; a click beyond
+  either end re-origins with the buffer chapter — the target's
+  predecessor, or the target itself at the book's start — and the
+  target's slots are forced in after the buffer's, so the landing sits
+  above the run's floor. `on_book_bookmark_click` lands on the
+  bookmarked slot while the run still holds it, else re-origins via
+  `select_chapter` and scans the new run (drift still falls back to
+  the chapter's top, task 196).
+- Head growth: `extend_book_run_head`, from the main pane's scroll
+  report while the reader sits within two viewports of the column's
+  top — the previous chapter's slots prepend above the head,
+  `current_page` and every `requested_pages` index shift with the
+  content, and the report is answered with a correction (the reader's
+  offset plus the prepended height), commanded raw. The
+  `pending_main_scroll` mark (mirroring `pending_left_scroll`) swallows
+  the confirmation and any report in flight; `book_run_head_stalled`
+  latches at the first chapter or on a failed paginate, like the
+  tail's `book_run_stalled`. Sync is skipped on swallowed and on
+  corrected reports — their offset names a page in the pre-prepend
+  geometry.
+- `ScrollOutcome` carries the correction (`into_parts` is a 3-tuple);
+  the `Scrolled` arm batches the correction command with the render
+  and sync tasks; `chapter_clicked` commands the pane to the landing
+  instead of 0.
+- Pins red first: `update_chapter_clicked_inside_the_run_keeps_the_run`
+  (the run was `[(1, 0)]` under the old code),
+  `update_chapter_clicked_beyond_the_run_re_origins_with_a_buffer_chapter`,
+  `update_scrolling_toward_the_top_prepends_the_previous_chapter`,
+  `update_chapter_clicked_backwards_drops_the_span`,
+  `update_head_growth_stalls_at_the_first_chapter` (green as a guard:
+  the growth's absence), and the state pins
+  `head_growth_prepends_the_previous_chapter_and_marks_the_correction`
+  and `head_growth_stalls_when_a_chapter_will_not_paginate` (a
+  `FirstChapterDead` seam double around the blitz source). Updated
+  deliberately: 194's two flipped pins and the UI pin
+  `clicking_a_chapter_renders_its_pages` (the buffer's page now
+  renders alongside the target's).
+- New fixture `book3.epub` (three chapters; sources in
+  `tests/fixtures/epub-src/epub3-three/`, README updated): the
+  two-chapter fixture can never reach a chapter above the run's head.
+- Visual check (headless dump, temporary test removed before the
+  commit): `/tmp/provoli-197-after-click-main-tiny-skia.png` — after
+  the Chapter 3 click the column's top is the buffer chapter's page;
+  `/tmp/provoli-197-after-scroll-main-tiny-skia.png` — after a
+  top-ward wheel over the pane chapter 1 prepended (run
+  `[(0, 0), (1, 0), (2, 0)]`). The dark band above the page in the
+  dumps is the sim-width contain-fit artifact of the untouched
+  `page_element`, recorded in the task's Notes.
+- Review round 1: APPROVE, 0 blocking, 2 nits (the head stall's doc
+  overclaims the structural latch; the two `book_source.clone()`s in
+  the growth paths want `as_ref()` or a why-comment) — filed as a
+  chore.
+- Gate green: 453 lib + 80 ui; fmt + clippy clean.

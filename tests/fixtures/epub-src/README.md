@@ -14,6 +14,10 @@ an `.epub` is a zip, and the binaries alone say nothing.
   task 189's single-line chapter rows and hover tooltip. The other two
   books' TOCs are pinned entry-for-entry by the core's tests, so the
   long label lives here instead.
+- `epub3-three/` → `book3.epub` — a three-chapter EPUB 3, one short
+  chapter each, no cover: the fixture for task 197's two-way book
+  run, whose head growth and backward re-origins need a chapter above
+  the run's first.
 - `epub3-blocks/` → `blocks.epub` — a one-chapter EPUB 3 of fixed-height
   blocks, a 400px-tall image and fixed gaps (the CSS comments record
   the offsets): the fixture for task 187's block-aligned page breaks —

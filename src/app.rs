@@ -1140,17 +1140,29 @@ fn thumbnail_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Me
     Task::none()
 }
 
-/// The `Scrolled` arm: sync the panes to the report, and request the
-/// pages the reporting pane newly needs.
+/// The `Scrolled` arm: sync the panes to the report, request the
+/// pages the reporting pane newly needs, and — when the run's head
+/// grew under the report (task 197) — command the main pane back to
+/// where its content was.
 fn scrolled(app: &mut ui::App, pane: ui::Pane, offset: f32, viewport_height: f32) -> Task<Message> {
-    // The report's two consequences (task 056): the panes'
-    // sync, and the pages the reporting pane newly needs
-    // rendered.
-    let (sync, pages) = app.on_scrolled(pane, offset, viewport_height).into_parts();
+    // The report's consequences (task 056): the panes' sync, the pages
+    // the reporting pane newly needs rendered, and the head growth's
+    // correction (task 197).
+    let (sync, pages, correction) = app.on_scrolled(pane, offset, viewport_height).into_parts();
     // The report settled the pane's position: what the viewports
     // left behind is evicted (task 057).
     app.evict_offscreen();
-    scrolled_task(app, pane, sync, pages)
+    let task = scrolled_task(app, pane, sync, pages);
+    match correction {
+        // The prepended chapters pushed the reader's content down:
+        // command the pane back to where it was (task 197). The
+        // command is raw — iced clamps it — and the state's mark
+        // swallows the confirmation it settles on.
+        Some(correction) => {
+            Task::batch(vec![command_scroll(ui::Pane::Main.id(), correction), task])
+        }
+        None => task,
+    }
 }
 
 /// The `ThumbnailClicked` arm: scroll the main pane to the clicked
@@ -1164,22 +1176,26 @@ fn thumbnail_clicked(app: &mut ui::App, page: usize) -> Task<Message> {
     }
 }
 
-/// The `ChapterClicked` arm (tasks 179, 185): show the clicked
-/// chapter in the main pane, at its top — `select_chapter` prepares
-/// its pages, the pane is commanded to the chapter's top, and the
-/// pages render from there (the pane's first report refines the
-/// range).
+/// The `ChapterClicked` arm (tasks 179, 185, 197): show the clicked
+/// chapter in the main pane — `select_chapter` lands on the chapter's
+/// first slot (within the run when it spans it, re-origining with the
+/// buffer chapter when the click goes beyond it), the pane is
+/// commanded to the landing, and the pages render from there (the
+/// pane's first report refines the range).
 fn chapter_clicked(app: &mut ui::App, chapter: usize) -> Task<Message> {
-    if !app.select_chapter(chapter) {
-        // The chapter was already shown (or the book has none): nothing
+    match app.select_chapter(chapter) {
+        // Command the main pane to the landing.
+        Some(offset) => {
+            let pages = app.request_rendering(ui::Pane::Main, offset, None);
+            Task::batch(vec![
+                command_scroll(ui::Pane::Main.id(), offset),
+                book_render(app, pages).unwrap_or(Task::none()),
+            ])
+        }
+        // The chapter is out of range (or the book has none): nothing
         // to do.
-        return Task::none();
+        None => Task::none(),
     }
-    let pages = app.request_rendering(ui::Pane::Main, 0.0, None);
-    Task::batch(vec![
-        command_scroll(ui::Pane::Main.id(), 0.0),
-        book_render(app, pages).unwrap_or(Task::none()),
-    ])
 }
 
 /// The `SearchToggled` arm: toggle the search field, focusing it when
@@ -1488,8 +1504,9 @@ fn bookmark_removed(app: &mut ui::App, index: usize) -> Task<Message> {
 
 /// The `BookmarkClicked` arm: a single press navigates to the row's
 /// page (task 070). A book's bookmark (task 194) carries its chapter:
-/// the run re-origins to the chapter and the pane lands on the
-/// chapter-local page's top, as a chapter click does.
+/// the pane lands on the chapter-local page within the run — the run
+/// re-origins with the buffer chapter when the bookmark names a
+/// chapter beyond its span (task 197), as a chapter click does.
 fn bookmark_clicked(app: &mut ui::App, index: usize) -> Task<Message> {
     let Some((chapter, page)) = app
         .user_bookmarks()
@@ -4117,19 +4134,23 @@ mod tests {
         );
     }
 
-    /// Task 185: a stale render drops — an image whose chapter is no
-    /// longer the shown one lands nowhere. A chapter switch
+    /// Task 185: a stale render drops — an image whose `(unit, page)`
+    /// pair the run no longer holds lands nowhere. A chapter switch
     /// mid-render leaves the old chapter's job in flight; when its
-    /// image arrives under the old unit, the arm drops it and the new
-    /// chapter's own task fills the slots.
+    /// image arrives under a pair the new run does not hold, the arm
+    /// drops it and the new run's own task fills the slots. (Task 197:
+    /// the re-origin keeps the clicked chapter's predecessor as buffer,
+    /// so the dropped pair must be one the new run truly lacks —
+    /// chapter 0, beyond the [chapter 1, chapter 2] run's head.)
     #[test]
     fn update_stale_book_render_drops() {
-        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
-        // Switch to chapter 1: the slots now hold chapter 2's pages.
-        let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
+        let (mut app, _task) = boot_with(&fixture_path("book3.epub"));
+        // Switch to chapter 2: the run re-origins to [chapter 1,
+        // chapter 2] — the buffer chapter 1 leads it.
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 2 });
         let rendered_before = app.pages_rendered();
-        // A stale image arrives under chapter 0's unit (the chapter
-        // shown when the render started).
+        // A stale image arrives under chapter 0's unit — the chapter
+        // shown when the render started, now beyond the run's head.
         let image = Handle::from_rgba(2, 2, vec![0u8; 16]);
         let task = update(
             &mut app,
@@ -4193,7 +4214,9 @@ mod tests {
     fn update_chapter_clicked_switches_the_chapter() {
         // The book view's navigation (task 179): the chapter message
         // moves the selection to the clicked chapter; an out-of-range
-        // index or a repeat on the shown chapter changes nothing.
+        // index changes nothing, and a repeat on the shown chapter
+        // re-lands on it (task 197: a click always lands on its
+        // target — the run keeps its shape either way).
         let (mut app, _task) = boot_with(&fixture_path("book.epub"));
         let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
         assert_eq!(app.book_chapter(), 1);
@@ -4203,7 +4226,7 @@ mod tests {
         let _task = update(&mut app, Message::ChapterClicked { chapter: 99 });
         assert_eq!(app.book_chapter(), 1, "an out-of-range chapter is ignored");
         let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
-        assert_eq!(app.book_chapter(), 1, "a repeat changes nothing");
+        assert_eq!(app.book_chapter(), 1, "a repeat re-lands on the chapter");
     }
 
     /// Task 194: the column runs across chapter boundaries — a scroll
@@ -4255,13 +4278,13 @@ mod tests {
         );
     }
 
-    /// Task 194: a table-of-contents click re-origins the run — the
-    /// slots rebuild from the clicked chapter (the extended run's
-    /// chapter-1 slots are gone), and the stale arm is keyed on the
-    /// run: a render of the old run's page drops while the new run's
-    /// own lands.
+    /// Task 197: a table-of-contents click inside the run's span
+    /// scrolls within it — the run keeps its shape (task 194's
+    /// re-origin is gone), the reader lands on the clicked chapter's
+    /// first slot, and the stale arm stays keyed on the run: a render
+    /// of a pair the run does not hold drops while the run's own lands.
     #[test]
-    fn update_chapter_clicked_re_origins_the_run() {
+    fn update_chapter_clicked_inside_the_run_keeps_the_run() {
         let (mut app, _task) = boot_with(&fixture_path("book.epub"));
         // Extend the run into chapter 2: the report near chapter 1's
         // end appends it (the pin above).
@@ -4274,48 +4297,45 @@ mod tests {
                 viewport_height: 4000.0,
             },
         );
-        assert!(
-            app.book_run().iter().any(|&(unit, _)| unit == 1),
+        assert_eq!(
+            app.book_run(),
+            &[(0, 0), (1, 0)],
             "the run spans into chapter 2 before the click"
         );
-        // The click re-origins: the run restarts at the clicked
-        // chapter, and the pane is commanded to its top.
-        let task = update(&mut app, Message::ChapterClicked { chapter: 1 });
-        assert_eq!(app.book_chapter(), 1);
+        // The click is inside the span: the run keeps its head and
+        // tail, and the reader lands on the chapter's first slot.
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
         assert_eq!(
-            app.book_run().first(),
-            Some(&(1, 0)),
-            "the run restarts at the clicked chapter"
+            app.book_run(),
+            &[(0, 0), (1, 0)],
+            "the in-span click keeps the run"
         );
-        assert!(
-            app.book_run().iter().all(|&(unit, _)| unit == 1),
-            "the old run's chapter-1 slots are gone"
+        assert_eq!(
+            app.book_chapter(),
+            1,
+            "the clicked chapter is the shown one"
         );
-        // The re-origin run renders from its top (the scroll command
-        // itself carries no message).
-        assert!(
-            task_messages(task).iter().any(|message| matches!(
-                message,
-                Message::BookPageRendered {
-                    unit: 1,
-                    page: 0,
-                    ..
-                }
-            )),
-            "the re-origin run renders from its top"
+        assert_eq!(
+            app.current_page(),
+            1,
+            "the landing is the chapter's first slot"
         );
-        // The stale arm is keyed on the run: a render of a page the
-        // run no longer holds drops, the run's own lands.
+        // The stale arm is keyed on the run: a render of a pair the run
+        // does not hold drops, the run's own lands.
         let stale = Handle::from_rgba(2, 2, vec![0u8; 16]);
         let _task = update(
             &mut app,
             Message::BookPageRendered {
-                unit: 0,
+                unit: 9,
                 page: 0,
                 image: stale,
             },
         );
-        assert_eq!(app.pages_rendered(), 0, "the old run's render drops");
+        assert_eq!(
+            app.pages_rendered(),
+            0,
+            "a render of a pair the run does not hold drops"
+        );
         let fresh = Handle::from_rgba(2, 2, vec![0u8; 16]);
         let _task = update(
             &mut app,
@@ -4326,6 +4346,210 @@ mod tests {
             },
         );
         assert_eq!(app.pages_rendered(), 1, "the run's own render lands");
+    }
+
+    /// Task 197: a click beyond the run's end re-origins with the
+    /// buffer chapter — the target's predecessor — so the landing sits
+    /// above the run's floor: the materialized run holds the buffer's
+    /// slots above the target's, and there is always something to
+    /// scroll back to.
+    #[test]
+    fn update_chapter_clicked_beyond_the_run_re_origins_with_a_buffer_chapter() {
+        let (mut app, _task) = boot_with(&fixture_path("book3.epub"));
+        // The boot's run holds only the first chapter.
+        assert_eq!(app.book_run(), &[(0, 0)], "the run starts at chapter 1");
+        // The click is beyond the run's end: re-origin with chapter 2
+        // as buffer...
+        let task = update(&mut app, Message::ChapterClicked { chapter: 2 });
+        assert_eq!(
+            app.book_run(),
+            &[(1, 0), (2, 0)],
+            "the buffer chapter leads the run, the target's slots above the floor"
+        );
+        assert_eq!(
+            app.book_chapter(),
+            2,
+            "the clicked chapter is the shown one"
+        );
+        assert_eq!(
+            app.current_page(),
+            1,
+            "the landing is the target's first slot — above the run's floor"
+        );
+        // The landing and its buffer render: the target's first page
+        // (and the buffer's, just above it).
+        let rendered: Vec<(usize, usize)> = task_messages(task)
+            .iter()
+            .filter_map(|message| match message {
+                Message::BookPageRendered { unit, page, .. } => Some((*unit, *page)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            rendered.contains(&(2, 0)),
+            "the landing chapter's first page renders"
+        );
+    }
+
+    /// Task 197: scrolling toward the top prepends the previous
+    /// chapter — the slots join above, `current_page` and the render
+    /// requests shift with them, the correction command puts the
+    /// reader's content back where it was, and the pending mark keeps
+    /// the confirmation (and any report in flight) from re-triggering
+    /// the growth.
+    #[test]
+    fn update_scrolling_toward_the_top_prepends_the_previous_chapter() {
+        let (mut app, _task) = boot_with(&fixture_path("book3.epub"));
+        // Re-origin to chapter 3: the run is [chapter 2, chapter 3],
+        // the reader landed on chapter 3's top.
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 2 });
+        assert_eq!(app.book_run(), &[(1, 0), (2, 0)]);
+        // The reader scrolls toward the top: a report at the landing,
+        // with a viewport the content overflows and the column's top
+        // sits within two viewports above (the slots are 2272 px tall
+        // at the default zoom).
+        let tops = app.page_tops(ui::Pane::Main);
+        let landing = tops[1];
+        let task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: landing,
+                viewport_height: 2000.0,
+            },
+        );
+        // The previous chapter prepended: the run grew upward...
+        assert_eq!(
+            app.book_run(),
+            &[(0, 0), (1, 0), (2, 0)],
+            "the previous chapter's slots joined above"
+        );
+        // ...the current page shifted with the slots...
+        assert_eq!(app.current_page(), 2, "the current page shifted with them");
+        // ...and the prepended page renders (the growth report's ask).
+        let rendered: Vec<(usize, usize)> = task_messages(task)
+            .iter()
+            .filter_map(|message| match message {
+                Message::BookPageRendered { unit, page, .. } => Some((*unit, *page)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            rendered.contains(&(0, 0)),
+            "the prepended chapter's page renders"
+        );
+        // A moved report in flight (the correction command has not
+        // landed): swallowed — the page never moved.
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: 500.0,
+                viewport_height: 2000.0,
+            },
+        );
+        assert_eq!(
+            app.current_page(),
+            2,
+            "the in-flight report is swallowed, the mark kept"
+        );
+        // The correction's confirmation: swallowed — the mark dropped,
+        // the page kept, no second growth. The pane settled where the
+        // correction commanded: the reader's slot's new top.
+        let tops = app.page_tops(ui::Pane::Main);
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[2],
+                viewport_height: 2000.0,
+            },
+        );
+        assert_eq!(
+            app.current_page(),
+            2,
+            "the confirmation is swallowed, the reader's page kept"
+        );
+        // The mark is gone: a real user scroll is processed.
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: 0.0,
+                viewport_height: 2000.0,
+            },
+        );
+        assert_eq!(app.current_page(), 0, "a real scroll is processed again");
+    }
+
+    /// Task 197: a backward click beyond the run's head re-origins at
+    /// the book's first chapter — no predecessor exists there — and
+    /// the span outside the new run drops; scrolling forward
+    /// re-materializes it (the tail's growth, task 194).
+    #[test]
+    fn update_chapter_clicked_backwards_drops_the_span() {
+        let (mut app, _task) = boot_with(&fixture_path("book3.epub"));
+        // Re-origin to chapter 3: the run is [chapter 2, chapter 3].
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 2 });
+        assert_eq!(app.book_run(), &[(1, 0), (2, 0)]);
+        // The click is beyond the run's head: re-origin at the book's
+        // first chapter — the old span drops with it.
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 0 });
+        assert_eq!(
+            app.book_run(),
+            &[(0, 0)],
+            "the span outside the new run drops"
+        );
+        assert_eq!(app.book_chapter(), 0);
+        assert_eq!(app.current_page(), 0);
+        // Scrolling forward re-materializes the dropped span.
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: 0.0,
+                viewport_height: 4000.0,
+            },
+        );
+        assert_eq!(
+            app.book_run(),
+            &[(0, 0), (1, 0), (2, 0)],
+            "forward scrolling re-materializes the span"
+        );
+    }
+
+    /// Task 197: the head stalls at the book's first chapter — the
+    /// spine's head, with nothing to prepend: a report near the top
+    /// grows nothing, however close the viewport is.
+    #[test]
+    fn update_head_growth_stalls_at_the_first_chapter() {
+        let (mut app, _task) = boot_with(&fixture_path("book3.epub"));
+        // Extend the run across all three chapters.
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: 0.0,
+                viewport_height: 4000.0,
+            },
+        );
+        assert_eq!(app.book_run(), &[(0, 0), (1, 0), (2, 0)]);
+        // A report at the top, within a screenful of the head: the
+        // run's first chapter is the book's first — nothing prepends.
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: 0.0,
+                viewport_height: 800.0,
+            },
+        );
+        assert_eq!(
+            app.book_run(),
+            &[(0, 0), (1, 0), (2, 0)],
+            "the head stalls at the first chapter"
+        );
+        assert_eq!(app.current_page(), 0);
     }
 
     /// Task 194: the numbering stays chapter-local — in a multi-chapter
@@ -4383,9 +4607,11 @@ mod tests {
         assert_eq!(left, None, "the book's left pane is the TOC");
     }
 
-    /// Task 194: a bookmark recorded mid-run carries its chapter — the
-    /// stored page is the chapter's local page, and clicking the row
-    /// re-origins the run to the chapter and lands on the page.
+    /// Task 194, 197: a bookmark recorded mid-run carries its chapter —
+    /// the stored page is the chapter's local page, and clicking the
+    /// row lands on the page within the run: the chapter is in the
+    /// run's span, so the run keeps its head and the landing is the
+    /// bookmarked slot itself.
     #[test]
     fn update_book_bookmark_records_the_chapter_and_returns_to_it() {
         let (mut app, _task) = boot_with(&fixture_path("book.epub"));
@@ -4425,18 +4651,18 @@ mod tests {
             chapter_2_pages - 1,
             "the stored page is the chapter's local page"
         );
-        // The click re-origins the run to the chapter and lands on
-        // the page: the run restarts at chapter 2, so the slot is the
-        // local page itself.
+        // The click lands on the bookmarked page within the kept run:
+        // the chapter is in the span, so the run keeps its head and
+        // the slot is the bookmarked pair's index in it.
         let _task = update(&mut app, Message::BookmarkClicked { index: 0 });
         assert_eq!(
             app.book_run().first(),
-            Some(&(1, 0)),
-            "the run re-origins to the chapter"
+            Some(&(0, 0)),
+            "the run keeps its head"
         );
         assert_eq!(
             app.current_page(),
-            chapter_2_pages - 1,
+            n + chapter_2_pages - 1,
             "the pane lands on the bookmarked page"
         );
     }
@@ -4460,16 +4686,18 @@ mod tests {
         assert_eq!(bookmark.page, 0);
     }
 
-    /// Task 196: a page is a rendering product — the seam paginates at
-    /// a fixed CSS viewport, but a blitz build or a font change can
-    /// shift a chapter's count, leaving a recorded page past the
-    /// drifted count. Such a bookmark's click lands on the chapter's
-    /// top instead of the silent no-op the drift used to hit.
+    /// Task 196, 197: a page is a rendering product — the seam
+    /// paginates at a fixed CSS viewport, but a blitz build or a font
+    /// change can shift a chapter's count, leaving a recorded page
+    /// past the drifted count. Such a bookmark's click lands on the
+    /// chapter's top instead of the silent no-op the drift used to hit
+    /// — and the chapter is in the run's span, so the run keeps its
+    /// head: the top is the chapter's first slot within it.
     #[test]
     fn book_bookmark_with_a_drifted_page_lands_on_the_chapter_top() {
         let (mut app, _task) = boot_with(&fixture_path("book.epub"));
-        // Extend the run into chapter 2, so the re-origin has a span
-        // to drop (the task-194 pin above).
+        // Extend the run into chapter 2, so the click has a span to
+        // land in (the task-194 pin above).
         let tops = app.page_tops(ui::Pane::Main);
         let _task = update(
             &mut app,
@@ -4484,16 +4712,23 @@ mod tests {
         let landing = app
             .on_book_bookmark_click(1, chapter_2_pages + 5)
             .expect("the click lands on the chapter's top");
+        // The chapter's first slot: the run's tail chapter occupies
+        // its last `chapter_2_pages` slots.
+        let chapter_2_first = app.book_run().len() - chapter_2_pages;
         assert_eq!(
             app.book_run().first(),
-            Some(&(1, 0)),
-            "the run re-origins to the chapter"
+            Some(&(0, 0)),
+            "the in-span click keeps the run's head"
         );
-        assert_eq!(app.current_page(), 0, "the pane lands on the chapter's top");
+        assert_eq!(
+            app.current_page(),
+            chapter_2_first,
+            "the pane lands on the chapter's first slot"
+        );
         let tops = app.page_tops(ui::Pane::Main);
         assert_eq!(
             landing,
-            (ui::Pane::Main, tops[0]),
+            (ui::Pane::Main, tops[chapter_2_first]),
             "the command targets the chapter's first page"
         );
     }

@@ -62,12 +62,14 @@ pub struct App {
     /// nothing) is loaded — a book and a document never load together;
     /// `load_book`'s wipe and `load`'s reset keep the pair exclusive.
     book: Option<Arc<crate::core::epub::Book>>,
-    /// The index into the open book's chapters the main pane's run
-    /// starts at (tasks 179, 194) — the run's origin chapter; `0` while
-    /// no book is loaded. `select_chapter` moves it, and
+    /// The chapter the main pane last landed on (tasks 179, 194, 197) —
+    /// the chapter a click selected; `0` while no book is loaded.
+    /// `select_chapter` moves it to the clicked chapter, and
     /// `load`/`load_book`'s resets restart it at the book's first
-    /// chapter. The run's tail may span later chapters as the reader
-    /// scrolls on; this stays the origin.
+    /// chapter. The run may span chapters around it — its tail grows
+    /// as the reader scrolls on, its head grows as the reader scrolls
+    /// back (task 197) — so this is the reader's chapter, not
+    /// necessarily the run's head.
     book_chapter: usize,
     /// The run of chapters the main pane's slots span (task 194):
     /// `(unit, page)` pairs in slot order, from the origin chapter
@@ -82,6 +84,12 @@ pub struct App {
     /// when a new run is prepared, so a failed or finished ask is not
     /// repeated on every scroll report.
     book_run_stalled: bool,
+    /// Whether the run's head prepend has stopped trying (task 197):
+    /// the spine began at the book's first chapter, or a chapter would
+    /// not paginate. Set once, cleared when a new run is prepared, like
+    /// [`book_run_stalled`](Self::book_run_stalled) — the head's
+    /// counterpart of the tail's stall.
+    book_run_head_stalled: bool,
     /// The open book's rendered-page seam (task 185): the format-agnostic
     /// [`PageSource`](crate::core::pages::PageSource) the main pane's
     /// pages come from — chapters resolve and pages rasterize behind it,
@@ -194,6 +202,21 @@ pub struct App {
     /// superseded command, whose confirmation settles elsewhere, can
     /// never confirm a stale mark.
     pending_left_scroll: Option<(f32, f32)>,
+    /// The main pane's in-flight correction command, as `(the offset
+    /// the pane will settle on, the viewport height it was clamped
+    /// with)` (task 197): `Some` from when the run's head growth
+    /// commands the pane — the prepended chapter's slots push the
+    /// reader's content down, and the correction puts it back — until
+    /// its confirmation report is seen. While it is set, the moved
+    /// main reports are the pane's own, not the user's: the one at the
+    /// commanded offset is the correction's confirmation (drop the
+    /// mark, swallow it), any other one the user scrolling within the
+    /// sub-frame window before the command lands (swallow it, keep the
+    /// mark) — so neither re-triggers the growth. The main pane's
+    /// counterpart of [`pending_left_scroll`](Self::pending_left_scroll),
+    /// with the same lifecycle: dropped when the geometry changes
+    /// mid-flight, replaced by every new correction.
+    pending_main_scroll: Option<(f32, f32)>,
     /// Each left-pane mode's offset in its last report, or 0 while that
     /// mode's scrollable has not reported (a scrollable starts at the
     /// top of its content) (task 069): each mode keeps its own position
@@ -817,6 +840,14 @@ pub(crate) struct ScrollOutcome {
     /// nearest first; empty while nothing in its viewport is still
     /// unrequested.
     render: Vec<usize>,
+    /// The main pane's correction command, or `None` while no
+    /// correction is due (task 197): the run's head growth prepends
+    /// chapters above the reader, shifting their content down, and the
+    /// correction — the reader's offset plus the prepended height —
+    /// commands the pane back to where its content was. The command is
+    /// raw; iced clamps it to the scrollable's range, and the mark in
+    /// `pending_main_scroll` swallows the confirmation.
+    correction: Option<f32>,
 }
 
 impl ScrollOutcome {
@@ -826,10 +857,11 @@ impl ScrollOutcome {
         self.sync
     }
 
-    /// The sync command, if any, and the reporting pane's requested
-    /// pages, nearest first (empty while nothing new was requested).
-    pub(crate) fn into_parts(self) -> (Option<(Pane, f32)>, Vec<usize>) {
-        (self.sync, self.render)
+    /// The sync command, if any, the reporting pane's requested pages,
+    /// nearest first (empty while nothing new was requested), and the
+    /// main pane's correction command, if any (task 197).
+    pub(crate) fn into_parts(self) -> (Option<(Pane, f32)>, Vec<usize>, Option<f32>) {
+        (self.sync, self.render, self.correction)
     }
 }
 
@@ -941,6 +973,7 @@ impl App {
             book_chapter: 0,
             book_run: Vec::new(),
             book_run_stalled: false,
+            book_run_head_stalled: false,
             book_source: None,
             properties: None,
             about_open: false,
@@ -963,6 +996,7 @@ impl App {
             context_menu: None,
             page_texts: Vec::new(),
             pending_left_scroll: None,
+            pending_main_scroll: None,
             left_offsets: BTreeMap::new(),
             last_main_offset: 0.0,
             zoom: DEFAULT_ZOOM,
@@ -1151,9 +1185,11 @@ impl App {
         };
         // The run starts at the origin chapter (task 194): one slot per
         // page, in column order; the tail appends the chapters that
-        // follow as the reader scrolls towards their ends.
+        // follow as the reader scrolls towards their ends, and the head
+        // prepends the ones before (task 197).
         self.book_run = (0..pages).map(|page| (origin, page)).collect();
         self.book_run_stalled = false;
+        self.book_run_head_stalled = false;
         self.prepare_book_slots();
     }
 
@@ -1212,19 +1248,134 @@ impl App {
             // The chapter's slots join the column — and the run with
             // them — in page order, at the viewer's zoom like the
             // origin's.
-            let size = crate::core::pages::page_size(self.zoom);
-            self.book_run.extend((0..count).map(|page| (next, page)));
-            self.pages.extend((0..count).map(|_| PageState {
-                width: size.0,
-                height: size.1,
-                image: None,
-            }));
+            self.append_chapter_slots(next, count);
             next += 1;
         }
         if next >= chapter_count {
             // The spine ran out: the column ends here for good — until
             // a new origin re-prepares the run.
             self.book_run_stalled = true;
+        }
+    }
+
+    /// Grow the run's head (task 197): while the reader is within two
+    /// viewports of the column's top, the previous chapter's pages
+    /// prepend — the seam resolves the chapter's count lazily, like
+    /// the tail's, and the slots join the column contiguously above
+    /// the run's head. A scroll report calls it after the tail's
+    /// growth, so the prepended pages join the same report's request
+    /// when the viewport reaches them.
+    ///
+    /// The prepend pushes every slot below it down, so the report that
+    /// triggered it is answered with a correction: the reader's offset
+    /// plus the prepended height — the offset the pane settles on with
+    /// the same content under it. The mark (`pending_main_scroll`)
+    /// keeps the pane's own confirmation — and any report in flight —
+    /// from re-triggering the growth, exactly the left pane's recenter
+    /// mark (`mark_left_command`).
+    ///
+    /// The spine began, or a chapter would not paginate: the head
+    /// stalls — no more asks until a new origin re-prepares the run
+    /// (`book_run_head_stalled`), the head's counterpart of the tail's
+    /// `book_run_stalled`.
+    fn extend_book_run_head(&mut self, offset: f32, viewport_height: f32) -> Option<f32> {
+        let head = self.book_run.first().map(|&(unit, _)| unit)?;
+        if head == 0 || self.book_run_head_stalled {
+            // The spine began at the book's first chapter: the column
+            // has no head above it — the structural stop, however
+            // close the viewport is.
+            return None;
+        }
+        let source = self.book_source.clone()?;
+        // One slot's share of the content height: the page plus the
+        // spacing below it (`pane_geometry` stacks them so).
+        let pitch = crate::core::pages::page_size(self.zoom).1 as f32 + PAGE_SPACING as f32;
+        let mut prev = head - 1;
+        let mut delta = 0.0;
+        while !self.book_run_head_stalled {
+            // The reader's distance to the column's top, grown by what
+            // this loop prepends: past two viewports, the reader has
+            // not reached the top that asks for more — the head's
+            // counterpart of the tail's `bottom <= offset + 2 *
+            // viewport_height`.
+            if offset + delta > 2.0 * viewport_height {
+                break;
+            }
+            let count = match source.unit_pages(prev) {
+                Ok(count) => count,
+                Err(e) => {
+                    tracing::error!(chapter = prev, %e, "failed to paginate the chapter");
+                    self.book_run_head_stalled = true;
+                    break;
+                }
+            };
+            // The chapter's slots join the column — and the run with
+            // them — above the head, in page order, at the viewer's
+            // zoom like the origin's. The prepend pushes every slot
+            // below it down: the reader's slot, and every render
+            // request, shift with the content (the slots are the run's
+            // indices, task 194).
+            let slots: Vec<(usize, usize)> = (0..count).map(|page| (prev, page)).collect();
+            self.book_run.splice(0..0, slots);
+            let size = crate::core::pages::page_size(self.zoom);
+            self.pages.splice(
+                0..0,
+                (0..count).map(|_| PageState {
+                    width: size.0,
+                    height: size.1,
+                    image: None,
+                }),
+            );
+            self.current_page += count;
+            let requested = std::mem::take(&mut self.requested_pages);
+            self.requested_pages = requested.into_iter().map(|index| index + count).collect();
+            delta += count as f32 * pitch;
+            if prev == 0 {
+                // The spine began: chapter 0 is the column's top.
+                break;
+            }
+            prev -= 1;
+        }
+        if delta == 0.0 {
+            // Nothing prepended: no correction, no mark.
+            return None;
+        }
+        // The correction — raw; iced clamps it to the scrollable's
+        // range, and the mark stores the settle it clamps to, so the
+        // confirmation matches (the `mark_left_command` convention).
+        self.mark_main_command(offset + delta);
+        Some(offset + delta)
+    }
+
+    /// Record that the main pane has been commanded to `offset` by the
+    /// head growth's correction (task 197), so the report iced fires
+    /// when it settles there is not mistaken for a user scroll that
+    /// would re-trigger the growth.
+    ///
+    /// The mirror of [`mark_left_command`](Self::mark_left_command),
+    /// with the same lifecycle: the mark stores the offset the pane
+    /// will actually settle on — the command clamped with iced's own
+    /// formula — and is set only while the command will actually move
+    /// the pane: iced reports nothing for a scrollable whose content
+    /// fits its viewport, nor for a move within its own `f32::EPSILON`
+    /// "unchanged" tolerance — so a mark without a coming confirmation
+    /// cannot be left behind.
+    fn mark_main_command(&mut self, offset: f32) {
+        self.pending_main_scroll = None;
+        let Some(viewport) = self.viewport(Pane::Main) else {
+            // The clamp needs the viewport: while it is unknown, the
+            // confirmation passes through the normal report handling.
+            return;
+        };
+        if self.content_height(Pane::Main) <= viewport {
+            // The content fits the viewport: iced reports nothing for
+            // a scrollable that does not overflow, so no confirmation
+            // will ever arrive — a mark would sit inert.
+            return;
+        }
+        let settled = self.settled_offset(Pane::Main, offset, viewport);
+        if (settled - self.last_main_offset).abs() > f32::EPSILON {
+            self.pending_main_scroll = Some((settled, viewport));
         }
     }
 
@@ -1248,30 +1399,91 @@ impl App {
         Some((source, self.render_scale(Pane::Main)))
     }
 
-    /// Show the book's `chapter` in the main pane (task 179): `true`
-    /// when the selection moved — the caller commands the pane to the
-    /// chapter's top and renders its pages — `false` when the index is
-    /// out of range or the chapter was already shown, and nothing
-    /// changed.
+    /// Show the book's `chapter` in the main pane (tasks 179, 197):
+    /// the offset the pane should command to — the clicked chapter's
+    /// first slot's top — and `None` while no book is open, the index
+    /// is out of range, or the landing would prepare no pages.
     ///
-    /// The move re-origins the run (tasks 185, 194): the clicked
-    /// chapter's blitz pages take the main pane's slots from its first
-    /// page, and the recorded offset resets with them — the commanded
-    /// scroll to the chapter's top is where the pane is heading, and
-    /// an eviction keyed to the old position would drop the pages just
-    /// rendered. The run's tail grows from the new origin as the reader
-    /// scrolls on.
-    pub fn select_chapter(&mut self, chapter: usize) -> bool {
-        let Some(book) = &self.book else {
-            return false;
-        };
-        if chapter >= book.chapters().len() || chapter == self.book_chapter {
-            return false;
+    /// A click inside the run's span lands within it: the run keeps
+    /// its shape — it was built for reading across this span, and
+    /// rebuilding it would drop pages the reader may scroll back to —
+    /// and the landing is the chapter's first slot. A click beyond
+    /// either end re-origins the run with the buffer chapter — the
+    /// target's predecessor when there is one, the target itself at
+    /// the book's start — so the landing sits above the run's floor
+    /// and there is always something to scroll back to; the span
+    /// outside the new run drops, and the tail grows from the new
+    /// origin as the reader scrolls on.
+    ///
+    /// The recorded offset resets with the landing — the commanded
+    /// scroll to it is where the pane is heading, and an eviction
+    /// keyed to the old position would drop the pages just rendered.
+    pub fn select_chapter(&mut self, chapter: usize) -> Option<f32> {
+        let chapter_count = self.book.as_ref().map_or(0, |book| book.chapters().len());
+        if chapter >= chapter_count {
+            return None;
         }
+        // Inside the run's span: land on the chapter's first slot, the
+        // run keeps its shape (task 197).
+        let (slot, top) = match self.book_chapter_first_slot(chapter) {
+            Some(landing) => landing,
+            // Beyond either end: re-origin with the buffer chapter —
+            // the target's predecessor when there is one, the target
+            // itself at the book's start — so the landing sits above
+            // the run's floor. The span outside the new run drops.
+            None => {
+                let buffer = chapter.saturating_sub(1);
+                self.book_chapter = buffer;
+                self.prepare_book_pages();
+                // The target's slots join after the buffer's — forced,
+                // like the tail growth's append, never through a new
+                // prepare: the buffer's pages stay below the landing,
+                // the materialized span the click asked for.
+                if buffer != chapter {
+                    let source = self.book_source.clone()?;
+                    let count = match source.unit_pages(chapter) {
+                        Ok(count) => count,
+                        Err(e) => {
+                            tracing::error!(chapter, %e, "failed to paginate the chapter");
+                            return None;
+                        }
+                    };
+                    self.append_chapter_slots(chapter, count);
+                }
+                self.book_chapter_first_slot(chapter)?
+            }
+        };
         self.book_chapter = chapter;
-        self.last_main_offset = 0.0;
-        self.prepare_book_pages();
-        true
+        self.current_page = slot;
+        self.last_main_offset = top;
+        Some(top)
+    }
+
+    /// The chapter's first slot in the run, and its top offset (task
+    /// 197): `None` while the chapter is beyond the run's span — the
+    /// run is lazy, and a click may name a chapter it has not
+    /// materialized yet.
+    fn book_chapter_first_slot(&self, chapter: usize) -> Option<(usize, f32)> {
+        let slot = self
+            .book_run
+            .iter()
+            .position(|&(unit, _)| unit == chapter)?;
+        let top = *self.page_tops(Pane::Main).get(slot)?;
+        Some((slot, top))
+    }
+
+    /// The chapter's `count` slots join the run's tail, in page order,
+    /// at the viewer's zoom like the origin's (tasks 185, 194): one
+    /// slot per blitz page. The tail growth's append and the
+    /// re-origin's forced target join share it.
+    fn append_chapter_slots(&mut self, chapter: usize, count: usize) {
+        let size = crate::core::pages::page_size(self.zoom);
+        self.book_run.extend((0..count).map(|page| (chapter, page)));
+        self.pages.extend((0..count).map(|_| PageState {
+            width: size.0,
+            height: size.1,
+            image: None,
+        }));
     }
 
     /// Restore the stored layout of the document at `path` (task 063): its
@@ -1899,42 +2111,57 @@ impl App {
         Some(bookmark)
     }
 
-    /// The user clicked a bookmark of the book (task 194): the bookmark
-    /// names a chapter and the chapter-local page. The run re-origins to
-    /// the chapter — the run is lazy, and the bookmark may name a
-    /// chapter beyond its materialized tail — and the main pane lands on
-    /// the page's top, remembering it like any slot click. The caller
-    /// commands the pane and renders from there, as `chapter_clicked`
-    /// does. `None` while no book is open, the chapter is out of range,
-    /// or the chapter has no pages to land on.
+    /// The user clicked a bookmark of the book (tasks 194, 197): the
+    /// bookmark names a chapter and the chapter-local page, and the
+    /// main pane lands on that page's top, remembering it like any slot
+    /// click. The run keeps its shape when it still holds the
+    /// bookmarked slot — the reader may not have left it — and
+    /// re-origins with the buffer chapter (as `select_chapter` does)
+    /// when the bookmark names a chapter beyond the run's span. The
+    /// caller commands the pane and renders from there, as
+    /// `chapter_clicked` does. `None` while no book is open, the
+    /// chapter is out of range, or the landing would prepare no pages.
     ///
     /// A page past the chapter's count lands on the chapter's top
     /// (task 196): the page number is a rendering product — a blitz
     /// build or a font change can shift a chapter's count — so the
-    /// drifted page falls back to the top instead of doing nothing.
+    /// drifted page falls back to the chapter's first slot instead of
+    /// doing nothing.
     pub fn on_book_bookmark_click(&mut self, chapter: usize, page: usize) -> Option<(Pane, f32)> {
         let chapter_count = self.book.as_ref()?.chapters().len();
         if chapter >= chapter_count {
             return None;
         }
-        // Re-origin even when the chapter is already the run's origin
-        // (`select_chapter` reports no move then): the reader may have
-        // scrolled deep into the run, and the click lands on the page.
-        self.select_chapter(chapter);
-        let source = self.book_source.as_ref()?;
-        let count = source.unit_pages(chapter).ok()?;
-        // The drift (task 196): past the chapter's (possibly shifted)
-        // count, the click lands on the chapter's first page.
-        let page = if page < count { page } else { 0 };
-        // The re-origin run holds the chapter from its first slot, so
-        // the page's slot is the local page itself; the scan is the
-        // belt-and-braces that the run really holds it.
+        // The bookmarked slot, if the run still holds it: the reader
+        // may not have left it, and the click lands within the run
+        // (task 197 — no rebuild).
+        let held = self
+            .book_run
+            .iter()
+            .any(|&(unit, local)| unit == chapter && local == page);
+        if held {
+            self.book_chapter = chapter;
+        } else {
+            // The bookmark names a page the run does not hold — a
+            // chapter beyond its span, or a drifted page: re-origin
+            // with the buffer chapter, and the scan below lands on the
+            // page within the new run (or falls back to the chapter's
+            // top).
+            self.select_chapter(chapter)?;
+        }
         let slot = self
             .book_run
             .iter()
-            .position(|&(unit, local)| unit == chapter && local == page)?;
+            .position(|&(unit, local)| unit == chapter && local == page)
+            // The drift (task 196): past the chapter's (possibly
+            // shifted) count, the click lands on the chapter's first
+            // slot.
+            .or_else(|| self.book_run.iter().position(|&(unit, _)| unit == chapter))?;
         let top = *self.page_tops(Pane::Main).get(slot)?;
         self.current_page = slot;
+        // The landing anchors the eviction keep-window, like every
+        // slot click (task 197).
+        self.last_main_offset = top;
         Some((Pane::Main, top))
     }
 
@@ -2408,6 +2635,12 @@ impl App {
     /// Fresh slots mean fresh requests: the previous document's
     /// requested set is dropped with the slots it named.
     pub fn prepare_pages(&mut self, sizes: &[(u32, u32)]) {
+        // Fresh main content invalidates an in-flight correction's
+        // premise — its confirmation would settle against the old
+        // geometry, never match the mark, and swallow the reader's next
+        // scroll: drop the mark (the `prepare_thumbnails` precedent for
+        // the left pane's recenter).
+        self.pending_main_scroll = None;
         self.requested_pages.clear();
         self.pages = sizes
             .iter()
@@ -2460,6 +2693,13 @@ impl App {
     /// the top of the viewport changed, the other pane is commanded to the
     /// same page's top so the panes stay in sync.
     ///
+    /// A main report also grows the book's run at both ends (tasks 194,
+    /// 197): chapters append near the column's end, chapters prepend
+    /// near its top — and a prepended report is answered with the
+    /// correction command (`ScrollOutcome`'s) that puts the reader's
+    /// content back where it was, while the mark in `pending_main_scroll`
+    /// swallows the pane's own confirmation and any report in flight.
+    ///
     /// Rendering is requested for every report that names pages: a left
     /// report while the pane shows the bookmarks or the outline is in
     /// that content's space, not the previews', so it names no pages and
@@ -2486,17 +2726,51 @@ impl App {
             Pane::Main => self.main_viewport = Some(viewport_height),
             Pane::Left => self.left_viewport = Some(viewport_height),
         }
+        // A correction in flight (task 197): while the head growth's
+        // correction command flies, the main pane's moved reports are
+        // the pane's own, not the user's — the confirmation at the
+        // commanded offset, or the user scrolling within the sub-frame
+        // window before it lands. Both are swallowed (the growth and
+        // the sync skipped), so neither re-triggers the growth; their
+        // render asks still go out (the left pane's precedent).
+        let mut swallowed = false;
+        let mut correction = None;
         if pane == Pane::Main {
             // The main pane's position, whatever the report's meaning:
             // it anchors the eviction keep-window (task 057). The left
             // pane's offset is recorded by the sync logic.
             self.last_main_offset = offset;
-            // The run grows at its tail (task 194): near the column's
-            // end the next chapter's pages append — before the render
-            // ask below, so the appended pages join the same report's
-            // request when the viewport reaches them.
-            if self.book_source.is_some() {
+            if let Some((commanded, mark_viewport)) = self.pending_main_scroll {
+                if mark_viewport != viewport_height {
+                    // The geometry changed mid-flight: the
+                    // confirmation settles against a different clamp
+                    // than the mark was computed with. Drop the mark
+                    // and process the report normally — at worst one
+                    // self-healing resync, instead of a stuck mark
+                    // swallowing every later report.
+                    self.pending_main_scroll = None;
+                } else if (offset - commanded).abs() <= OFFSET_TOLERANCE {
+                    // The correction's confirmation: swallow it.
+                    self.pending_main_scroll = None;
+                    swallowed = true;
+                } else {
+                    // The user scrolled within the sub-frame window
+                    // before the command lands (accepted race):
+                    // swallow this report, keep the mark for the
+                    // confirmation.
+                    swallowed = true;
+                }
+            }
+            if !swallowed && self.book_source.is_some() {
+                // The run grows at both ends (tasks 194, 197): near
+                // the column's end the next chapter's pages append;
+                // near its top the previous chapter's pages prepend,
+                // with the correction that puts the reader's content
+                // back where it was — before the render ask below, so
+                // the joined pages join the same report's request when
+                // the viewport reaches them.
                 self.extend_book_run(offset, viewport_height);
+                correction = self.extend_book_run_head(offset, viewport_height);
             }
         }
         // The reporting pane's viewport, requested for rendering (task
@@ -2508,8 +2782,22 @@ impl App {
         } else {
             Vec::new()
         };
-        let sync = self.sync_from_report(pane, offset, viewport_height);
-        ScrollOutcome { sync, render }
+        let sync = if swallowed || correction.is_some() {
+            // The report is the pane's own (swallowed), or it triggered
+            // a correction (task 197): its offset names a page in the
+            // pre-prepend geometry — the prepend shifted the reader's
+            // slot with the content, and the confirmation will be
+            // swallowed by the mark. Syncing on the stale offset would
+            // set the current page to the wrong slot.
+            None
+        } else {
+            self.sync_from_report(pane, offset, viewport_height)
+        };
+        ScrollOutcome {
+            sync,
+            render,
+            correction,
+        }
     }
 
     /// The panes' sync implied by `pane` reporting at `offset`: if the
@@ -4940,7 +5228,7 @@ mod tests {
         }
         // The evicted pages are un-requested: scrolling back to the top
         // requests them again.
-        let (_, render) = app.on_scrolled(Pane::Main, 0.0, 100.0).into_parts();
+        let (_, render, _) = app.on_scrolled(Pane::Main, 0.0, 100.0).into_parts();
         assert_eq!(render, vec![0, 1, 2]);
         Ok(())
     }
@@ -4982,7 +5270,7 @@ mod tests {
             "the dropped page is un-requested"
         );
         // Scrolling back to the top requests the page again.
-        let (_, render) = app.on_scrolled(Pane::Main, 0.0, 100.0).into_parts();
+        let (_, render, _) = app.on_scrolled(Pane::Main, 0.0, 100.0).into_parts();
         assert_eq!(render, vec![0]);
         Ok(())
     }
@@ -5007,7 +5295,7 @@ mod tests {
         assert!(app.pages[9].image.is_none(), "the far page is evicted");
         // The kept pages stay requested: the same report asks for
         // nothing.
-        let (_, render) = app
+        let (_, render, _) = app
             .on_scrolled(Pane::Main, 3.0 * 1594.0, 100.0)
             .into_parts();
         assert!(render.is_empty(), "the keep window is already requested");
@@ -5809,7 +6097,13 @@ mod tests {
     /// for the TOC, the render seam for the pages), for the book's
     /// zoom and density tests.
     fn book_app() -> App {
-        let path = fixture_path("book.epub");
+        book_fixture_app("book.epub")
+    }
+
+    /// An app with the named book fixture open (both halves — the text
+    /// seam for the TOC, the render seam for the pages).
+    fn book_fixture_app(fixture: &str) -> App {
+        let path = fixture_path(fixture);
         let book = Arc::new(crate::core::epub::open_book(&path).expect("fixture opens"));
         let source =
             Arc::new(crate::core::pages::BlitzPageSource::open(&path).expect("fixture opens"));
@@ -5911,6 +6205,140 @@ mod tests {
         };
         assert!(pages.is_empty(), "the empty pane requests nothing");
         assert_eq!(offset, 0.0);
+    }
+
+    /// Task 197: the head growth — a report near the column's top
+    /// prepends the previous chapter: the slots join above, the
+    /// reader's slot and the render requests shift with them, the
+    /// correction command puts the reader's content back where it was,
+    /// and the pending mark swallows the pane's own confirmation (and
+    /// any report in flight) until it lands.
+    #[test]
+    fn head_growth_prepends_the_previous_chapter_and_marks_the_correction() {
+        let mut app = book_fixture_app("book3.epub");
+        // Re-origin to chapter 3: the run is [chapter 2, chapter 3],
+        // the reader landed on chapter 3's top.
+        assert!(app.select_chapter(2).is_some());
+        assert_eq!(app.book_run(), &[(1, 0), (2, 0)]);
+        assert_eq!(app.current_page(), 1);
+        // The report at the landing, with a viewport the content
+        // overflows and the column's top sits within two viewports
+        // above (the slots are 2272 px tall at the default zoom).
+        let tops = app.page_tops(Pane::Main);
+        let landing = tops[1];
+        let viewport = 2000.0;
+        let (sync, render, correction) =
+            app.on_scrolled(Pane::Main, landing, viewport).into_parts();
+        // The previous chapter's slots joined above...
+        assert_eq!(
+            app.book_run(),
+            &[(0, 0), (1, 0), (2, 0)],
+            "the previous chapter's slots joined above"
+        );
+        // ...the reader's slot shifted with them (the content moved
+        // down with the prepend)...
+        assert_eq!(app.current_page(), 2, "the reader's slot shifted with them");
+        // ...and the report's sync is skipped: its offset names a page
+        // in the pre-prepend geometry.
+        assert!(sync.is_none(), "the corrected report does not sync");
+        // The correction: the landing plus the prepended chapter's
+        // height — one slot's pitch.
+        let pitch = crate::core::pages::page_size(app.zoom()).1 as f32 + PAGE_SPACING as f32;
+        assert_eq!(
+            correction,
+            Some(landing + pitch),
+            "the correction puts the reader's content back"
+        );
+        // The prepended page joins the report's render ask.
+        assert!(render.contains(&0), "the prepended page renders");
+        // A moved report in flight (the correction command has not
+        // landed): swallowed — the page never moved.
+        app.on_scrolled(Pane::Main, 500.0, viewport);
+        assert_eq!(
+            app.current_page(),
+            2,
+            "the in-flight report is swallowed, the mark kept"
+        );
+        // The correction's confirmation: swallowed — the mark dropped,
+        // the reader's page kept.
+        let tops = app.page_tops(Pane::Main);
+        app.on_scrolled(Pane::Main, tops[2], viewport);
+        assert_eq!(
+            app.current_page(),
+            2,
+            "the confirmation is swallowed, the reader's page kept"
+        );
+        // The mark is gone: a real user scroll is processed again —
+        // and the top's report grows nothing (the spine began).
+        app.on_scrolled(Pane::Main, 0.0, viewport);
+        assert_eq!(app.current_page(), 0, "a real scroll is processed again");
+        assert_eq!(
+            app.book_run(),
+            &[(0, 0), (1, 0), (2, 0)],
+            "the head stalls at the first chapter"
+        );
+    }
+
+    /// Task 197: the head stalls when a chapter will not paginate —
+    /// the failed chapter's slots do not join, the run keeps its
+    /// shape, and the stalled head asks nothing on later reports,
+    /// until a new origin re-prepares the run.
+    #[test]
+    fn head_growth_stalls_when_a_chapter_will_not_paginate() {
+        // The seam with one dead chapter: every ask delegates to the
+        // real blitz seam, except the first chapter's page count.
+        struct FirstChapterDead {
+            inner: Arc<crate::core::pages::BlitzPageSource>,
+        }
+        impl crate::core::pages::PageSource for FirstChapterDead {
+            fn unit_count(&self) -> Result<usize, crate::core::pages::PageError> {
+                self.inner.unit_count()
+            }
+            fn unit_pages(&self, unit: usize) -> Result<usize, crate::core::pages::PageError> {
+                if unit == 0 {
+                    Err(crate::core::pages::PageError::Worker("gone".into()))
+                } else {
+                    self.inner.unit_pages(unit)
+                }
+            }
+            fn render_page(
+                &self,
+                unit: usize,
+                page: usize,
+                scale: f32,
+            ) -> Result<crate::core::render::PageImage, crate::core::pages::PageError> {
+                self.inner.render_page(unit, page, scale)
+            }
+        }
+
+        let path = fixture_path("book3.epub");
+        let book = Arc::new(crate::core::epub::open_book(&path).expect("fixture opens"));
+        let source =
+            Arc::new(crate::core::pages::BlitzPageSource::open(&path).expect("fixture opens"));
+        let mut app = App::new();
+        app.load_book(book, &path, Arc::new(FirstChapterDead { inner: source }));
+        // Re-origin to chapter 3: the run is [chapter 2, chapter 3] —
+        // the dead chapter sits above the head.
+        assert!(app.select_chapter(2).is_some());
+        assert_eq!(app.book_run(), &[(1, 0), (2, 0)]);
+        // The report near the column's top: the head's ask for the
+        // previous chapter fails — the run keeps its shape, no
+        // correction is due.
+        let tops = app.page_tops(Pane::Main);
+        let (_, _, correction) = app.on_scrolled(Pane::Main, tops[1], 2000.0).into_parts();
+        assert!(correction.is_none(), "the failed prepends correct nothing");
+        assert_eq!(app.book_run(), &[(1, 0), (2, 0)], "the run keeps its shape");
+        assert!(app.book_run_head_stalled, "the head stalled");
+        // The stalled head asks nothing again: a second report near
+        // the top grows nothing.
+        let tops = app.page_tops(Pane::Main);
+        let (_, _, correction) = app.on_scrolled(Pane::Main, tops[1], 2000.0).into_parts();
+        assert!(correction.is_none());
+        assert_eq!(
+            app.book_run(),
+            &[(1, 0), (2, 0)],
+            "the stalled head stays stalled"
+        );
     }
 
     #[test]
