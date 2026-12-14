@@ -321,6 +321,12 @@ pub enum PageStep {
 ///
 /// The default is the field closed, with no query and no matches, and
 /// case-sensitive matching (task 071).
+///
+/// A document's and a book's matches live in separate lists
+/// ([`matches`][Self::matches] and [`book_matches`][Self::book_matches],
+/// task 206) — at most one is ever live: every open resets the state,
+/// and a search run clears the other's list. The current index and the
+/// counter read whichever list the open search holds.
 pub struct SearchState {
     /// Whether the search field is open.
     open: bool,
@@ -328,7 +334,11 @@ pub struct SearchState {
     query: String,
     /// Matches for `query`, in document order.
     matches: Vec<crate::core::search::Match>,
-    /// Index into `matches` of the result the user is on.
+    /// A book's matches for `query` (task 206): the chapters' results
+    /// as they land, in chapter order — at most one of the two match
+    /// lists is ever live.
+    book_matches: Vec<crate::core::search::BookMatch>,
+    /// Index into the live match list of the result the user is on.
     current: usize,
     /// Whether matching distinguishes case (the default: it does, task
     /// 071).
@@ -340,6 +350,19 @@ pub struct SearchState {
     /// tick that finds this set clears it and runs nothing — the
     /// debounce that keeps the search off the typing.
     changed_since_tick: bool,
+    /// The book search a dispatch ran for (task 206): its query and the
+    /// generation the dispatch stamped itself with. The book's search
+    /// runs as per-chapter jobs off the UI thread, and a result whose
+    /// query or generation is not this — the field moved on, the search
+    /// closed, or a newer dispatch superseded it — is stale and drops.
+    /// `None` while no book search is in flight.
+    book_pending: Option<(String, u64)>,
+    /// How many book searches have been dispatched (task 206): each
+    /// dispatch stamps itself with the next count, so the same query
+    /// re-dispatched — a case toggle, a retyped query — while an older
+    /// search is still in flight drops the older's results instead of
+    /// duplicating them.
+    book_dispatches: u64,
 }
 
 impl Default for SearchState {
@@ -348,12 +371,16 @@ impl Default for SearchState {
             open: false,
             query: String::new(),
             matches: Vec::new(),
+            book_matches: Vec::new(),
             current: 0,
             // The default search is case-sensitive, as before the toggle.
             case_sensitive: true,
             // Nothing typed, nothing pending (task 168).
             pending: false,
             changed_since_tick: false,
+            // No book search in flight (task 206).
+            book_pending: None,
+            book_dispatches: 0,
         }
     }
 }
@@ -373,10 +400,13 @@ impl SearchState {
         self.open = false;
         self.query.clear();
         self.matches.clear();
+        self.book_matches.clear();
         self.current = 0;
-        // Nothing is pending on a closed field (task 168).
+        // Nothing is pending on a closed field (task 168) — nor in
+        // flight: a book search's results drop as stale (task 206).
         self.pending = false;
         self.changed_since_tick = false;
+        self.book_pending = None;
     }
 
     /// Replace the query and mark it pending (task 168): the search
@@ -395,27 +425,70 @@ impl SearchState {
         self.changed_since_tick = true;
     }
 
-    /// The settling tick (task 168): run the pending query when the
-    /// field went quiet between ticks. A tick that follows a change
-    /// clears the change and runs nothing — a fast typist keeps the
-    /// flag set at every tick, so no search lands mid-typing; a tick
-    /// on a quiet field runs the stored query and clears both flags.
-    /// A closed field runs nothing: its tick is not subscribed while
-    /// closed, and this guard covers a tick already in flight when the
-    /// field closes. An empty query or a missing document holds no
-    /// results, as `run` holds them.
-    pub fn settle_search(&mut self, document: Option<&crate::core::open::Document>) {
+    /// The settle gate (tasks 168, 206): whether the stored query
+    /// should run now — the field is open, went quiet since the previous
+    /// tick (a tick that follows a change clears the change and runs
+    /// nothing — a fast typist keeps the flag set at every tick, so no
+    /// search lands mid-typing), and a query is pending. A gate that
+    /// says yes clears the pending flag. A closed field runs nothing:
+    /// its tick is not subscribed while closed, and this guard covers a
+    /// tick already in flight when the field closes.
+    fn take_pending(&mut self) -> bool {
         if !self.open {
-            return;
+            return false;
         }
         if self.changed_since_tick {
             self.changed_since_tick = false;
-            return;
+            return false;
         }
         if self.pending {
             self.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The settling tick (task 168): run the pending query when the
+    /// field went quiet between ticks — the gate ([`take_pending`])
+    /// then the run. An empty query or a missing document holds no
+    /// results, as `run` holds them.
+    pub fn settle_search(&mut self, document: Option<&crate::core::open::Document>) {
+        if self.take_pending() {
             self.run(document);
         }
+    }
+
+    /// The book's settling tick (task 206): the same debounce as
+    /// [`settle_search`](Self::settle_search), except the book's search
+    /// runs off the UI thread — a quiet tick stamps the query dispatched
+    /// ([`book_pending`](Self::book_pending), with the next generation)
+    /// and clears both match lists, and the app dispatches the
+    /// per-chapter searches; their results land through
+    /// [`append_book_matches`](Self::append_book_matches). Returns
+    /// whether the app must dispatch them: an empty query holds no
+    /// results, as `run` holds them.
+    pub fn settle_book(&mut self) -> bool {
+        if !self.take_pending() {
+            return false;
+        }
+        self.matches.clear();
+        self.book_matches.clear();
+        self.current = 0;
+        if self.query.is_empty() {
+            self.book_pending = None;
+            return false;
+        }
+        self.book_pending = Some((self.query.clone(), self.next_dispatch()));
+        true
+    }
+
+    /// Stamps the next book-search dispatch (task 206): the count is the
+    /// generation a dispatch's results carry, and a superseded
+    /// generation's results drop.
+    fn next_dispatch(&mut self) -> u64 {
+        self.book_dispatches += 1;
+        self.book_dispatches
     }
 
     /// Set the case-sensitivity flag (task 071) and re-run the current
@@ -443,6 +516,63 @@ impl SearchState {
         // index the user may have stepped to.
         self.pending = false;
         self.changed_since_tick = false;
+    }
+
+    /// The book's case toggle (task 206): set the flag and re-run the
+    /// open query with the new case sensitivity — like
+    /// [`set_case_sensitive`](Self::set_case_sensitive)'s immediate
+    /// run, except the book's search is async: the query is stamped
+    /// dispatched ([`book_pending`](Self::book_pending), with the next
+    /// generation — an older dispatch's in-flight results drop) and the
+    /// app re-dispatches the per-chapter searches. Returns whether the
+    /// app must dispatch. A closed field or an empty query holds nothing
+    /// to run; the immediate re-run consumes a pending settle, the
+    /// toggle's other half doing the same.
+    pub fn set_case_sensitive_book(&mut self, case_sensitive: bool) -> bool {
+        self.case_sensitive = case_sensitive;
+        if !self.open || self.query.is_empty() {
+            return false;
+        }
+        self.matches.clear();
+        self.book_matches.clear();
+        self.current = 0;
+        self.pending = false;
+        self.changed_since_tick = false;
+        self.book_pending = Some((self.query.clone(), self.next_dispatch()));
+        true
+    }
+
+    /// Appends one chapter's search results as they land (task 206). A
+    /// result whose query or generation is not the dispatched one is
+    /// stale — the field moved on, a newer dispatch superseded it, or
+    /// the search closed — and drops.
+    pub fn append_book_matches(
+        &mut self,
+        query: &str,
+        generation: u64,
+        hits: Vec<crate::core::search::BookMatch>,
+    ) {
+        let stale = self
+            .book_pending
+            .as_ref()
+            .is_none_or(|(pending, pending_generation)| {
+                pending.as_str() != query || *pending_generation != generation
+            });
+        if stale {
+            return;
+        }
+        self.book_matches.extend(hits);
+    }
+
+    /// The dispatched book search (task 206): its query and the
+    /// generation its results carry — the dispatch task stamps each
+    /// chapter's results with it, and the state drops a result whose
+    /// stamp it does not hold. `None` while no book search is
+    /// dispatched.
+    pub fn book_dispatch(&self) -> Option<(&str, u64)> {
+        self.book_pending
+            .as_ref()
+            .map(|(query, generation)| (query.as_str(), *generation))
     }
 
     /// Re-run the core search over `document` with the stored `query`
@@ -481,15 +611,31 @@ impl SearchState {
     }
 
     /// All matches for the query, in document order. Empty while the field
-    /// is closed or the query has no results.
+    /// is closed or the query has no results — and for a book's search,
+    /// which fills [`book_matches`](Self::book_matches) instead (task
+    /// 206).
     pub fn matches(&self) -> &[crate::core::search::Match] {
         &self.matches
+    }
+
+    /// A book's matches for the query (task 206): the chapters' results
+    /// as they land, in chapter order. Empty for a document's search —
+    /// at most one of the two lists is ever live.
+    pub fn book_matches(&self) -> &[crate::core::search::BookMatch] {
+        &self.book_matches
+    }
+
+    /// The live match list's count: at most one of the two lists is
+    /// ever live (the invariant above), so the max is the live one's
+    /// length — and the count the counter and the stepping read.
+    fn match_count(&self) -> usize {
+        self.matches.len().max(self.book_matches.len())
     }
 
     /// Step `current` to the next or previous match, wrapping around at
     /// the ends. A no-op while there are no matches.
     pub fn step(&mut self, next: bool) {
-        let count = self.matches.len();
+        let count = self.match_count();
         if count == 0 {
             return;
         }
@@ -502,7 +648,9 @@ impl SearchState {
         };
     }
 
-    /// The match the user is on.
+    /// The match the user is on. `None` for a book's search, whose
+    /// current match is a [`BookMatch`][crate::core::search::BookMatch]
+    /// ([`current_book_match`](Self::current_book_match), task 206).
     pub fn current_match(&self) -> Option<&crate::core::search::Match> {
         if !self.open || self.matches.is_empty() {
             return None;
@@ -510,13 +658,26 @@ impl SearchState {
         self.matches.get(self.current)
     }
 
-    /// The (1-based) position of the current match and the total number
-    /// of matches; `None` while the field is closed or has no matches.
-    pub fn current_position(&self) -> Option<(usize, usize)> {
-        if !self.open || self.matches.is_empty() {
+    /// The book match the user is on (task 206). `None` while the field
+    /// is closed or the book's search has no matches yet.
+    pub fn current_book_match(&self) -> Option<&crate::core::search::BookMatch> {
+        if !self.open || self.book_matches.is_empty() {
             return None;
         }
-        Some((self.current + 1, self.matches.len()))
+        self.book_matches.get(self.current)
+    }
+
+    /// The (1-based) position of the current match and the total number
+    /// of matches; `None` while the field is closed or has no matches.
+    /// Reads the live match list, a book's included (task 206) — while
+    /// its chapters' results are still landing, the count is what has
+    /// landed so far and counts up as they arrive.
+    pub fn current_position(&self) -> Option<(usize, usize)> {
+        if !self.open {
+            return None;
+        }
+        let count = self.match_count();
+        (count > 0).then_some((self.current + 1, count))
     }
 }
 
@@ -1036,7 +1197,13 @@ impl App {
             }
         };
         self.document = Some(document);
+        // The generation source outlives the reset (task 206's review):
+        // a book search still in flight carries the old state's stamp,
+        // and a counter that restarts with the search state would let
+        // those results match the next dispatch's and duplicate them.
+        let book_dispatches = self.search.book_dispatches;
         self.search = SearchState::default();
+        self.search.book_dispatches = book_dispatches;
         // The selection and its page texts belong to the outgoing
         // document (task 169): the new document's pages start with no
         // selection and unbuilt page texts.
@@ -1082,12 +1249,19 @@ impl App {
         let mut chat_panel = std::mem::take(&mut self.chat_panel);
         chat_panel.document_changed();
         let chat_backend = Arc::clone(&self.chat_backend);
+        // The search's generation source joins the preserved set (task
+        // 206's review): a book search still in flight carries the old
+        // state's stamp, and this reset — which the `set_document` call
+        // below then reads — would otherwise restart the counter and let
+        // those results match a later dispatch's stamp.
+        let book_dispatches = self.search.book_dispatches;
         *self = Self::new();
         self.window_layout = window_layout;
         self.documents = documents;
         self.chat = chat;
         self.chat_panel = chat_panel;
         self.chat_backend = chat_backend;
+        self.search.book_dispatches = book_dispatches;
 
         self.document_path = Some(path.to_path_buf());
         // Restore the incoming document's stored layout, then record its live
@@ -1131,12 +1305,18 @@ impl App {
         let mut chat_panel = std::mem::take(&mut self.chat_panel);
         chat_panel.document_changed();
         let chat_backend = Arc::clone(&self.chat_backend);
+        // The search's generation source joins the preserved set (task
+        // 206's review): a book search still in flight carries the old
+        // state's stamp, and a counter that restarts with the reset
+        // would let those results match the new book's first dispatch.
+        let book_dispatches = self.search.book_dispatches;
         *self = Self::new();
         self.window_layout = window_layout;
         self.documents = documents;
         self.chat = chat;
         self.chat_panel = chat_panel;
         self.chat_backend = chat_backend;
+        self.search.book_dispatches = book_dispatches;
 
         self.document_path = Some(path.to_path_buf());
         // The stored layout restores like a document's (task 063): the
@@ -1411,6 +1591,42 @@ impl App {
     ) -> Option<(Arc<dyn crate::core::pages::PageSource>, f32)> {
         let source = Arc::clone(self.book_source.as_ref()?);
         Some((source, self.render_scale(Pane::Main)))
+    }
+
+    /// The book's search matches mapped onto the run's slots (task
+    /// 206): the highlight overlay's input — one
+    /// [`Match`][crate::core::search::Match] per book match the run
+    /// holds, its `page` the run slot to highlight on and its `rect`
+    /// the match's own box. A match beyond the lazy run highlights
+    /// nothing until the reader lands on it.
+    pub fn book_search_matches(&self) -> Vec<crate::core::search::Match> {
+        self.search
+            .book_matches()
+            .iter()
+            .filter_map(|match_| {
+                let slot = self
+                    .book_run
+                    .iter()
+                    .position(|&(unit, page)| (unit, page) == (match_.unit, match_.page))?;
+                Some(crate::core::search::Match {
+                    page: slot,
+                    rect: match_.rect,
+                })
+            })
+            .collect()
+    }
+
+    /// One chapter's book search results landed (task 206): appended to
+    /// the book's matches when the query and the dispatch's generation
+    /// are still the dispatched ones — a stale result (the field moved
+    /// on, a newer dispatch superseded it, or the search closed) drops.
+    pub fn on_book_searched(
+        &mut self,
+        query: String,
+        generation: u64,
+        hits: Vec<crate::core::search::BookMatch>,
+    ) {
+        self.search.append_book_matches(&query, generation, hits);
     }
 
     /// Show the book's `chapter` in the main pane (tasks 179, 197):
@@ -1922,18 +2138,33 @@ impl App {
         self.search.set_query(query);
     }
 
-    /// The settling tick (task 168): run the search if the field went
-    /// quiet since the previous tick. The subscription drives it while
-    /// the field is open; tests drive it by hand.
-    pub fn settle_search(&mut self) {
-        self.search.settle_search(self.document.as_deref());
+    /// The settling tick (tasks 168, 206): run the search if the field
+    /// went quiet since the previous tick. A document's search runs
+    /// inline; a book's is dispatched by the app — the return value
+    /// says when, the book's query marked dispatched here. The
+    /// subscription drives it while the field is open; tests drive it
+    /// by hand.
+    pub fn settle_search(&mut self) -> bool {
+        if self.has_book() {
+            self.search.settle_book()
+        } else {
+            self.search.settle_search(self.document.as_deref());
+            false
+        }
     }
 
-    /// The user toggled the search's "Aa" match-case flag (task 071);
-    /// re-runs the current query with the new case sensitivity.
-    pub fn set_search_case_sensitivity(&mut self, case_sensitive: bool) {
-        self.search
-            .set_case_sensitive(case_sensitive, self.document.as_deref());
+    /// The user toggled the search's "Aa" match-case flag (tasks 071,
+    /// 206); re-runs the current query with the new case sensitivity.
+    /// The return value says when the app must dispatch: a book's
+    /// search runs off the UI thread, a document's ran inline.
+    pub fn set_search_case_sensitivity(&mut self, case_sensitive: bool) -> bool {
+        if self.has_book() {
+            self.search.set_case_sensitive_book(case_sensitive)
+        } else {
+            self.search
+                .set_case_sensitive(case_sensitive, self.document.as_deref());
+            false
+        }
     }
 
     /// The user stepped through the search results.
@@ -1952,6 +2183,9 @@ impl App {
         if !self.search.is_open() {
             return None;
         }
+        if self.has_book() {
+            return self.on_book_search_step(next);
+        }
         self.search.step(next);
         let match_ = self.search.current_match()?;
         let page = match_.page;
@@ -1965,6 +2199,81 @@ impl App {
             self.mark_left_command(left_top);
         }
         Some((*main_top, left_top))
+    }
+
+    /// The book's step (task 206): moves the current match with
+    /// wrap-around and lands the pane on its page slice — within the
+    /// run when the run holds the chapter (the landing is the match's
+    /// own slot), re-origining around it with the buffer chapter when
+    /// it does not ([`select_chapter`]'s machinery, landing on the
+    /// match's own page instead of the chapter's first). Returns the
+    /// offsets that put the landing's top in view, like
+    /// [`on_search_step`]'s document path.
+    fn on_book_search_step(&mut self, next: bool) -> Option<(f32, Option<f32>)> {
+        self.search.step(next);
+        let match_ = self.search.current_book_match()?;
+        let (slot, top) = self.land_on_book_page(match_.unit, match_.page)?;
+        self.current_page = slot;
+        let left_top = self.left_top_for_page(slot);
+        if let Some(left_top) = left_top {
+            // The step commands the left pane too: it supersedes any
+            // in-flight recenter (see `mark_left_command`).
+            self.mark_left_command(left_top);
+        }
+        Some((top, left_top))
+    }
+
+    /// Lands the pane on `(unit, page)`'s slot (task 206): the pair's
+    /// slot when the run holds it; beyond the run's span, a re-origin
+    /// with the buffer chapter and the target's slots force-joined —
+    /// [`select_chapter`]'s machinery, landing on the match's own page
+    /// instead of the chapter's first, so the landing sits above the
+    /// run's floor and there is always something to scroll back to.
+    /// The landing becomes the current page and the recorded offset,
+    /// and the chapter the run's origin. Returns the slot and its top
+    /// offset; `None` while the chapter would not paginate.
+    fn land_on_book_page(&mut self, unit: usize, page: usize) -> Option<(usize, f32)> {
+        // Inside the run: the pair's own slot, the run keeps its shape
+        // (task 197).
+        if let Some(slot) = self
+            .book_run
+            .iter()
+            .position(|&(u, p)| u == unit && p == page)
+        {
+            let top = *self.page_tops(Pane::Main).get(slot)?;
+            self.book_chapter = unit;
+            self.last_main_offset = top;
+            return Some((slot, top));
+        }
+        // Beyond either end: re-origin with the buffer chapter — the
+        // target's predecessor when there is one, the target itself at
+        // the book's start — and the target's slots join after the
+        // buffer's, forced, the span outside the new run dropping.
+        let buffer = unit.saturating_sub(1);
+        self.book_chapter = buffer;
+        self.prepare_book_pages();
+        if buffer != unit {
+            // Borrowed, not cloned: the count is the only thing the
+            // seam gives, and the borrow ends with the ask — the append
+            // below takes `&mut self` (task 200).
+            let source = self.book_source.as_ref()?;
+            let count = match source.unit_pages(unit) {
+                Ok(count) => count,
+                Err(e) => {
+                    tracing::error!(unit, %e, "failed to paginate the chapter");
+                    return None;
+                }
+            };
+            self.append_chapter_slots(unit, count);
+        }
+        let slot = self
+            .book_run
+            .iter()
+            .position(|&(u, p)| u == unit && p == page)?;
+        let top = *self.page_tops(Pane::Main).get(slot)?;
+        self.book_chapter = unit;
+        self.last_main_offset = top;
+        Some((slot, top))
     }
 
     /// The offset that puts the top of `page` in view in the left pane —
@@ -6201,6 +6510,9 @@ mod tests {
         // The dead worker: every ask fails the way the seam's does.
         struct DeadSource;
         impl crate::core::pages::PageSource for DeadSource {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
             fn unit_count(&self) -> Result<usize, crate::core::pages::PageError> {
                 Err(crate::core::pages::PageError::Worker("gone".into()))
             }
@@ -6355,6 +6667,9 @@ mod tests {
             inner: Arc<crate::core::pages::BlitzPageSource>,
         }
         impl crate::core::pages::PageSource for FirstChapterDead {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
             fn unit_count(&self) -> Result<usize, crate::core::pages::PageError> {
                 self.inner.unit_count()
             }

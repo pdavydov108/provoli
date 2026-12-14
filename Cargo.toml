@@ -1,6 +1,6 @@
 [package]
 name = "provoli"
-version = "0.9.40"
+version = "0.9.41"
 edition = "2024"
 # One line, ≤ 100 chars: the .deb control-field limit (task 139);
 # packaging/control's short `Description:` mirrors it by hand —
@@ -124,6 +124,13 @@ peniko = "0.6"
 # xkbcommon precedent). fontique is already in the tree via parley —
 # the direct dep adds no package, only the feature.
 fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
+# parley's editing types (`Cursor`, `Selection`, `Affinity`) for the
+# book's text search (task 206): a match's box is the parley selection
+# geometry over the chapter's inline layout — the same API blitz-paint
+# draws its own text selection with. Already in the tree via blitz-dom
+# (the same 0.14 the layouts are built with, so the types match); the
+# direct dep adds no package — logged in memory/decisions.md.
+parley = "0.14"
 
 [dev-dependencies]
 # The headless `Simulator` the UI tests drive (task 101): the iced

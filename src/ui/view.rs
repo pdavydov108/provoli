@@ -104,6 +104,21 @@ pub fn panes_row<'a, M: 'a + Clone>(
     let search = app.search();
     let has_document = app.has_document();
     let has_book = app.has_book();
+    // A book's search matches (task 206): mapped onto the run's slots
+    // — the overlay draws them on the run's pages like a document's —
+    // and computed per build, the run changing often enough that the
+    // mapping is not stored. Empty for a document's search, which the
+    // list above carries.
+    let book_matches = if has_book {
+        app.book_search_matches()
+    } else {
+        Vec::new()
+    };
+    let matches = if has_book {
+        book_matches.as_slice()
+    } else {
+        matches
+    };
     let zoom = app.zoom();
     let current_page = app.current_page();
     // The grid's content builder is `Fn`, called once per pane, so each

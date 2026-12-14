@@ -388,3 +388,33 @@
   mirroring the PDF path) and 207 (selection: the state machine +
   highlight overlay + quote for books), the latter depending on the
   former's seam.
+
+## Book search matches the laid-out text, per inline root (task 206, M27, 2026-12-14)
+- **what**: the book's search (the owner's "same search we do with
+  pdf", 2026-12-14) runs on the render worker as a `Job::Search` per
+  chapter: the query is matched literally over each inline root's
+  `TextLayout.text` — the parley-collapsed text — and each match's box
+  comes from parley's `Selection::geometry_with` over the same layout
+  (the API blitz-paint draws its own text selection with), mapped back
+  to CSS px through the node's absolute position, border+padding inset,
+  subpixel offset, and `block_offset`.
+- **why the layout text, not DOM text or `Chapter::text()`**: parley's
+  cursors (`Cursor::from_byte_index`) and geometry are indexed by
+  `TextLayout.text`, so a match must be a byte range in it — the
+  layout's text is both the index and what the page renders (whitespace
+  collapsed, inline boxes as U+FFFC sentinels), so a query typed
+  against the rendered sentence matches as the reader expects. 205's
+  caveat ("matches in DOM text, mapped back") guided 207's selection,
+  whose ranges must survive a round trip through the mouse; search
+  needs no mapping layer because index and display are the same text.
+- **scope**: each inline root matches independently, so a query
+  spanning two roots (across an `<em>` or `<strong>`) does not match —
+  a difference from the PDF path, which matches across extracted spans.
+  Accepted for now: the fixture's queries land inside single roots, and
+  closing the gap means a chapter-level concatenated text plus per-root
+  geometry unions; filed as a note, not built.
+- **dep**: `parley = "0.14"` as a direct dependency (pre-authorized by
+  206's spec): naming `Affinity`, `Cursor`, `Selection` host-side. It
+  unifies with the lockfile's existing 0.14.0 copy — nothing new
+  compiles into the binary's dependency set beyond what blitz already
+  pulls.

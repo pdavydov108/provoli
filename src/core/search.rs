@@ -1,9 +1,11 @@
-//! Searching PDF document text.
+//! Searching document text — a PDF's extracted text or a book's laid-out
+//! chapter text.
 
 use pdf_oxide::geometry::Rect;
 use pdf_oxide::search::{SearchOptions, SearchResult, TextSearcher};
 
 use super::open::Document;
+use super::pages::{PAGE_HEIGHT_CSS, TextHit};
 
 /// A single search match: the page it was found on and its bounding box.
 pub struct Match {
@@ -14,6 +16,43 @@ pub struct Match {
     /// match straddles a span boundary (task 105) — in PDF coordinates
     /// (points, page origin at bottom-left).
     pub rect: Rect,
+}
+
+/// A book's search match (task 206): the spine chapter (`unit`) and page
+/// slice it was found on, and the match's box — CSS px in the page
+/// slice's frame, origin bottom-left: the frame [`Match::rect`] uses and
+/// the highlight overlay maps, so a book's match rides the PDF's overlay
+/// path unchanged.
+#[derive(Debug, Clone)]
+pub struct BookMatch {
+    /// 0-based index of the spine chapter the match was found on.
+    pub unit: usize,
+    /// 0-based index of the chapter's page slice the match was found on.
+    pub page: usize,
+    /// Bounding box of the matched text itself — CSS px, origin
+    /// bottom-left within the `PAGE_WIDTH_CSS x PAGE_HEIGHT_CSS` slice.
+    pub rect: Rect,
+}
+
+impl BookMatch {
+    /// Maps a chapter's worker hits into the book's overlay frame (task
+    /// 206): the hits' boxes are CSS px within the page slice with the
+    /// origin top-left — the slice frame's own — so the y flip is the
+    /// one into the bottom-left frame the overlay maps.
+    pub fn from_hits(unit: usize, hits: Vec<TextHit>) -> Vec<BookMatch> {
+        hits.into_iter()
+            .map(|hit| BookMatch {
+                unit,
+                page: hit.page,
+                rect: Rect {
+                    x: hit.rect.x,
+                    y: PAGE_HEIGHT_CSS as f32 - (hit.rect.y + hit.rect.height),
+                    width: hit.rect.width,
+                    height: hit.rect.height,
+                },
+            })
+            .collect()
+    }
 }
 
 /// Error searching document text.
@@ -345,5 +384,32 @@ mod tests {
             source.downcast_ref::<pdf_oxide::error::Error>().is_some(),
             "source is the wrapped pdf_oxide error"
         );
+    }
+
+    /// Task 206: the converter flips the worker's slice-local top-left
+    /// box into the bottom-left page frame the overlay maps — the y
+    /// becomes the slice height less the box's bottom edge, and the
+    /// chapter and page ride through unchanged.
+    #[test]
+    fn from_hits_flips_into_the_bottom_left_frame() {
+        let hits = BookMatch::from_hits(
+            2,
+            vec![TextHit {
+                page: 1,
+                rect: crate::core::pages::TextRect {
+                    x: 10.0,
+                    y: 100.0,
+                    width: 40.0,
+                    height: 20.0,
+                },
+            }],
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].unit, 2);
+        assert_eq!(hits[0].page, 1);
+        assert_eq!(hits[0].rect.x, 10.0);
+        assert_eq!(hits[0].rect.width, 40.0);
+        assert_eq!(hits[0].rect.height, 20.0);
+        assert_eq!(hits[0].rect.y, PAGE_HEIGHT_CSS as f32 - 120.0);
     }
 }

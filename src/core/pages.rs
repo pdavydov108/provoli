@@ -37,13 +37,16 @@ use std::sync::{
 
 use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{DocumentConfig, LocalName, Node, Point, local_name, util::Color};
+use blitz_dom::{
+    DocumentConfig, LocalName, Node, Point, local_name, node::TextLayout, util::Color,
+};
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
 use blitz_traits::{
     net::{Bytes, NetHandler, NetProvider, Request},
     shell::{ColorScheme, Viewport},
 };
+use parley::{Affinity, Cursor, Selection};
 use peniko::{
     Fill,
     kurbo::{Affine, Rect},
@@ -162,6 +165,12 @@ impl std::error::Error for PageError {
 /// bound through its worker feeder — the blitz documents themselves, not
 /// being `Send`, never cross threads.
 pub trait PageSource: Send + Sync {
+    /// This source as [`Any`][std::any::Any] (task 206): the seam stays
+    /// format-agnostic — the app downcasts to a book's concrete source
+    /// for the book-only jobs (the text search). A downcast to a source
+    /// the app does not hold fails cleanly.
+    fn as_any(&self) -> &dyn std::any::Any;
+
     /// How many units the document has: PDF pages, EPUB chapters. Cheap
     /// by design — a PDF's page count, an EPUB's spine walk — so a
     /// viewer can size its scroll range before touching anything costly.
@@ -215,6 +224,10 @@ impl PdfPageSource {
 }
 
 impl PageSource for PdfPageSource {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn unit_count(&self) -> Result<usize, PageError> {
         Ok(self.doc.page_count()?)
     }
@@ -268,6 +281,21 @@ enum Job {
         scale: f32,
         /// Where the image goes.
         reply: Sender<Result<PageImage, PageError>>,
+    },
+    /// Search chapter `unit`'s text for `query` (task 206), resolved at
+    /// `scale` — the app's render scale, so the search and the renders
+    /// share the worker's resolved-document cache.
+    Search {
+        /// The chapter to search.
+        unit: usize,
+        /// The literal query.
+        query: String,
+        /// Whether matching distinguishes case.
+        case_sensitive: bool,
+        /// The device-pixel multiplier to resolve at.
+        scale: f32,
+        /// Where the hits go.
+        reply: Sender<Result<Vec<TextHit>, PageError>>,
     },
 }
 
@@ -339,6 +367,10 @@ fn await_reply<T>(answer: Receiver<Result<T, PageError>>) -> Result<T, PageError
 }
 
 impl PageSource for BlitzPageSource {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn unit_count(&self) -> Result<usize, PageError> {
         Ok(self.units)
     }
@@ -363,6 +395,63 @@ impl PageSource for BlitzPageSource {
             .map_err(|_| worker_gone())?;
         await_reply(answer)
     }
+}
+
+impl BlitzPageSource {
+    /// Searches chapter `unit`'s text for the literal `query` (task
+    /// 206): the worker matches it over each inline root's laid-out
+    /// text and returns the matches' boxes in CSS px, one [`TextHit`]
+    /// per match. `scale` is the scale to resolve the chapter at — the
+    /// app passes its render scale, so the search and the page renders
+    /// share the worker's resolved-document cache and never thrash each
+    /// other's documents. An empty query matches nothing.
+    pub fn search_chapter(
+        &self,
+        unit: usize,
+        query: &str,
+        case_sensitive: bool,
+        scale: f32,
+    ) -> Result<Vec<TextHit>, PageError> {
+        let (reply, answer) = channel();
+        self.tx
+            .send(Job::Search {
+                unit,
+                query: query.to_string(),
+                case_sensitive,
+                scale,
+                reply,
+            })
+            .map_err(|_| worker_gone())?;
+        await_reply(answer)
+    }
+}
+
+/// One search hit's box (task 206), in CSS px within the chapter's page
+/// slice: the slice frame's own coordinates — `PAGE_WIDTH_CSS x
+/// PAGE_HEIGHT_CSS`, origin top-left, the frame a rendered slice fills.
+/// Plain fields and `f32`s: owned data across the worker channel, no
+/// PDF type rides it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextRect {
+    /// The box's left edge.
+    pub x: f32,
+    /// The box's top edge.
+    pub y: f32,
+    /// The box's width.
+    pub width: f32,
+    /// The box's height.
+    pub height: f32,
+}
+
+/// One text search hit (task 206): a match's box within the chapter's
+/// page slice — the slice the match's top falls in, so a hit's `page`
+/// names the slot the highlight draws on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextHit {
+    /// The 0-based page slice within the chapter.
+    pub page: usize,
+    /// The match's box, in the slice's CSS-px frame.
+    pub rect: TextRect,
 }
 
 /// One chapter's resolved blitz document, at the scale its viewport was
@@ -483,6 +572,212 @@ impl WorkerState {
         let slice_end = next_top.unwrap_or(content_height);
         Ok(paint_page(&mut resolved.doc, top, slice_end - top, scale))
     }
+
+    /// Searches chapter `unit`'s laid-out text for the literal `query`
+    /// (task 206): resolves the chapter at `scale` if it is not cached
+    /// there — the same cache the renders use, so a search and a render
+    /// never thrash each other's documents — matches the query over
+    /// every inline root's text, and returns the hits' boxes in CSS px
+    /// within their page slices. An empty query matches nothing.
+    fn search_chapter(
+        &mut self,
+        unit: usize,
+        query: &str,
+        case_sensitive: bool,
+        scale: f32,
+    ) -> Result<Vec<TextHit>, PageError> {
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.check_unit(unit)?;
+        let fresh = self
+            .resolved
+            .get(&unit)
+            .is_some_and(|resolved| resolved.scale == scale);
+        if !fresh {
+            // A scale change rebuilds the document; the offsets ride
+            // along with the resolve, the render's shape.
+            let (offsets, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
+            self.offsets.insert(unit, offsets);
+            self.resolved.insert(unit, ResolvedDoc { scale, doc });
+        }
+        let Some(offsets) = self.offsets.get(&unit) else {
+            // The resolve above records the offsets with the document,
+            // so this cannot happen; the fallback pins the invariant
+            // rather than panicking.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            });
+        };
+        let Some(resolved) = self.resolved.get(&unit) else {
+            // Same invariant as the offsets above.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            });
+        };
+        let mut hits = Vec::new();
+        collect_text_hits(
+            &resolved.doc,
+            resolved.doc.root_element(),
+            query,
+            case_sensitive,
+            offsets,
+            scale,
+            &mut hits,
+        );
+        Ok(hits)
+    }
+}
+
+/// Walks the chapter's DOM collecting the search hits (task 206): every
+/// inline root's laid-out text is matched — the collapsed text the
+/// layout's geometry is indexed by — and each match's selection geometry
+/// is mapped back to a CSS-px box in its page slice. Text and
+/// non-inline nodes contribute nothing of their own; the walk is
+/// [`collect_block_tops`]'s shape over the same tree.
+fn collect_text_hits(
+    doc: &HtmlDocument,
+    node: &Node,
+    query: &str,
+    case_sensitive: bool,
+    offsets: &[f64],
+    scale: f32,
+    hits: &mut Vec<TextHit>,
+) {
+    if node.flags.is_inline_root()
+        && let Some(text_layout) = node
+            .element_data()
+            .and_then(|el| el.inline_layout_data.as_ref())
+    {
+        collect_node_hits(
+            node,
+            text_layout,
+            query,
+            case_sensitive,
+            offsets,
+            scale,
+            hits,
+        );
+    }
+    for &child_id in &node.children {
+        if let Some(child) = doc.get_node(child_id) {
+            collect_text_hits(doc, child, query, case_sensitive, offsets, scale, hits);
+        }
+    }
+}
+
+/// One inline root's hits (task 206): the literal `query`'s byte ranges
+/// in the root's laid-out text, each range's selection geometry mapped
+/// to the match's own box — the union of the geometry's per-line rects —
+/// in CSS px within its page slice.
+fn collect_node_hits(
+    node: &Node,
+    text_layout: &TextLayout,
+    query: &str,
+    case_sensitive: bool,
+    offsets: &[f64],
+    scale: f32,
+    hits: &mut Vec<TextHit>,
+) {
+    let scale = f64::from(scale);
+    for (start, end) in query_ranges(&text_layout.text, query, case_sensitive) {
+        // The match's boxes: parley's selection geometry over the byte
+        // range — the same API blitz-paint draws its own text selection
+        // with — in the layout's device-px space, one rect per line the
+        // match touches.
+        let anchor = Cursor::from_byte_index(&text_layout.layout, start, Affinity::Downstream);
+        let focus = Cursor::from_byte_index(&text_layout.layout, end, Affinity::Downstream);
+        let selection = Selection::new(anchor, focus);
+        let mut union: Option<(f64, f64, f64, f64)> = None;
+        selection.geometry_with(&text_layout.layout, |bounds, _| {
+            union = Some(match union {
+                Some((x0, y0, x1, y1)) => (
+                    x0.min(bounds.x0),
+                    y0.min(bounds.y0),
+                    x1.max(bounds.x1),
+                    y1.max(bounds.y1),
+                ),
+                None => (bounds.x0, bounds.y0, bounds.x1, bounds.y1),
+            });
+        });
+        let Some((x0, y0, x1, y1)) = union else {
+            // A collapsed selection (the range landed inside one cluster)
+            // has no geometry: nothing to highlight.
+            continue;
+        };
+        // The box in document CSS px — blitz-paint's mapping inverted:
+        // the geometry is relative to the inline root's content-box
+        // origin at the layout's scale, and the origin is the node's
+        // absolute position plus its border+padding inset and the
+        // subpixel offset, the line boxes sitting `block_offset` below
+        // the content box's top.
+        let inset = node.final_layout().padding + node.final_layout().border;
+        let origin = node.absolute_position(0.0, 0.0);
+        let x = f64::from(origin.x)
+            + f64::from(inset.left)
+            + f64::from(text_layout.content_box_subpixel_offset.x)
+            + x0 / scale;
+        let y = f64::from(origin.y)
+            + f64::from(inset.top)
+            + f64::from(text_layout.content_box_subpixel_offset.y)
+            + f64::from(text_layout.block_offset)
+            + y0 / scale;
+        // The page slice the match's top falls in, and the box in the
+        // slice's own frame.
+        let page = offsets.partition_point(|&top| top <= y).saturating_sub(1);
+        hits.push(TextHit {
+            page,
+            rect: TextRect {
+                x: x as f32,
+                y: (y - offsets[page]) as f32,
+                width: ((x1 - x0) / scale) as f32,
+                height: ((y1 - y0) / scale) as f32,
+            },
+        });
+    }
+}
+
+/// The byte ranges of the literal `query` in `text` (task 206): the
+/// exact matches when the search is case-sensitive, else the matches
+/// over the lowercased forms with each range's indices mapped back to
+/// `text` — the layout's text is what `Cursor::from_byte_index`
+/// consumes, so the ranges must index it, and a char's lowercase
+/// expansion can differ in length from the char itself.
+fn query_ranges(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    if case_sensitive {
+        return text
+            .match_indices(query)
+            .map(|(start, _)| (start, start + query.len()))
+            .collect();
+    }
+    let folded = text.to_lowercase();
+    let query = query.to_lowercase();
+    // Each original char's position in the folded text, so a folded
+    // range maps back to the original's byte indices.
+    let mut origins: Vec<(usize, usize)> = Vec::with_capacity(text.chars().count());
+    let mut folded_len = 0;
+    for (original, ch) in text.char_indices() {
+        origins.push((folded_len, original));
+        for lower in ch.to_lowercase() {
+            folded_len += lower.len_utf8();
+        }
+    }
+    origins.push((folded_len, text.len()));
+    let map_back = |folded_idx: usize| {
+        let entry = origins.partition_point(|&(folded, _)| folded <= folded_idx);
+        origins[entry.saturating_sub(1)].1
+    };
+    folded
+        .match_indices(&query)
+        .map(|(start, _)| (map_back(start), map_back(start + query.len())))
+        .collect()
 }
 
 /// Paints one page of a resolved document: scroll the viewport to the
@@ -543,6 +838,15 @@ fn worker_loop(mut state: WorkerState, rx: Receiver<Job>) {
                 reply,
             } => {
                 let _ = reply.send(state.render_page(unit, page, scale));
+            }
+            Job::Search {
+                unit,
+                query,
+                case_sensitive,
+                scale,
+                reply,
+            } => {
+                let _ = reply.send(state.search_chapter(unit, &query, case_sensitive, scale));
             }
         }
     }
@@ -868,6 +1172,43 @@ mod tests {
         let count = source.unit_count().expect("unit count");
         assert!(count >= 1);
         assert_eq!(count, book.chapters().len());
+    }
+
+    #[test]
+    fn blitz_source_searches_a_chapter_text() {
+        // Task 206: a chapter's search returns the matches' boxes in
+        // CSS px within the page slice's frame — one hit per match,
+        // inside the 800×1131 slice, and case sensitivity holds.
+        let source = BlitzPageSource::open(&fixture("book.epub")).expect("book opens");
+        let hits = source
+            .search_chapter(0, "stormy", false, 1.0)
+            .expect("chapter searches");
+        assert_eq!(hits.len(), 1, "one \"stormy\" in chapter 1");
+        let hit = &hits[0];
+        assert_eq!(hit.page, 0);
+        assert!(hit.rect.x > 0.0, "the match sits past the margin");
+        assert!(hit.rect.width > 0.0 && hit.rect.height > 0.0);
+        assert!(hit.rect.x + hit.rect.width <= PAGE_WIDTH_CSS as f32 + 1.0);
+        assert!(hit.rect.y >= 0.0 && hit.rect.y + hit.rect.height <= PAGE_HEIGHT_CSS as f32);
+
+        let case = source
+            .search_chapter(0, "STORMY", true, 1.0)
+            .expect("chapter searches");
+        assert!(
+            case.is_empty(),
+            "case-sensitive search misses the lowercase"
+        );
+        assert!(
+            source
+                .search_chapter(0, "", false, 1.0)
+                .expect("chapter searches")
+                .is_empty(),
+            "an empty query matches nothing"
+        );
+        let insensitive = source
+            .search_chapter(0, "STORMY", false, 1.0)
+            .expect("chapter searches");
+        assert_eq!(insensitive.len(), 1, "case-insensitive search hits");
     }
 
     #[test]

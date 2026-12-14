@@ -1710,3 +1710,38 @@ Closed all four items the 057 review deferred:
 - Disk: the 596 stale 1.4G link-staging copies under
   `target/debug/build/provoli` cleared (185G freed, was 100% full);
   cargo re-staged cleanly. Next: 206.
+
+## 2026-12-14 — task 206: EPUB search like the PDF's (M27)
+- Book search works: the settling tick dispatches one `Job::Search`
+  per chapter on the render worker — literal matching over each inline
+  root's parley-collapsed `TextLayout.text`, boxes from
+  `Selection::geometry_with` mapped back to CSS px slice-local through
+  the paint mapping inverted (absolute position + border/padding inset +
+  subpixel offset + `block_offset`, geometry / scale). Results land as
+  `Message::BookSearched { query, generation, hits }`; the generation
+  stamp drops stale and superseded hits (a query-only check cannot tell
+  a re-dispatched same query apart).
+- ‹/› steps and lands — beyond the lazy run it re-origins with the
+  buffer chapter and force-joins the target's slots (`select_chapter`'s
+  machinery), then renders from the landing; the highlight rides the
+  PDF's overlay path via a per-build run-slot mapping (`Match`-shaped,
+  y-flipped into the bottom-left frame). A zoom keeps the CSS-px boxes.
+- `PageSource::as_any` is a required trait method (a default body can't
+  coerce generic `Self` to `&dyn Any`; `where Self` breaks dyn
+  compatibility — checked against rustc 1.100). `parley = "0.14"` is a
+  direct dep, logged in decisions.md with the layout-text-matching
+  decision and its per-inline-root scope.
+- Review round 1: CHANGES_REQUIRED, 2 blocking — the generation counter
+  restarted on every open (stale in-flight hits duplicated a reopened
+  book's search) and `set_case_sensitive_book` was untested. Fixed with
+  the counter preserved across the resets + two pins (the reopen pin
+  red-first: 2 vs 1 before the fix); round 2 PASS. Post-approval, the
+  reviewer-prescribed one-liner landed: `book_dispatches` preserved
+  across `load`'s reset too (the PDF path that ran before
+  `set_document`'s preservation).
+- Visual check: highlight sits exactly on "stormy" in the rendered
+  book page, "1 of 1 results" counter; a no-search baseline dump is
+  identical but for the overlay (the dumps' dark band above the page is
+  the book view's pre-existing boot layout, noted not filed). Gate
+  green: 472 lib + 82 ui. Left for later: cross-inline-root queries
+  don't match (decisions.md); slice-break highlight overflow.

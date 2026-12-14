@@ -74,7 +74,11 @@ const PENDING_PAGE_TEXT_COLOR: cosmic::iced::Color =
 )]
 pub fn main_view<'a, M: 'a + Clone>(
     pages: &'a [PageState],
-    matches: &'a [Match],
+    // The active search's results — a document's or a book's (task
+    // 206), mapped onto the pages the overlay draws them on. The
+    // lifetime is independent of `'a`: the matches are consumed into
+    // the overlays' owned data as the elements are built.
+    matches: &[Match],
     selection: Option<&'a Selection>,
     zoom: f32,
     search: &'a SearchState,
@@ -232,7 +236,7 @@ fn empty_hint<'a, M: 'a>() -> Container<'a, M, cosmic::Theme, cosmic::Renderer> 
 /// reserves its space without one.
 fn page_element<'a, M: 'a>(
     page: &'a PageState,
-    matches: &'a [Match],
+    matches: &[Match],
     selection: Option<&'a Selection>,
     index: usize,
     zoom: f32,

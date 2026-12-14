@@ -83,6 +83,16 @@ pub enum Message {
     SearchCaseToggled {
         case_sensitive: bool,
     },
+    /// One chapter of the open book's search landed (task 206): the
+    /// worker's hits for `query`, mapped to the book's overlay frame.
+    /// The query and the dispatch's generation ride along so a result
+    /// that lands after the field moved on — or after a newer dispatch
+    /// superseded it — drops at the arm.
+    BookSearched {
+        query: String,
+        generation: u64,
+        hits: Vec<core::search::BookMatch>,
+    },
     /// The user pressed the left pane's mode tab for `mode` (task 069).
     LeftModeChanged {
         mode: ui::LeftMode,
@@ -1268,35 +1278,140 @@ fn query_changed(app: &mut ui::App, query: String) -> Task<Message> {
     Task::none()
 }
 
-/// The `SearchSettle` arm (task 168): the field went quiet between
-/// ticks — run the pending query if the state says it is still
-/// pending. The tick is subscribed only while the field is open; the
-/// state's closed-field guard covers a tick in flight across a close.
+/// The `SearchSettle` arm (tasks 168, 206): the field went quiet
+/// between ticks — run the pending query if the state says it is still
+/// pending. A document's search runs inline; a book's is dispatched
+/// here — the state marks the query dispatched — the per-chapter jobs
+/// running on the render worker. The tick is subscribed only while the
+/// field is open; the state's closed-field guard covers a tick in
+/// flight across a close.
 fn search_settled(app: &mut ui::App) -> Task<Message> {
-    app.settle_search();
-    Task::none()
+    if app.settle_search() {
+        book_search(app)
+    } else {
+        Task::none()
+    }
 }
 
 /// The `SearchStep` arm: step through the results, scrolling both
 /// panes to the result.
 fn search_step(app: &mut ui::App, step: ui::SearchStep) -> Task<Message> {
-    match app.on_search_step(step == ui::SearchStep::Next) {
-        // Both panes land on the result's page (the left command is
-        // absent while the left pane shows another mode, task 069);
-        // their confirmation reports request the renders.
-        Some((main_top, left_top)) => scroll_main_and_left(main_top, left_top),
+    let Some((main_top, left_top)) = app.on_search_step(step == ui::SearchStep::Next) else {
         // Nothing to step to: closed, no matches, or unprepared page.
-        None => Task::none(),
+        return Task::none();
+    };
+    // Both panes land on the result's page (the left command is
+    // absent while the left pane shows another mode, task 069);
+    // their confirmation reports request the renders.
+    let scroll = scroll_main_and_left(main_top, left_top);
+    if !app.has_book() {
+        return scroll;
     }
+    // The book's landing (task 206): a re-origin just prepared fresh
+    // slots, so the landed pages render from there — the chapter
+    // click's shape, the pane's first report refining the range.
+    let pages = app.request_rendering(ui::Pane::Main, main_top, None);
+    let render = book_render(app, pages).unwrap_or(Task::none());
+    Task::batch(vec![scroll, render])
 }
 
 /// The `SearchCaseToggled` arm: re-run the open query with the new
 /// case sensitivity.
 fn search_case_toggled(app: &mut ui::App, case_sensitive: bool) -> Task<Message> {
     // The "Aa" toggle re-runs the open query with the new
-    // case sensitivity; no pane is commanded (task 071).
-    app.set_search_case_sensitivity(case_sensitive);
+    // case sensitivity; no pane is commanded (task 071). A book's
+    // search re-dispatches (task 206) — it runs off the UI thread.
+    if app.set_search_case_sensitivity(case_sensitive) {
+        book_search(app)
+    } else {
+        Task::none()
+    }
+}
+
+/// The `BookSearched` arm (task 206): one chapter's hits landed —
+/// appended to the book's matches when the query and the dispatch's
+/// generation are still the dispatched ones; a stale result (the field
+/// moved on, a newer dispatch superseded it, or the search closed)
+/// drops in the state.
+fn book_searched(
+    app: &mut ui::App,
+    query: String,
+    generation: u64,
+    hits: Vec<core::search::BookMatch>,
+) -> Task<Message> {
+    app.on_book_searched(query, generation, hits);
     Task::none()
+}
+
+/// The book's search dispatch (task 206): the per-chapter searches run
+/// as jobs on the book's render worker — the same worker the page
+/// renders run on, at the app's render scale, so the search and the
+/// renders share the worker's resolved-document cache. The dispatch's
+/// query and generation come from the state, which stamped them at the
+/// settle or the case toggle; each chapter's results land as a
+/// [`Message::BookSearched`] carrying both.
+fn book_search(app: &ui::App) -> Task<Message> {
+    let Some((query, generation)) = app.search().book_dispatch() else {
+        // No search is dispatched: the settle or the toggle found
+        // nothing to run.
+        return Task::none();
+    };
+    let query = query.to_string();
+    let case_sensitive = app.search().case_sensitive();
+    let Some((source, scale)) = app.book_render_context() else {
+        // The state says a book is open, so its source is; the
+        // fallback pins the invariant rather than panicking.
+        return Task::none();
+    };
+    book_search_task(source, scale, query, case_sensitive, generation)
+}
+
+/// The per-chapter search stream (task 206): chapters in spine order,
+/// one at a time — the stream is sequential, so the results land in
+/// chapter order and the matches read like the document's. A chapter
+/// that fails to search logs and holds no hits; the search itself is a
+/// book's job, so a source that is not the book's holds nothing to
+/// search.
+fn book_search_task(
+    source: Arc<dyn core::pages::PageSource>,
+    scale: f32,
+    query: String,
+    case_sensitive: bool,
+    generation: u64,
+) -> Task<Message> {
+    let units = match source.unit_count() {
+        Ok(units) => units,
+        Err(e) => {
+            tracing::error!(%e, "failed to count the book's chapters");
+            return Task::none();
+        }
+    };
+    Task::stream(
+        stream::iter(0..units)
+            .then(move |unit| {
+                let source = Arc::clone(&source);
+                // The async block owns its own copy: the outer closure
+                // runs once per chapter, so it only borrows the query.
+                let query = query.clone();
+                async move {
+                    let blitz = source
+                        .as_any()
+                        .downcast_ref::<core::pages::BlitzPageSource>()?;
+                    match blitz.search_chapter(unit, &query, case_sensitive, scale) {
+                        Ok(hits) => Some(Message::BookSearched {
+                            query: query.clone(),
+                            generation,
+                            hits: core::search::BookMatch::from_hits(unit, hits),
+                        }),
+                        Err(e) => {
+                            tracing::error!(unit, %e, "failed to search the chapter");
+                            None
+                        }
+                    }
+                }
+            })
+            .filter_map(|message| async move { message }),
+    )
 }
 
 /// The `Zoom` arm: re-render the viewport at the new scale, keeping
@@ -1957,6 +2072,11 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         Message::SearchSettle => search_settled(app),
         Message::SearchStep { step } => search_step(app, step),
         Message::SearchCaseToggled { case_sensitive } => search_case_toggled(app, case_sensitive),
+        Message::BookSearched {
+            query,
+            generation,
+            hits,
+        } => book_searched(app, query, generation, hits),
         Message::Zoom { change } => zoom(app, change),
         Message::JumpField { text } => jump_field(app, text),
         Message::JumpSubmitted { text } => jump_submitted(app, text),
@@ -2464,6 +2584,18 @@ mod tests {
     fn settle(app: &mut ui::App) {
         let _ = update(app, Message::SearchSettle);
         let _ = update(app, Message::SearchSettle);
+    }
+
+    /// Settle a book's search (task 206): the two settling ticks like
+    /// [`settle`], except the second dispatches the book's async search
+    /// — the per-chapter jobs run on the render worker, and their
+    /// results arrive as messages that land like any other.
+    fn settle_book(app: &mut ui::App) {
+        let _ = update(app, Message::SearchSettle);
+        let task = update(app, Message::SearchSettle);
+        for message in task_messages(task) {
+            let _ = update(app, message);
+        }
     }
 
     fn page_indices_of(messages: &[Message]) -> Vec<usize> {
@@ -4264,6 +4396,261 @@ mod tests {
             rendered_before,
             "the stale image painted no page"
         );
+    }
+
+    /// Task 206: searching a book works like searching a PDF — the
+    /// query settles on the settling tick, the book's search runs as
+    /// per-chapter jobs on the render worker, and the results carry the
+    /// chapter, the page slice, and the match's box (CSS px, the
+    /// bottom-left page frame the highlight overlay maps).
+    #[test]
+    fn update_book_search_finds_matches_with_page_and_rect() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "stormy".to_string(),
+            },
+        );
+        settle_book(&mut app);
+
+        // One hit: chapter 1's "dark and stormy night".
+        assert_eq!(app.search().current_position(), Some((1, 1)));
+        let matches = app.search().book_matches();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].unit, 0);
+        assert_eq!(matches[0].page, 0);
+        // The box is the matched text's own: past the left margin,
+        // inside the page frame, and taller than nothing.
+        let rect = &matches[0].rect;
+        assert!(rect.x > 0.0, "the match starts past the margin: {}", rect.x);
+        assert!(rect.width > 0.0 && rect.height > 0.0);
+        assert!(
+            rect.x + rect.width <= crate::core::pages::PAGE_WIDTH_CSS as f32 + 1.0,
+            "the match fits the page width"
+        );
+        assert!(
+            rect.y >= 0.0 && rect.y + rect.height <= crate::core::pages::PAGE_HEIGHT_CSS as f32,
+            "the box sits inside the page frame: {:?}",
+            rect
+        );
+    }
+
+    /// Task 206: ‹/› steps through a book's matches and the scroll
+    /// follows — landing beyond the lazy run re-origins it around the
+    /// target (the chapter-click machinery), and the landed chapter's
+    /// pages render from there.
+    #[test]
+    fn update_book_search_step_walks_matches_and_follows_the_scroll() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "The".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        // Two hits: "The second paragraph" (chapter 1) and "The story
+        // continues here." (chapter 2).
+        assert_eq!(app.search().current_position(), Some((1, 2)));
+
+        // The initial run holds chapter 1 only — stepping to the second
+        // match re-origins the run around chapter 2 and lands on its
+        // first slot.
+        let task = update(
+            &mut app,
+            Message::SearchStep {
+                step: ui::SearchStep::Next,
+            },
+        );
+        assert_eq!(app.book_chapter(), 1);
+        let slot = app
+            .book_run()
+            .iter()
+            .position(|&(unit, page)| unit == 1 && page == 0)
+            .expect("the run holds the landing");
+        assert_eq!(app.current_page(), slot);
+        let rendered: Vec<(usize, usize)> = task_messages(task)
+            .iter()
+            .filter_map(|message| match message {
+                Message::BookPageRendered { unit, page, .. } => Some((*unit, *page)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            rendered.contains(&(1, 0)),
+            "the landed chapter's first page renders: {rendered:?}"
+        );
+
+        // Stepping back lands on chapter 1's first slot — inside the
+        // (now longer) run, no re-origin.
+        let _task = update(
+            &mut app,
+            Message::SearchStep {
+                step: ui::SearchStep::Previous,
+            },
+        );
+        assert_eq!(app.book_chapter(), 0);
+        assert_eq!(app.current_page(), 0);
+    }
+
+    /// Task 206: a scale change leaves no stale highlight — the book's
+    /// match boxes are CSS px (the overlay maps them by the zoom at draw
+    /// time), so a zoom keeps the matches and their boxes intact, and
+    /// the overlay's mapping still lands them inside the resized slot.
+    #[test]
+    fn update_book_search_survives_a_zoom_change() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "stormy".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        let snapshot = |app: &ui::App| {
+            app.search()
+                .book_matches()
+                .iter()
+                .map(|m| {
+                    (
+                        (m.unit, m.page),
+                        (m.rect.x, m.rect.y, m.rect.width, m.rect.height),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = snapshot(&app);
+        assert_eq!(before.len(), 1);
+
+        let _task = update(
+            &mut app,
+            Message::Zoom {
+                change: ui::Zoom::In,
+            },
+        );
+
+        // The same matches, the same boxes — CSS px are scale-invariant.
+        assert_eq!(snapshot(&app), before);
+        // The overlay's mapping still lands: the match maps onto the
+        // run's slot, and its box fits the resized page.
+        let mapped = app.book_search_matches();
+        assert_eq!(mapped.len(), 1, "the match still maps onto a slot");
+        let (width, _) = crate::core::pages::page_size(app.zoom());
+        let right = (mapped[0].rect.x + mapped[0].rect.width) * app.zoom();
+        assert!(
+            right <= width as f32 + 1.0,
+            "the highlight fits the resized slot: {right} vs {width}"
+        );
+    }
+
+    /// Task 206, review round 1: the dispatch generation must not
+    /// restart when a book opens — a search still in flight when the
+    /// book opens carries the old state's stamp, and a counter that
+    /// resets with the search state would let those results match the
+    /// new book's fresh dispatch and duplicate its hits.
+    #[test]
+    fn update_book_search_generation_survives_a_reopen() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "stormy".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        assert_eq!(app.search().current_position(), Some((1, 1)));
+
+        // Reopen the book and search the same query: the new dispatch
+        // must not reuse the first's stamp.
+        let path = fixture_path("book.epub");
+        let book = Arc::new(crate::core::epub::open_book(&path).expect("fixture opens"));
+        let source =
+            Arc::new(crate::core::pages::BlitzPageSource::open(&path).expect("fixture opens"));
+        app.load_book(book, &path, source);
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "stormy".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        assert_eq!(app.search().current_position(), Some((1, 1)));
+
+        // The first search's in-flight results — stamped with the first
+        // dispatch's generation — drop against the new one's.
+        let _task = update(
+            &mut app,
+            Message::BookSearched {
+                query: "stormy".to_string(),
+                generation: 1,
+                hits: vec![crate::core::search::BookMatch {
+                    unit: 0,
+                    page: 0,
+                    rect: pdf_oxide::geometry::Rect::new(0.0, 0.0, 1.0, 1.0),
+                }],
+            },
+        );
+        assert_eq!(
+            app.search().book_matches().len(),
+            1,
+            "the stale result dropped"
+        );
+    }
+
+    /// Task 206, review round 1: the "Aa" toggle re-dispatches a
+    /// book's search — the re-dispatch's results replace the list
+    /// rather than append to it, and a result carrying a superseded
+    /// generation drops (the stale-check branch the toggle exercises).
+    #[test]
+    fn update_book_search_case_toggle_redispatches_without_duplicates() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "stormy".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        assert_eq!(app.search().current_position(), Some((1, 1)));
+
+        // The toggle re-dispatches: the new run's results replace the
+        // old list, not append to it.
+        let task = update(
+            &mut app,
+            Message::SearchCaseToggled {
+                case_sensitive: false,
+            },
+        );
+        for message in task_messages(task) {
+            let _task = update(&mut app, message);
+        }
+        assert_eq!(
+            app.search().book_matches().len(),
+            1,
+            "the re-dispatch replaced the results"
+        );
+
+        // A result carrying the superseded generation drops.
+        let _task = update(
+            &mut app,
+            Message::BookSearched {
+                query: "stormy".to_string(),
+                generation: 1,
+                hits: vec![crate::core::search::BookMatch {
+                    unit: 0,
+                    page: 0,
+                    rect: pdf_oxide::geometry::Rect::new(0.0, 0.0, 1.0, 1.0),
+                }],
+            },
+        );
+        assert_eq!(app.search().book_matches().len(), 1);
     }
 
     #[test]
