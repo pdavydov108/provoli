@@ -627,13 +627,23 @@ fn user_bookmark_list<'a, M: 'a + Clone>(
         .spacing(bookmark_spacing())
 }
 
-/// The Bookmarks mode's display order (task 070): the entries' indices
-/// in `bookmarks` sorted by page. The sort is stable, so bookmarks of
-/// the same page keep their insertion order — and each index stays the
-/// storage file's, so a row's × maps straight onto the file.
+/// The Bookmarks mode's display order (tasks 070, 196): the entries'
+/// indices in `bookmarks` sorted by (chapter, page) — a book's rows
+/// group by their chapter, the stable anchor, and order by the
+/// chapter-local page within it. A document's entries carry no
+/// chapter and keep the page order. The sort is stable, so equal keys
+/// keep their insertion order — and each index stays the storage
+/// file's, so a row's × maps straight onto the file.
 fn user_bookmark_order(bookmarks: &[crate::core::user_bookmarks::UserBookmark]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..bookmarks.len()).collect();
-    order.sort_by_key(|&index| bookmarks[index].page);
+    // A chapter-less entry sorts last: the two kinds never mix in one
+    // file, and the key only has to keep each kind coherent.
+    order.sort_by_key(|&index| {
+        (
+            bookmarks[index].chapter.unwrap_or(usize::MAX),
+            bookmarks[index].page,
+        )
+    });
     order
 }
 
@@ -1195,6 +1205,18 @@ mod tests {
         }
     }
 
+    fn chapter_bookmark(
+        title: &str,
+        page: usize,
+        chapter: usize,
+    ) -> crate::core::user_bookmarks::UserBookmark {
+        crate::core::user_bookmarks::UserBookmark {
+            title: title.into(),
+            page,
+            chapter: Some(chapter),
+        }
+    }
+
     #[test]
     fn left_view_in_bookmarks_mode_without_bookmarks() {
         // The empty state: the add button and the hint (task 070).
@@ -1273,6 +1295,22 @@ mod tests {
             user_bookmark("Page 1: second", 0),
         ];
         assert_eq!(user_bookmark_order(&bookmarks), [0, 2, 1]);
+    }
+
+    #[test]
+    fn user_bookmark_order_sorts_book_entries_by_chapter_then_page() {
+        // Task 196: a book's rows order by (chapter, page) — the
+        // chapter is the stable anchor, so a chapter-2 bookmark never
+        // sorts above a chapter-1 one whatever the local pages say.
+        // A document's entries carry no chapter and keep the page
+        // order above; the mixed list pins both kinds in one sort.
+        let bookmarks = [
+            chapter_bookmark("Chapter 2", 0, 1),
+            chapter_bookmark("Chapter 1, deep", 2, 0),
+            chapter_bookmark("Chapter 1, top", 0, 0),
+            user_bookmark("Page 2", 1),
+        ];
+        assert_eq!(user_bookmark_order(&bookmarks), [2, 1, 0, 3]);
     }
 
     #[test]

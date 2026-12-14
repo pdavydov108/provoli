@@ -1445,13 +1445,16 @@ fn bookmark_added(app: &mut ui::App) -> Task<Message> {
     };
     if let Some(path) = path {
         // The store is keyed by the canonical path (task 096); the raw
-        // open path only drives the display.
+        // open path only drives the display. The title rides through
+        // (task 196): the state's — the document's "Page {n}" or the
+        // book's chapter name — not the core's fallback, so a reload
+        // keeps the name the row shows.
         let key = document_key(&path);
         core::user_bookmarks::add(
             &store_file("bookmarks", core::user_bookmarks::default_file()),
             &key,
             app.document_fingerprint(),
-            None,
+            Some(&bookmark.title),
             bookmark.page,
             bookmark.chapter,
         );
@@ -4438,6 +4441,63 @@ mod tests {
         );
     }
 
+    /// Task 196: a book's bookmark is named by its chapter — the TOC's
+    /// label — not the chapter-local "Page N" every chapter's top
+    /// shared. The chapter stays the recorded anchor beside it.
+    #[test]
+    fn book_bookmarks_are_named_by_their_chapter() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // The book opens on chapter 1: the bookmark names it.
+        let bookmark = app.add_bookmark().expect("a page to bookmark");
+        assert_eq!(bookmark.title, "Chapter 1");
+        assert_eq!(bookmark.chapter, Some(0));
+        assert_eq!(bookmark.page, 0);
+        // Chapter 2: named by its own chapter, not "Page 1" again.
+        let _task = update(&mut app, Message::ChapterClicked { chapter: 1 });
+        let bookmark = app.add_bookmark().expect("a page to bookmark");
+        assert_eq!(bookmark.title, "Chapter 2");
+        assert_eq!(bookmark.chapter, Some(1));
+        assert_eq!(bookmark.page, 0);
+    }
+
+    /// Task 196: a page is a rendering product — the seam paginates at
+    /// a fixed CSS viewport, but a blitz build or a font change can
+    /// shift a chapter's count, leaving a recorded page past the
+    /// drifted count. Such a bookmark's click lands on the chapter's
+    /// top instead of the silent no-op the drift used to hit.
+    #[test]
+    fn book_bookmark_with_a_drifted_page_lands_on_the_chapter_top() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // Extend the run into chapter 2, so the re-origin has a span
+        // to drop (the task-194 pin above).
+        let tops = app.page_tops(ui::Pane::Main);
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[tops.len() - 1],
+                viewport_height: 4000.0,
+            },
+        );
+        let chapter_2_pages = app.book_run().len() - tops.len();
+        // A page past the chapter's count — the drift.
+        let landing = app
+            .on_book_bookmark_click(1, chapter_2_pages + 5)
+            .expect("the click lands on the chapter's top");
+        assert_eq!(
+            app.book_run().first(),
+            Some(&(1, 0)),
+            "the run re-origins to the chapter"
+        );
+        assert_eq!(app.current_page(), 0, "the pane lands on the chapter's top");
+        let tops = app.page_tops(ui::Pane::Main);
+        assert_eq!(
+            landing,
+            (ui::Pane::Main, tops[0]),
+            "the command targets the chapter's first page"
+        );
+    }
+
     #[test]
     fn update_file_chosen_opens_an_epub_over_a_pdf() -> Result<(), core::open::OpenError> {
         // A book opened over a PDF (task 179): the picker's `.epub`
@@ -5286,6 +5346,34 @@ mod tests {
         assert_eq!(app.user_bookmarks()[0].title, "Page 1");
 
         core::user_bookmarks::clear(&file, &ka);
+    }
+
+    #[test]
+    fn update_bookmark_added_persists_the_chapter_name() {
+        // Task 196: the add arm persists the title the state gave —
+        // the chapter's name — so a reload keeps it instead of the
+        // core's "Page {n}" fallback. Like the other bookmark tests
+        // it serializes on `BOOKMARK_STORE_LOCK`, owns a fixture key,
+        // and leaves the file empty again.
+        let _guard = BOOKMARK_STORE_LOCK
+            .lock()
+            .expect("the bookmark store lock is not poisoned");
+        let path = fixture_path("book.epub");
+        let key = document_key(&path);
+        let file = store_file("bookmarks", core::user_bookmarks::default_file());
+        core::user_bookmarks::clear(&file, &key);
+
+        let (mut app, _task) = boot_with(&path);
+        let _task = update(&mut app, Message::BookmarkAdded);
+        assert_eq!(app.user_bookmarks().len(), 1);
+        assert_eq!(app.user_bookmarks()[0].title, "Chapter 1");
+        let stored = core::user_bookmarks::load(&file)
+            .get(key.to_str().expect("the path is UTF-8"))
+            .cloned()
+            .expect("the file holds the entry");
+        assert_eq!(stored, app.user_bookmarks());
+
+        core::user_bookmarks::clear(&file, &key);
     }
 
     // `cfg(unix)`: the test builds a symlink, and `std::os::unix::fs`

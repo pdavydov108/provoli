@@ -48,6 +48,38 @@ impl Book {
     pub fn chapters(&self) -> &[Chapter] {
         &self.chapters
     }
+
+    /// The display name of `chapter` (an index into [`Book::
+    /// chapters`], task 196): the first table-of-contents label
+    /// pointing at it, in book order, else the chapter's `<title>`,
+    /// else "Chapter {n}" numbered from one by spine index. An empty
+    /// label names nothing and is passed over; an out-of-range index
+    /// falls to the numbered name.
+    pub fn chapter_name(&self, chapter: usize) -> String {
+        if let Some(label) = self.toc_label_for(chapter) {
+            return label.to_owned();
+        }
+        if let Some(title) = self.chapters.get(chapter).and_then(Chapter::title) {
+            return (*title).to_owned();
+        }
+        format!("Chapter {}", chapter + 1)
+    }
+
+    /// The label of the first TOC entry — depth-first, in book order —
+    /// pointing at `chapter` with a non-empty label. `None` when no
+    /// entry does.
+    fn toc_label_for(&self, chapter: usize) -> Option<&str> {
+        fn find(nodes: &[TocNode], chapter: usize) -> Option<&str> {
+            nodes.iter().find_map(|node| {
+                if node.chapter() == Some(chapter) && !node.label().is_empty() {
+                    Some(node.label())
+                } else {
+                    find(node.children(), chapter)
+                }
+            })
+        }
+        find(&self.toc, chapter)
+    }
 }
 
 /// The book's descriptive metadata — the OPF's dc fields.
@@ -640,6 +672,73 @@ mod tests {
                 .text()
                 .contains("It was a dark and stormy night.")
         );
+    }
+
+    #[test]
+    fn chapter_name_is_the_toc_label_pointing_at_the_chapter() {
+        // Task 196: the fixture's TOC labels name its chapters — the
+        // display name is the first label pointing at the chapter.
+        let book = open_book(&fixture("book.epub")).expect("fixture opens");
+        assert_eq!(book.chapter_name(0), "Chapter 1");
+        assert_eq!(book.chapter_name(1), "Chapter 2");
+    }
+
+    #[test]
+    fn chapter_name_falls_back_to_the_title_then_the_spine_number() {
+        // Task 196's chain, built directly — the fixtures do not
+        // carry a chapter the TOC skips or one without a `<title>`:
+        // the label wins where it points (even nested, in book
+        // order), an empty label names nothing, then the chapter's
+        // `<title>`, then "Chapter {n}" by 1-based spine index —
+        // out of range included.
+        let book = Book {
+            metadata: Metadata {
+                title: String::new(),
+                authors: Vec::new(),
+                language: None,
+                publisher: None,
+            },
+            toc: vec![TocNode {
+                label: "Part One".to_string(),
+                chapter: None,
+                children: vec![
+                    TocNode {
+                        label: String::new(),
+                        chapter: Some(0),
+                        children: Vec::new(),
+                    },
+                    TocNode {
+                        label: "Inner".to_string(),
+                        chapter: Some(0),
+                        children: Vec::new(),
+                    },
+                ],
+            }],
+            chapters: vec![
+                Chapter {
+                    title: Some("The Title".to_string()),
+                    text: String::new(),
+                },
+                Chapter {
+                    title: None,
+                    text: String::new(),
+                },
+                Chapter {
+                    title: Some("Another Title".to_string()),
+                    text: String::new(),
+                },
+            ],
+        };
+        // The empty label points at chapter 0 but names nothing: the
+        // nested "Inner" does — over the chapter's own `<title>`.
+        assert_eq!(book.chapter_name(0), "Inner");
+        // Chapter 1: no TOC entry points at it and no `<title>` —
+        // the spine number names it; chapter 2 has a `<title>` and
+        // no TOC entry — the title names it.
+        assert_eq!(book.chapter_name(1), "Chapter 2");
+        assert_eq!(book.chapter_name(2), "Another Title");
+        // Out of range falls to the numbered name.
+        assert_eq!(book.chapter_name(9), "Chapter 10");
     }
 
     #[test]

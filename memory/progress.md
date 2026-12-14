@@ -1410,3 +1410,33 @@ Closed all four items the 057 review deferred:
   commit.
 - Gate green: 441 lib + 80 ui; fmt + clippy clean. Version 0.9.28 →
   0.9.29 via `just task-done`.
+
+## 2026-12-14 — task 196: EPUB bookmarks are named by their chapter
+- A book's bookmark is named by its chapter: new
+  `Book::chapter_name` (src/core/epub.rs) — the first TOC label
+  pointing at the chapter (depth-first, book order; an empty label
+  names nothing), else the chapter's `<title>`, else "Chapter {n}" by
+  1-based spine index. `add_bookmark` titles the book branch with it
+  (the document branch keeps "Page {n}"), and `bookmark_added`
+  persists the state's title (`Some(&bookmark.title)`) instead of the
+  core's fallback, so a reload keeps the name.
+- A drifted page lands somewhere: `on_book_bookmark_click` clamps a
+  page past the chapter's (possibly shifted) count to the chapter's
+  first page instead of the silent no-op — the page number is a
+  rendering product (owner, 2026-12-14), the chapter index the stable
+  anchor. Book rows order by (chapter, page): `user_bookmark_order`'s
+  key gains the chapter (chapter-less entries keep the page order).
+- Pins red first: the two `chapter_name` core tests (the fallback one
+  red on its first run with the `<title>` on the wrong chapter — the
+  test data, not the code), `book_bookmarks_are_named_by_their_chapter`,
+  `update_bookmark_added_persists_the_chapter_name`,
+  `book_bookmark_with_a_drifted_page_lands_on_the_chapter_top`,
+  `user_bookmark_order_sorts_book_entries_by_chapter_then_page`.
+- Visual check (headless dump, temporary test removed before the
+  commit): `/tmp/provoli-196-visual-34464-bookmarks-tiny-skia.png` —
+  "Chapter 1" above the later-added "Chapter 2", each with its "p. 1"
+  and ×.
+- Follow-up candidate noted in the task: the book's open paths never
+  call `load_user_bookmarks`, so a book's persisted bookmarks are not
+  restored on open (pre-existing since 194).
+- Gate green: 447 lib + 80 ui; fmt + clippy clean.

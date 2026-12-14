@@ -1850,8 +1850,9 @@ impl App {
     }
 
     /// Record the current page as the document's new user bookmark
-    /// (task 070): the 0-based current page with the default title
-    /// "Page {n}" (1-based). Appends, mirroring
+    /// (task 070): the 0-based current page. A document's bookmark
+    /// takes the default title "Page {n}" (1-based); a book's takes
+    /// its chapter's display name (task 196). Appends, mirroring
     /// `core::user_bookmarks::add`, so state and file keep the same
     /// order. `None` while no document is loaded — there is no page to
     /// bookmark.
@@ -1859,7 +1860,9 @@ impl App {
     /// A book's run records the chapter too (task 194): the stored page
     /// is the chapter's local page — the numbering the row displays —
     /// and `chapter` names the chapter it belongs to, so the bookmark
-    /// survives the run's origin moving.
+    /// survives the run's origin moving. The chapter is the stable
+    /// anchor — the page number is a rendering product that can drift
+    /// across builds (task 196) — so the chapter's name leads.
     pub fn add_bookmark(&mut self) -> Option<crate::core::user_bookmarks::UserBookmark> {
         if self.pages.is_empty() {
             return None;
@@ -1867,13 +1870,20 @@ impl App {
         let bookmark = match self.book_run.get(self.current_page).copied() {
             // A book's page (task 194): the chapter's local page, with
             // the chapter recorded beside it.
-            Some((unit, page)) => crate::core::user_bookmarks::UserBookmark {
-                // The default title is the 1-based local page number,
-                // as the core's titleless `add` names it.
-                title: format!("Page {}", page + 1),
-                page,
-                chapter: Some(unit),
-            },
+            Some((unit, page)) => {
+                // The default title is the chapter's display name
+                // (task 196): the TOC's label, else the chapter's
+                // `<title>`, else its spine number.
+                let title = self.book.as_ref().map_or_else(
+                    || format!("Page {}", page + 1),
+                    |book| book.chapter_name(unit),
+                );
+                crate::core::user_bookmarks::UserBookmark {
+                    title,
+                    page,
+                    chapter: Some(unit),
+                }
+            }
             // A document's page: the bare 0-based slot index.
             None => {
                 let page = self.current_page;
@@ -1896,7 +1906,12 @@ impl App {
     /// the page's top, remembering it like any slot click. The caller
     /// commands the pane and renders from there, as `chapter_clicked`
     /// does. `None` while no book is open, the chapter is out of range,
-    /// or the page will not resolve.
+    /// or the chapter has no pages to land on.
+    ///
+    /// A page past the chapter's count lands on the chapter's top
+    /// (task 196): the page number is a rendering product — a blitz
+    /// build or a font change can shift a chapter's count — so the
+    /// drifted page falls back to the top instead of doing nothing.
     pub fn on_book_bookmark_click(&mut self, chapter: usize, page: usize) -> Option<(Pane, f32)> {
         let chapter_count = self.book.as_ref()?.chapters().len();
         if chapter >= chapter_count {
@@ -1908,9 +1923,9 @@ impl App {
         self.select_chapter(chapter);
         let source = self.book_source.as_ref()?;
         let count = source.unit_pages(chapter).ok()?;
-        if page >= count {
-            return None;
-        }
+        // The drift (task 196): past the chapter's (possibly shifted)
+        // count, the click lands on the chapter's first page.
+        let page = if page < count { page } else { 0 };
         // The re-origin run holds the chapter from its first slot, so
         // the page's slot is the local page itself; the scan is the
         // belt-and-braces that the run really holds it.
