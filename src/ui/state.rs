@@ -1289,10 +1289,15 @@ impl App {
         if head == 0 || self.book_run_head_stalled {
             // The spine began at the book's first chapter: the column
             // has no head above it — the structural stop, however
-            // close the viewport is.
+            // close the viewport is. Latched like the tail's spine-out
+            // (task 200), so the field's doc holds on every stop.
+            self.book_run_head_stalled = true;
             return None;
         }
-        let source = self.book_source.clone()?;
+        // Borrowed, not cloned: the ask is the only thing the seam
+        // gives, and the loop's mutations touch the run's fields, not
+        // the source's (task 200).
+        let source = self.book_source.as_ref()?;
         // One slot's share of the content height: the page plus the
         // spacing below it (`pane_geometry` stacks them so).
         let pitch = crate::core::pages::page_size(self.zoom).1 as f32 + PAGE_SPACING as f32;
@@ -1337,7 +1342,10 @@ impl App {
             self.requested_pages = requested.into_iter().map(|index| index + count).collect();
             delta += count as f32 * pitch;
             if prev == 0 {
-                // The spine began: chapter 0 is the column's top.
+                // The spine began: chapter 0 is the column's top —
+                // the structural stop, latched like the tail's
+                // spine-out (task 200).
+                self.book_run_head_stalled = true;
                 break;
             }
             prev -= 1;
@@ -1446,7 +1454,11 @@ impl App {
                 // prepare: the buffer's pages stay below the landing,
                 // the materialized span the click asked for.
                 if buffer != chapter {
-                    let source = self.book_source.clone()?;
+                    // Borrowed, not cloned: the count is the only
+                    // thing the seam gives, and the borrow ends with
+                    // the ask — the append below takes `&mut self`
+                    // (task 200).
+                    let source = self.book_source.as_ref()?;
                     let count = match source.unit_pages(chapter) {
                         Ok(count) => count,
                         Err(e) => {
@@ -6303,6 +6315,42 @@ mod tests {
             app.book_run(),
             &[(0, 0), (1, 0), (2, 0)],
             "the head stalls at the first chapter"
+        );
+    }
+
+    /// Task 200: the head's structural stop latches the stall, the
+    /// head's counterpart of the tail's spine-out latch — the field's
+    /// doc holds on both stops. Two ways the column's top is the
+    /// book's first chapter: grown to it (the prepend reaches chapter
+    /// 0) and prepared at it (the origin is chapter 0, no head above
+    /// from the start). Either way the latch says so.
+    #[test]
+    fn the_heads_structural_stop_latches_the_stall() {
+        // Grown to it: the run [chapter 1, chapter 2], the report near
+        // the top prepends chapter 0 — the column's top is the book's
+        // first chapter from there on.
+        let mut app = book_fixture_app("book3.epub");
+        assert!(app.select_chapter(2).is_some());
+        let tops = app.page_tops(Pane::Main);
+        app.on_scrolled(Pane::Main, tops[1], 2000.0);
+        assert_eq!(
+            app.book_run(),
+            &[(0, 0), (1, 0), (2, 0)],
+            "the prepend reached chapter 0"
+        );
+        assert!(
+            app.book_run_head_stalled,
+            "the structural stop latches the head"
+        );
+
+        // Prepared at it: the origin is chapter 0 — no head above from
+        // the start; the first report near the top asks nothing, and
+        // the latch says so.
+        let mut app = book_fixture_app("book3.epub");
+        app.on_scrolled(Pane::Main, 0.0, 2000.0);
+        assert!(
+            app.book_run_head_stalled,
+            "the prepared-at stop latches the head too"
         );
     }
 

@@ -1576,3 +1576,22 @@ Closed all four items the 057 review deferred:
   home, the banner's wrapping, the notice's redundant "failed to open
   document:" wrapper) — filed as a chore task.
 - Gate green: 462 lib + 81 ui; fmt + clippy clean.
+
+## 2026-12-14 — task 200: the head stall latches on both stops (M26)
+- Task 197's review NITs: `book_run_head_stalled`'s doc claimed the
+  head stalls at the book's first chapter or on a failed paginate, but
+  only the failure latched — the structural stops (the entry guard at
+  a chapter-0 head, the in-loop break after prepending chapter 0)
+  returned unlatched, asymmetric with the tail's spine-out. Both now
+  set the flag; the doc tells the truth on both stops.
+- The two `book_source.clone()?`s (`extend_book_run_head`,
+  `select_chapter`) became scoped `as_ref()?` with one-line
+  why-comments — disjoint-field borrows across the loop in the first,
+  the borrow ending with the ask in the second; `prepare_book_pages`'s
+  clone stays with its why-comment.
+- Red-first pin: `the_heads_structural_stop_latches_the_stall` (grown
+  to it, prepared at it); the existing head-stall pins pass unchanged.
+- Review round 1: APPROVE, 0 blocking, 1 nit — the new test's doc
+  overclaimed "asks nothing more"; trimmed the clause in close-out
+  (comment-only, in this task's own pin doc; no chore filed).
+- Gate green: 463 lib + 81 ui; fmt + clippy clean.
