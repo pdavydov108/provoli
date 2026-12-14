@@ -1684,3 +1684,29 @@ Closed all four items the 057 review deferred:
 - Gate green: 465 lib + 82 ui; fmt + clippy clean. Next: 205 — the
   blitz text-positions investigation (decides 206 search and 207
   selection).
+
+## 2026-12-14 — task 205: blitz text positions investigated (M27)
+- The investigation behind the owner's EPUB search + selection asks:
+  text positions **are** reachable from the pinned blitz stack
+  (=0.3.0-beta.7) — inline roots carry the shaped text in their
+  `TextLayout` (parley 0.14), per-run/glyph boxes and the range→rects
+  machinery (`Selection::geometry`, the document's drag-select state
+  machine) are all pub; **no patch, no fork**. The paint-chunk stream
+  was the tempting alternative and is rejected (no NodeId).
+- Coordinates: two spaces, one constant factor — taffy boxes are CSS
+  px, parley positions are device px at the scale baked in at layout
+  build; `page_x = root_css_x × scale + parley_x` etc. Provoli resolves
+  at the paint scale and rebuilds on change, so it never desyncs.
+- Filed from the findings: **206** (search like the PDF: worker
+  positions job + `Match`-shaped results + highlight/‹/› stepping) and
+  **207** (selection: blitz's state machine + overlay reusing 206's
+  seam + quote for books); 207 depends on 206. Decision recorded in
+  decisions.md. Whitespace caveat for both: `Chapter::text()` collapses,
+  DOM text nodes don't — matches in DOM text, mapped back.
+- Review round 1: APPROVE, 0 blocking, 4 nits — all resolved in place;
+  nit 1's proposed "fix" (CSS px) was checked against the sources and
+  found backwards, so the prose now names both coordinate spaces
+  instead. Gate green: 465 lib + 82 ui (no code changes).
+- Disk: the 596 stale 1.4G link-staging copies under
+  `target/debug/build/provoli` cleared (185G freed, was 100% full);
+  cargo re-staged cleanly. Next: 206.

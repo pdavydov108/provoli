@@ -343,3 +343,48 @@
   the first count resolve per chapter is synchronous (a hitch at each
   boundary; prefetch is a possible follow-up), and the PageStep hotkeys
   become chapter-local for books through the shared numbering accessors.
+
+## Text positions for EPUBs come from the parley layout, unpatched (task 205, M27, 2026-12-14)
+- **what**: the investigation behind the owner's two EPUB asks
+  (2026-12-14: search like the PDF's; drag-selection) settled whether
+  the blitz pipeline can yield text boxes in page coordinates. It can:
+  the shaped text of every inline root lives in its `TextLayout`'s
+  parley layout (`ElementData::inline_layout_data`, pub), per-run and
+  per-glyph positions are reachable through parley 0.14's pub API, and
+  the range→rects machinery the UI needs already exists twice over —
+  parley's `Selection::geometry` (byte range → per-line bounding boxes,
+  what blitz-paint itself uses for selection highlights) and the
+  document's pub hit-testing/selection state machine (`hit`,
+  `find_text_position`, `extend_text_selection_to_point`,
+  `get_text_selection_ranges`). No blitz patch, no fork: the only
+  `pub(crate)` items are conveniences with pub workarounds; naming
+  parley types host-side needs `parley = "0.14"` as a direct dep, which
+  unifies with the lockfile's existing copy.
+- **coordinates**: two spaces, one constant factor — taffy element
+  boxes are CSS px; parley positions (glyph runs, `Selection::geometry`
+  rects) are device px at the scale baked in at layout build (blitz
+  resolves styles with the viewport's scale; `inline_fragment_boxes`
+  divides by `scale` to return CSS px, while paint translates the
+  root's CSS position by `× scale` and draws parley geometry directly
+  under it). So `page_x = root_css_x × scale + parley_x` and
+  `page_y = root_css_y × scale + parley_y − page_top × scale` — exact,
+  and invertible for hit-testing. Provoli resolves each chapter at
+  exactly the scale it paints and rebuilds on scale change, so the
+  baked-in scale never desyncs. CSS ancestor transforms would need
+  affine handling — provoli's chapters carry none.
+- **rejected alternative**: blitz-paint's command stream (recordable
+  via `anyrender::Scene`) carries glyph positions but loses NodeId —
+  fills are flattened `BezPath`s — so chunks cannot map back to DOM
+  nodes or text ranges without heuristics. Reading the layout tree is
+  strictly better.
+- **consequences**: extraction runs on the render worker (blitz docs
+  are not `Send`) as a new job returning owned data, the shape 184
+  already established; the worker's cached resolved documents and
+  per-chapter page offsets are the inputs. The whitespace caveat for
+  both follow-ups: `Chapter::text()` collapses whitespace, DOM text
+  nodes don't — matches and selections are defined in DOM text and
+  mapped back, never the reverse. Filed from these findings: 206
+  (search: positions job + `Match`-shaped results + highlight/stepping
+  mirroring the PDF path) and 207 (selection: the state machine +
+  highlight overlay + quote for books), the latter depending on the
+  former's seam.
