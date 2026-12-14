@@ -814,13 +814,15 @@ fn open_book_halves(
 fn fail_open(app: &mut ui::App, path: &Path, e: &impl std::fmt::Display) {
     tracing::error!(%e, "failed to open document");
     // The open errors' `Display` carries its own wrapper — "failed to
-    // open document:" (src/core/open.rs) — which the log line above
-    // already says; the banner names the path and the reason, not the
-    // wrapper twice (task 201). A reason without the wrapper reads
-    // through untouched.
+    // open document:" for a PDF's (src/core/open.rs), "failed to open
+    // EPUB:" for a book's (src/core/epub.rs) — which the log line
+    // above already says; the banner names the path and the reason,
+    // not the wrapper twice (task 201, task 202). A reason without a
+    // wrapper reads through untouched.
     let text = e.to_string();
     let reason = text
         .strip_prefix("failed to open document: ")
+        .or_else(|| text.strip_prefix("failed to open EPUB: "))
         .unwrap_or(text.as_str());
     app.report_open_failure(format!("Could not open {}: {reason}", path.display()));
 }
@@ -5364,6 +5366,10 @@ mod tests {
             failure.contains(&path.display().to_string()),
             "the message names the path: {failure}"
         );
+        assert!(
+            !failure.contains("failed to open EPUB"),
+            "the notice does not repeat the error's wrapper (task 202): {failure}"
+        );
         assert_eq!(app.window_title(), "sample.pdf — Provoli");
         let _ = std::fs::remove_file(&path);
     }
@@ -5384,6 +5390,10 @@ mod tests {
         assert!(
             failure.contains(&path.display().to_string()),
             "the message names the path: {failure}"
+        );
+        assert!(
+            !failure.contains("failed to open EPUB"),
+            "the notice does not repeat the error's wrapper (task 202): {failure}"
         );
     }
 

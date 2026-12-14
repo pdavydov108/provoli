@@ -1616,3 +1616,23 @@ Closed all four items the 057 review deferred:
   overclaim (trimmed in close-out), the missing progress entry (this
   one), and the EPUB wrapper's redundancy (filed as task 202).
 - Gate green: 463 lib + 81 ui; fmt + clippy clean.
+
+## 2026-12-14 — task 202: the open-failure notice reads cleanly for EPUBs too (M27)
+- The polish chain's last link (188 → 201 → 202). EPUB open failures
+  still read "Could not open x.epub: failed to open EPUB: …" —
+  `fail_open`'s strip now names "failed to open EPUB: " too (chained
+  with `.or_else`), so the banner reads "Could not open {path}:
+  {reason}" for both formats; wrapper-less reasons read through.
+  `EpubError`'s Display stays — the log line keeps the full error
+  (the task scopes the log's truth out of change).
+- Red first: both corrupt-EPUB pins gained
+  `!failure.contains("failed to open EPUB")` — strictly broader than
+  the strip's prefix, and rbook contains no "failed to open" anywhere,
+  so the assertion cannot false-negative against the fix.
+- Visual check (headless dump): `/tmp/provoli-202-banner-tiny-skia.png`
+  — the banner without the wrapper, iced's default wrapping over two
+  lines, the still-open document below; the temporary dump test
+  removed.
+- Review round 1: APPROVE, 0 blocking, 1 nit — the missing progress
+  entry (this one).
+- Gate green: 463 lib + 81 ui; fmt + clippy clean. Backlog empty.
