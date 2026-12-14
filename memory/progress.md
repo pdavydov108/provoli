@@ -1502,3 +1502,34 @@ Closed all four items the 057 review deferred:
   the growth paths want `as_ref()` or a why-comment) — filed as a
   chore.
 - Gate green: 453 lib + 80 ui; fmt + clippy clean.
+
+## 2026-12-14 — task 198: a book's bookmarks come back on open (M26)
+- The owner's report (2026-12-14): a book's bookmarks do not come back
+  on open — the add arm persists them (194, 196), but the book's open
+  paths never read them back, so after a restart the Bookmarks pane is
+  empty.
+- `book_stores` (src/app.rs) replaces `record_book_recent`: it records
+  the recent open and loads the book's bookmark list with the
+  canonical key and the book's fingerprint (the chapter count standing
+  in for the page count), mirroring the PDF path's calls; `load_book`
+  and `open_book_chosen` call it. The book open also sets the state's
+  `document_fingerprint` to the book's own — before, a book open left
+  it `None`, or a previous document's stale one.
+- Pins red first: `a_book_boots_with_its_stored_bookmarks_loaded`
+  (add, re-boot, the row stands), `a_book_chosen_restores_its_stored_
+  bookmarks` (the picker's reopen), `a_book_open_sets_its_own_document_
+  fingerprint` (a fresh boot carries it; a PDF→epub swap replaces the
+  document's).
+- Isolation the wiring exposed: a book's boot now reads the shared
+  bookmark store, so `update_book_bookmark_records_the_chapter_and_
+  returns_to_it` — which clicks the list by index — took the
+  `BOOKMARK_STORE_LOCK` and the book's key like the cluster around it
+  (it writes nothing, so there is no file left to clean). The
+  order-dependent flake the wiring caused is gone; three consecutive
+  lib runs green.
+- Visual check (headless dump, temporary test removed before the
+  commit): `/tmp/provoli-198-session1-main-tiny-skia.png` and
+  `/tmp/provoli-198-after-reopen-main-tiny-skia.png` — the reopened
+  book's Bookmarks pane shows the restored "Chapter 1" row.
+- Review round 1: APPROVE, 0 blocking, 0 nits.
+- Gate green: 456 lib + 80 ui; fmt + clippy clean.

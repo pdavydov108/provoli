@@ -1022,13 +1022,17 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
     }
 }
 
-/// Records a book open in the recent-files list (task 022): keyed by
-/// the book's canonical path (task 096), like the PDF path's, and
+/// The book's store handling, shared by the picker's and the boot's
+/// book paths (task 182): records the open in the recent-files list
+/// (task 022) and loads the book's user bookmarks (task 198), keyed
+/// by the book's canonical path (task 096), like the PDF path's, and
 /// identified by the book's content fingerprint (tasks 155, 156) —
 /// the chapter count stands in for the page count the fingerprint was
-/// built around. Shared by the picker's and the boot's book paths
-/// (task 182).
-fn record_book_recent(app: &mut ui::App, path: &Path, book: &core::epub::Book) {
+/// built around. The bookmarks load is the book path's counterpart
+/// of the document path's (task 070): the Bookmarks mode lists them,
+/// and its add and × persist here — and it sets the state's
+/// `document_fingerprint`, the identity the add arm's writes carry.
+fn book_stores(app: &mut ui::App, path: &Path, book: &core::epub::Book) {
     let key = document_key(path);
     let fingerprint = core::fingerprint::fingerprint(path, book.chapters().len());
     app.record_recent(
@@ -1036,16 +1040,20 @@ fn record_book_recent(app: &mut ui::App, path: &Path, book: &core::epub::Book) {
         &key,
         fingerprint.as_deref(),
     );
+    app.load_user_bookmarks(
+        &store_file("bookmarks", core::user_bookmarks::default_file()),
+        &key,
+        fingerprint.as_deref(),
+    );
 }
 
 /// The picker's EPUB (tasks 179, 185): [`open_chosen`]'s book path —
-/// load the book, record the open in the recents like the PDF path
-/// does, render the first chapter's pages, and command both panes to
-/// the top. The stale-offset reasoning is `open_chosen`'s; the left
-/// command targets the Chapters scrollable, the one a book opens in.
-/// There are no user bookmarks to load — the book's navigation is its
-/// chapters, and the Chapters mode lists them. An open error logs and
-/// leaves the current document untouched, like the PDF path's.
+/// load the book, take its store handling like the PDF path's
+/// (recents and bookmarks, task 198), render the first chapter's
+/// pages, and command both panes to the top. The stale-offset
+/// reasoning is `open_chosen`'s; the left command targets the
+/// Chapters scrollable, the one a book opens in. An open error logs
+/// and leaves the current document untouched, like the PDF path's.
 fn open_book_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
     let Some((book, source)) = open_book_halves(&path) else {
         return Task::none();
@@ -1054,7 +1062,7 @@ fn open_book_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
     // also records the outgoing file's layout under its path and
     // restores this book's stored layout (task 063).
     app.load_book(Arc::clone(&book), &path, source);
-    record_book_recent(app, &path, &book);
+    book_stores(app, &path, &book);
     // The book's pages (task 185): render the chapter's top, and both
     // panes to the top — the main pane on the book's first chapter,
     // the left pane on the top of the Chapters list.
@@ -2136,11 +2144,10 @@ fn load_document(document: Arc<core::open::Document>, path: &Path) -> (ui::App, 
 /// Load the EPUB `book` (opened from `path`) with its render seam
 /// `source` (task 185) into a fresh app: the book seam's counterpart
 /// of [`load_document`] — the same stores loaded around the load, the
-/// recent-files record taken with the book's fingerprint (the chapter
-/// count stands in for the page count), and the first chapter's pages
-/// rendered like a document's first render. No user bookmarks: the
-/// book's navigation is its chapters, and the Chapters mode lists
-/// them.
+/// recents record and the bookmarks load taken with the book's
+/// fingerprint (the chapter count stands in for the page count,
+/// task 198), and the first chapter's pages rendered like a
+/// document's first render.
 fn load_book(
     book: Arc<core::epub::Book>,
     path: &Path,
@@ -2152,7 +2159,7 @@ fn load_book(
     app.load_state(&store_file("state", core::state::default_file()));
     app.load_chat_settings(&store_file("chat", core::chat::default_file()));
     app.load_book(Arc::clone(&book), path, source);
-    record_book_recent(&mut app, path, &book);
+    book_stores(&mut app, path, &book);
     let render = book_first_render(&mut app);
     (app, render)
 }
@@ -4614,7 +4621,21 @@ mod tests {
     /// bookmarked slot itself.
     #[test]
     fn update_book_bookmark_records_the_chapter_and_returns_to_it() {
-        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // A book's boot loads the shared bookmark store (task 198),
+        // and the click below reads the list by index: the test
+        // serializes on `BOOKMARK_STORE_LOCK` and owns the book's key,
+        // so a stored entry cannot take the index from the one it
+        // records. The test writes nothing — the add goes through the
+        // state, not the persisting arm — so there is no file left to
+        // clean.
+        let _guard = BOOKMARK_STORE_LOCK
+            .lock()
+            .expect("the bookmark store lock is not poisoned");
+        let path = fixture_path("book.epub");
+        let key = document_key(&path);
+        let file = store_file("bookmarks", core::user_bookmarks::default_file());
+        core::user_bookmarks::clear(&file, &key);
+        let (mut app, _task) = boot_with(&path);
         let tops = app.page_tops(ui::Pane::Main);
         let n = tops.len();
         let _task = update(
@@ -5607,6 +5628,122 @@ mod tests {
             .cloned()
             .expect("the file holds the entry");
         assert_eq!(stored, app.user_bookmarks());
+
+        core::user_bookmarks::clear(&file, &key);
+    }
+
+    /// Task 198: a book's bookmarks come back on open. The first
+    /// session adds one (the add arm persists, task 196); the second
+    /// session's boot loads the list back — the book's open paths run
+    /// the same bookmarks load the document's do. Like the other
+    /// bookmark tests it serializes on `BOOKMARK_STORE_LOCK`, owns a
+    /// fixture key, and leaves the file empty again.
+    #[test]
+    fn a_book_boots_with_its_stored_bookmarks_loaded() {
+        let _guard = BOOKMARK_STORE_LOCK
+            .lock()
+            .expect("the bookmark store lock is not poisoned");
+        let path = fixture_path("book.epub");
+        let key = document_key(&path);
+        let file = store_file("bookmarks", core::user_bookmarks::default_file());
+        core::user_bookmarks::clear(&file, &key);
+
+        // The first session: the boot opens the book empty, the add
+        // persists one row.
+        let (mut app, _task) = boot_with(&path);
+        assert!(app.user_bookmarks().is_empty());
+        let _task = update(&mut app, Message::BookmarkAdded);
+        assert_eq!(app.user_bookmarks().len(), 1);
+
+        // The second session: the stored row is there at the boot.
+        let (app, _task) = boot_with(&path);
+        assert_eq!(
+            app.user_bookmarks().len(),
+            1,
+            "the stored bookmark loads into the list at the boot"
+        );
+        assert_eq!(app.user_bookmarks()[0].title, "Chapter 1");
+
+        core::user_bookmarks::clear(&file, &key);
+    }
+
+    /// Task 198: the picker path restores too — a book reopened
+    /// through `FileChosen` loads its stored list like a document's
+    /// reopen does (task 070).
+    #[test]
+    fn a_book_chosen_restores_its_stored_bookmarks() {
+        let _guard = BOOKMARK_STORE_LOCK
+            .lock()
+            .expect("the bookmark store lock is not poisoned");
+        let path = fixture_path("book.epub");
+        let key = document_key(&path);
+        let file = store_file("bookmarks", core::user_bookmarks::default_file());
+        core::user_bookmarks::clear(&file, &key);
+
+        let mut app = ui::App::new();
+        let _task = update(&mut app, Message::FileChosen { path: path.clone() });
+        let _task = update(&mut app, Message::BookmarkAdded);
+        assert_eq!(app.user_bookmarks().len(), 1);
+
+        // The reopen through the picker: the stored row comes back.
+        let _task = update(&mut app, Message::FileChosen { path: path.clone() });
+        assert_eq!(
+            app.user_bookmarks().len(),
+            1,
+            "the stored bookmark loads on the picker's reopen"
+        );
+        assert_eq!(app.user_bookmarks()[0].title, "Chapter 1");
+
+        core::user_bookmarks::clear(&file, &key);
+    }
+
+    /// Task 198: the book open leaves the book's fingerprint in the
+    /// state — not `None` (a fresh boot), and not a previous
+    /// document's stale one (a swap) — the identity the bookmark
+    /// store's writes carry (tasks 155, 196).
+    #[test]
+    fn a_book_open_sets_its_own_document_fingerprint() {
+        let _guard = BOOKMARK_STORE_LOCK
+            .lock()
+            .expect("the bookmark store lock is not poisoned");
+        let path = fixture_path("book.epub");
+        let key = document_key(&path);
+        let file = store_file("bookmarks", core::user_bookmarks::default_file());
+        core::user_bookmarks::clear(&file, &key);
+
+        // The book's fingerprint: the chapter count stands in for the
+        // page count (the recents record's identity, task 182).
+        let book = core::epub::open_book(&path).expect("the fixture opens");
+        let expected = core::fingerprint::fingerprint(&path, book.chapters().len())
+            .expect("the fixture fingerprints");
+
+        // A fresh boot carries it, not `None`.
+        let (app, _task) = boot_with(&path);
+        assert_eq!(
+            app.document_fingerprint(),
+            Some(expected.as_str()),
+            "the boot carries the book's fingerprint"
+        );
+
+        // A swap from a document: the book's open replaces the
+        // document's fingerprint, it does not keep it.
+        let mut app = ui::App::new();
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("sample.pdf"),
+            },
+        );
+        assert!(
+            app.document_fingerprint().is_some(),
+            "the document open carries a fingerprint"
+        );
+        let _task = update(&mut app, Message::FileChosen { path: path.clone() });
+        assert_eq!(
+            app.document_fingerprint(),
+            Some(expected.as_str()),
+            "the book open carries the book's fingerprint, not the document's"
+        );
 
         core::user_bookmarks::clear(&file, &key);
     }
