@@ -1,7 +1,8 @@
 //! The chat panel (task 159): ask the open document's LLM for
 //! comments — the session's message history, an input field, send, and
-//! the reply, plus the "include current page" toggle that attaches the
-//! page's extracted text and the settings entry point (task 158's
+//! the reply, plus the include-context toggle that attaches the page's
+//! extracted text — the chapter under the scroll's for a book (task
+//! 204), the label following — and the settings entry point (task 158's
 //! dialog).
 //!
 //! Placement (the task's unsettled decision, kept local): a docked
@@ -50,8 +51,22 @@ const ASSISTANT_CAPTION: &str = "Assistant";
 const PENDING_TEXT: &str = "waiting for the model…";
 /// The error row's prefix (task 159): the seam's message follows.
 const ERROR_PREFIX: &str = "Error: ";
-/// The page-context toggle's label (task 159).
+/// The page-context toggle's label for a document (task 159).
 const INCLUDE_PAGE_LABEL: &str = "include current page";
+/// The same toggle's label while a book is open (task 204): a book's
+/// pages are an emulation of pagination, so what the toggle attaches
+/// is the chapter under the scroll — the label says so.
+const INCLUDE_CHAPTER_LABEL: &str = "include current chapter";
+
+/// The include-page toggle's label for the open file (task 204): the
+/// chapter's for a book, the page's otherwise.
+pub fn include_label(book_open: bool) -> &'static str {
+    if book_open {
+        INCLUDE_CHAPTER_LABEL
+    } else {
+        INCLUDE_PAGE_LABEL
+    }
+}
 /// The input field's placeholder (task 159).
 const INPUT_PLACEHOLDER: &str = "Ask about the document…";
 /// The send button's text (task 159).
@@ -67,8 +82,9 @@ const MARKDOWN_TEXT_SIZE: Pixels = Pixels(14.0);
 const EDITOR_HEIGHT: Pixels = Pixels(5.0 * 14.0 * 1.4 + 10.0);
 
 /// The chat panel (task 159): `state`'s history, the multiline editor
-/// (task 175), the toggle, and the pending/error rows, in the shared
-/// chrome, right-docked over the panes. One closure per interactive
+/// (task 175), the toggle — labelled by [`include_label`] for the open
+/// file (task 204) — and the pending/error rows, in the shared chrome,
+/// right-docked over the panes. One closure per interactive
 /// widget — the same shape [`super::chat_settings::popup`] carries.
 /// `on_send` is `Copy`: the editor's key binding and the Send button
 /// share it, and the binding (stored in the widget, `'a`) owns a copy.
@@ -79,6 +95,7 @@ const EDITOR_HEIGHT: Pixels = Pixels(5.0 * 14.0 * 1.4 + 10.0);
 )]
 pub fn panel<'a, M: 'a + Clone + 'static>(
     state: &'a ChatPanelState,
+    include_label: &'a str,
     on_action: impl Fn(Action) -> M + 'a,
     on_send: impl Fn() -> M + Copy + 'a,
     // `Clone`: the history clones it per row — each row's markdown
@@ -114,7 +131,7 @@ pub fn panel<'a, M: 'a + Clone + 'static>(
     }
     body = body.push(
         Checkbox::new(state.include_page())
-            .label(INCLUDE_PAGE_LABEL)
+            .label(include_label)
             // `move`: the parameter is `'a`-bounded, and moving it in
             // keeps the closure `'a` too — a borrow would outlive the
             // function body.

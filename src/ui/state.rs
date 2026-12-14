@@ -1779,8 +1779,9 @@ impl App {
     }
 
     /// The request for the user's typed turn (task 159): the history
-    /// plus the turn, and — with the toggle on and a document open —
-    /// the current page's extracted text, snapshotted now so the model
+    /// plus the turn, and — with the toggle on and a file open — the
+    /// context text (task 204: the page's for a document, the chapter
+    /// under the scroll's for a book), snapshotted now so the model
     /// comments on what the user is looking at. A blank turn sends
     /// nothing: the return is `None` and no message enters the history.
     pub fn chat_send_request(&mut self) -> Option<crate::core::llm::Request> {
@@ -1796,18 +1797,7 @@ impl App {
             return None;
         }
         let page_text = if self.chat_panel.include_page {
-            match self.document() {
-                Some(document) => {
-                    match crate::core::search::page_text(&document, self.current_page()) {
-                        Ok(text) => Some(text),
-                        Err(e) => {
-                            tracing::warn!(%e, "page text extraction failed; asking without context");
-                            None
-                        }
-                    }
-                }
-                None => None,
-            }
+            self.chat_context_text()
         } else {
             None
         };
@@ -1834,6 +1824,35 @@ impl App {
                 .collect(),
             page_text,
         })
+    }
+
+    /// The context the include-page toggle attaches (task 159; task
+    /// 204 extends it to books): the current page's extracted text for
+    /// a document — through the same path the search uses — and for a
+    /// book, the chapter under the scroll's prose: the run slot at the
+    /// current page names it, falling back to the selected chapter
+    /// while the run holds no slot (unprepared). `None` when neither
+    /// file is open, or a page's text will not extract.
+    fn chat_context_text(&self) -> Option<String> {
+        if let Some(book) = self.book.as_ref() {
+            let unit = self
+                .book_run
+                .get(self.current_page)
+                .map(|&(unit, _)| unit)
+                .unwrap_or(self.book_chapter);
+            return book
+                .chapters()
+                .get(unit)
+                .map(|chapter| chapter.text().to_owned());
+        }
+        let document = self.document()?;
+        match crate::core::search::page_text(&document, self.current_page) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                tracing::warn!(%e, "page text extraction failed; asking without context");
+                None
+            }
+        }
     }
 
     /// The current send generation (task 165): the value the next

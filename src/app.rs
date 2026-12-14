@@ -2117,6 +2117,7 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
     if app.chat_panel().open() {
         body_layers.push(ui::chat::panel(
             app.chat_panel(),
+            ui::chat::include_label(app.has_book()),
             |action| Message::ChatEdit { action },
             || Message::ChatSend,
             |uri| Message::ChatLinkClicked { uri },
@@ -2909,6 +2910,23 @@ mod tests {
         assert!(!app.chat_panel().open());
     }
 
+    /// The toggle's label tells the truth about what it attaches (task
+    /// 204): "include current chapter" while a book is open — the
+    /// page story is an emulation anyway — "include current page"
+    /// otherwise (the empty-app pin above).
+    #[test]
+    fn the_include_label_reads_chapter_for_a_book() {
+        use iced_test::simulator;
+
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let mut ui = simulator(view(&app));
+        assert!(
+            ui.find("include current chapter").is_ok(),
+            "the book's label names the chapter"
+        );
+    }
+
     /// Closing the panel clears nothing (task 159's in-scope list):
     /// the history is the session's, not the panel's — a send's turns
     /// survive the ×, and the reopened panel shows them again.
@@ -3464,6 +3482,27 @@ mod tests {
             "the send carries the current page's text"
         );
         Ok(())
+    }
+
+    /// With the toggle on, the send with a book open attaches the
+    /// chapter under the scroll's prose (task 204) — a book has no PDF
+    /// text layer, and the page story is an emulation, so the chapter
+    /// is the honest unit. At boot the run's slot names the first
+    /// chapter.
+    #[test]
+    fn chat_send_with_the_toggle_on_carries_the_chapter_for_a_book() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        let book = core::epub::open_book(&fixture_path("book.epub")).expect("the fixture opens");
+        let _task = update(&mut app, Message::ChatPanelToggled);
+        let _task = update(&mut app, Message::ChatIncludePageToggled);
+        app.chat_install_draft("what is this?");
+
+        let request = app.chat_send_request().expect("the turn sends");
+        assert_eq!(
+            request.page_text.as_deref(),
+            Some(book.chapters()[0].text()),
+            "the send carries the chapter's prose"
+        );
     }
 
     /// A document switch clears the conversation (task 165): the

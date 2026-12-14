@@ -1659,3 +1659,28 @@ Closed all four items the 057 review deferred:
 - Review round 1: APPROVE, 0 blocking, 5 nits — four comment/pin
   hardenings fixed in close-out, the progress entry (this one).
 - Gate green: 463 lib + 82 ui; fmt + clippy clean. Backlog empty.
+
+## 2026-12-14 — task 204: the chat attaches the current chapter for EPUBs (M27)
+- The owner reported the chat's "include current page" toggle attaches
+  nothing for EPUBs: the send reads the PDF text layer, which a book
+  does not have. Decision (2026-12-14): attach the chapter under the
+  scroll's prose; the label reads "include current chapter" for books
+  (the page story is an emulation anyway).
+- `chat_context_text` (src/ui/state.rs): book open → the run slot's
+  chapter (falling back to the selected chapter); otherwise the
+  document's page text — the PDF path unchanged. `include_label`
+  (src/ui/chat.rs) owns both label strings; `panel` takes the label;
+  the view passes `app.has_book()`.
+- Red first: the send pin (against `core::epub::open_book`'s chapters)
+  and the label pin, both confirmed red; the PDF and empty-app pins
+  pass unchanged.
+- Visual check (headless frame dump):
+  `/tmp/provoli-204-panel-frame-tiny-skia.png` — "include current
+  chapter" renders in full in the docked panel; the temp test removed.
+- Review round 1: APPROVE, 0 blocking, 3 nits — the progress entry
+  (this one); the fallback-leg pins deferred (panic-free by
+  construction, reviewer agreed).
+- Disk hit 100% mid-task; cleared `target/debug/incremental` (6.5G).
+- Gate green: 465 lib + 82 ui; fmt + clippy clean. Next: 205 — the
+  blitz text-positions investigation (decides 206 search and 207
+  selection).
