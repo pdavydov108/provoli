@@ -1595,3 +1595,24 @@ Closed all four items the 057 review deferred:
   overclaimed "asks nothing more"; trimmed the clause in close-out
   (comment-only, in this task's own pin doc; no chore filed).
 - Gate green: 463 lib + 81 ui; fmt + clippy clean.
+
+## 2026-12-14 — task 201: the open-failure notice reads cleanly (M27)
+- Task 188's review NITs. The banner's message no longer repeats the
+  error's wrapper: `fail_open` strips "failed to open document: "
+  from the PDF errors' Display — the log line keeps the full error —
+  so a gone recents entry now reads "Could not open /…/gone.pdf: IO
+  error: No such file or directory (os error 2)". Reasons without
+  the wrapper (the EPUB errors') read through; the strip is a no-op
+  for them. Red first: the gone-path pin's negative assertion.
+- The prefix selector stays inline, its doc now honest about the
+  condition: the only Text-yielding prefix selector in the suite
+  (`book.rs` matches bounds, `jump.rs` a String); a second one would
+  justify hoisting `text_starting_with` into the harness. The
+  wrapping stays at iced's default — no clipping reported.
+- Visual check (headless dump): `/tmp/provoli-201-banner-tiny-skia.png`
+  — the banner without the repeated wrapper; the temporary dump test
+  removed.
+- Review round 1: APPROVE, 0 blocking, 3 nits — the selector doc's
+  overclaim (trimmed in close-out), the missing progress entry (this
+  one), and the EPUB wrapper's redundancy (filed as task 202).
+- Gate green: 463 lib + 81 ui; fmt + clippy clean.

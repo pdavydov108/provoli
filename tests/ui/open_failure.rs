@@ -8,7 +8,12 @@ use provoli::app::{self, Message};
 
 /// A selector for the banner's message: the frame's text candidate
 /// opening with "Could not open" — the notice names the failed open's
-/// path, and the error behind it.
+/// path, and the error behind it. The prefix match stays inline: this
+/// is the only prefix selector that yields a `Text` candidate like
+/// `text_match` — the suite's other prefix matches select bounds
+/// (`book.rs`) or a String (`jump.rs`). A second Text-yielding one
+/// would justify hoisting a `text_starting_with` helper into the
+/// harness, next to `text_match` (task 201's review NIT).
 fn failure_notice<'a>() -> impl Selector<Output = Text> + 'a {
     move |candidate: Candidate<'_>| match candidate {
         Candidate::Text {

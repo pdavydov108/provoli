@@ -813,7 +813,16 @@ fn open_book_halves(
 /// the failed file replaces nothing.
 fn fail_open(app: &mut ui::App, path: &Path, e: &impl std::fmt::Display) {
     tracing::error!(%e, "failed to open document");
-    app.report_open_failure(format!("Could not open {}: {e}", path.display()));
+    // The open errors' `Display` carries its own wrapper — "failed to
+    // open document:" (src/core/open.rs) — which the log line above
+    // already says; the banner names the path and the reason, not the
+    // wrapper twice (task 201). A reason without the wrapper reads
+    // through untouched.
+    let text = e.to_string();
+    let reason = text
+        .strip_prefix("failed to open document: ")
+        .unwrap_or(text.as_str());
+    app.report_open_failure(format!("Could not open {}: {reason}", path.display()));
 }
 
 /// Whether `path` names an EPUB (task 179): the `.epub` extension,
@@ -5300,6 +5309,10 @@ mod tests {
         assert!(
             failure.contains("gone.pdf"),
             "the message names the path: {failure}"
+        );
+        assert!(
+            !failure.contains("failed to open document"),
+            "the notice does not repeat the error's wrapper (task 201): {failure}"
         );
         // The open's shape stays: the loaded document is untouched.
         assert_eq!(app.window_title(), "sample.pdf — Provoli");
