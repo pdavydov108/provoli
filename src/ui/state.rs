@@ -137,6 +137,11 @@ pub struct App {
     /// its fingerprint could not be computed; `load`'s wipe empties
     /// it and every open sets it again.
     document_fingerprint: Option<String>,
+    /// The open-failure banner's message (task 188): the last open
+    /// that failed and why, naming the path — `None` while no open
+    /// has failed. A successful open's wipe (`load`'s and
+    /// `load_book`'s) empties it: the banner speaks of the last open.
+    open_failure: Option<String>,
     /// The user bookmark being renamed (task 094): its row's index in
     /// `user_bookmarks` (the storage file's order), while `None` no row
     /// is in edit mode. `load`'s wipe empties it with the rest.
@@ -986,6 +991,7 @@ impl App {
             bookmarks: Vec::new(),
             user_bookmarks: Vec::new(),
             document_fingerprint: None,
+            open_failure: None,
             editing_bookmark: None,
             bookmark_draft: String::new(),
             recents: Vec::new(),
@@ -2297,6 +2303,27 @@ impl App {
     /// bookmark store's writes; `None` while none is known.
     pub fn document_fingerprint(&self) -> Option<&str> {
         self.document_fingerprint.as_deref()
+    }
+
+    /// The open-failure banner's message (task 188): the last open
+    /// that failed and why, naming the path, or `None` while no open
+    /// has failed.
+    pub fn open_failure(&self) -> Option<&str> {
+        self.open_failure.as_deref()
+    }
+
+    /// Raises the open-failure banner with `message` (task 188): a
+    /// failed open's report — the path and the error. A successful
+    /// open's wipe retires it.
+    pub fn report_open_failure(&mut self, message: String) {
+        self.open_failure = Some(message);
+    }
+
+    /// Dismisses the open-failure banner (task 188): the × beside the
+    /// message. The app stays as it is — the notice was the feedback,
+    /// not a state to repair.
+    pub fn dismiss_open_failure(&mut self) {
+        self.open_failure = None;
     }
 
     /// Load the persisted layout state from `file` (task 063): the window

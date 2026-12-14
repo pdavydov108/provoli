@@ -34,7 +34,7 @@ pub(crate) use state::{
     PAGE_SPACING, PageState, THUMBNAIL_NUMBER_GAP, THUMBNAIL_NUMBER_HEIGHT, THUMBNAIL_SPACING,
     ThumbnailState, parse_jump_page,
 };
-pub use view::panes_row;
+pub use view::{open_failure_banner, panes_row};
 // The five names below are read only by the crate's unit tests (app.rs,
 // main_view's test module), never by production code: a plain
 // `pub(crate) use` warns `unused_imports` in the non-test build, so the

@@ -9,8 +9,9 @@ use std::clone::Clone;
 use std::rc::Rc;
 
 use cosmic::iced::widget::pane_grid;
-use cosmic::iced::widget::{Column, column, container};
+use cosmic::iced::widget::{Column, Row, button, column, container, row, text};
 use cosmic::iced::{Background, Color, Length, Point};
+use cosmic::widget::tooltip;
 
 use super::state::{App, LeftMode, MIN_LEFT_PANE_WIDTH, Pane, Zoom};
 use super::{left_view, main_view};
@@ -273,6 +274,37 @@ const PANE_ROW_SPACING: f32 = 10.0;
 /// (task 098): the theme's `space_xxxs` — the density's smallest gap.
 pub(crate) fn bookmark_spacing() -> f32 {
     cosmic::theme::spacing().space_xxxs as f32
+}
+
+/// The open-failure banner (task 188): the dismissible notice row
+/// over the panes — the failed open's message, naming the path and
+/// the error, with the × that dismisses it. The owner's report of
+/// 2026-12-13: a moved file's recents entry, nothing happening — the
+/// notice is the feedback. Non-modal: the row sits above the body
+/// and never covers the document, and the app stays usable
+/// underneath. `None` — no open has failed — builds the empty row
+/// the body's column carries as a placeholder, so the column's shape
+/// stays stable as the banner appears and goes (like the body's
+/// always-present Stack, task 167): the reading position survives
+/// the notice.
+pub fn open_failure_banner<'a, M: 'a + Clone>(
+    failure: Option<&'a str>,
+    on_dismiss: impl Fn() -> M + 'a,
+) -> Row<'a, M, cosmic::Theme, cosmic::Renderer> {
+    let Some(failure) = failure else {
+        return Row::new();
+    };
+    // The × names itself on hover (task 085); a dismiss is a
+    // complementary action, so it reads neutral (task 086), like the
+    // bookmark rows' remove ×.
+    let dismiss = tooltip(
+        button(text("×"))
+            .on_press(on_dismiss())
+            .class(cosmic::theme::iced::Button::Secondary),
+        text("Dismiss"),
+        cosmic::iced::widget::tooltip::Position::Top,
+    );
+    row![text(failure).width(Length::Fill), dismiss].padding(8)
 }
 
 #[cfg(test)]

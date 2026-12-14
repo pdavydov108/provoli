@@ -24,6 +24,7 @@ mod book;
 mod bookmarks;
 mod jump;
 mod keys;
+mod open_failure;
 mod panes;
 mod render;
 mod search;

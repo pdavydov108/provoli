@@ -1548,3 +1548,31 @@ Closed all four items the 057 review deferred:
 - Review round 1: APPROVE, 0 blocking, 0 nits (the missing progress
   entry was the wrap-up step, appended here).
 - Gate green: 456 lib + 80 ui; fmt + clippy clean.
+
+## 2026-12-14 — task 188: open failures say so in the UI (M27)
+- The owner's report (2026-12-13): clicking a moved file's recents
+  entry did nothing — every failed open only logged. Now every open
+  failure raises a dismissible, non-modal banner over the panes (the
+  owner's pick: a row at the top of the view with an ×, never covering
+  the document): the path and the error, on all five paths — boot PDF,
+  boot EPUB, picker PDF, picker EPUB, recents click. `fail_open`
+  carries the log line plus the notice; a successful open's wipe
+  retires it; the × dismisses it.
+- The banner is `ui::open_failure_banner` (src/ui/view.rs): the
+  message plus a Secondary × with the "Dismiss" tooltip (the 085/086
+  conventions). `view()` wraps the body in an always-present column —
+  the task 167 subtree-stability rule — so the banner's coming and
+  going never rebuilds the panes' scroll state.
+- Tests: six lib pins (gone recents entry, corrupt PDF, corrupt EPUB
+  through the picker, corrupt EPUB at boot, dismiss keeps the app
+  usable, a successful open clears the notice) + the e2e
+  `a_failed_recent_open_shows_a_dismissible_banner`
+  (tests/ui/open_failure.rs). All red first.
+- Visual check (headless dump, screen locked):
+  `/tmp/provoli-188-banner-tiny-skia.png` — the banner over the panes
+  naming the gone path and the IO error, the × at the right, the
+  still-open document below. The temporary dump test was removed.
+- Review round 1: APPROVE, 0 blocking, 3 nits (the prefix selector's
+  home, the banner's wrapping, the notice's redundant "failed to open
+  document:" wrapper) — filed as a chore task.
+- Gate green: 462 lib + 81 ui; fmt + clippy clean.

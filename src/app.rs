@@ -236,6 +236,9 @@ pub enum Message {
     },
     /// The user cancelled the file picker.
     FilePickerCancelled,
+    /// The user pressed the open-failure banner's × (task 188):
+    /// dismisses the notice; the app stays as it is.
+    OpenFailureDismissed,
     /// The window reports its size (task 063): update the stored window
     /// layout; the debounced save persists it.
     WindowResized {
@@ -748,7 +751,8 @@ fn empty_app() -> (ui::App, Task<Message>) {
 }
 
 /// Open the document at `path` and, on success, prepare the app for it.
-/// On open error, log it and leave the app empty but usable. The format
+/// On open error, report it ([`fail_open`]) and leave the app empty but
+/// usable. The format
 /// dispatch (task 179): an `.epub` opens through the book seam
 /// ([`boot_book`]), anything else through the PDF one.
 pub fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
@@ -758,20 +762,25 @@ pub fn boot_with(path: &Path) -> (ui::App, Task<Message>) {
     match core::open::open_document(path) {
         Ok(document) => load_document(Arc::new(document), path),
         Err(e) => {
-            tracing::error!(%e, "failed to open document");
-            empty_app()
+            let (mut app, task) = empty_app();
+            fail_open(&mut app, path, &e);
+            (app, task)
         }
     }
 }
 
 /// Boot with the EPUB at `path` (tasks 179, 185): the book seam's
 /// counterpart of [`boot_with`]'s PDF path — open, load, and record
-/// like [`load_book`]. An open error logs and leaves the app empty but
-/// usable, like the PDF path's.
+/// like [`load_book`]. An open error reports through [`fail_open`] and
+/// leaves the app empty but usable, like the PDF path's.
 fn boot_book(path: &Path) -> (ui::App, Task<Message>) {
     match open_book_halves(path) {
-        Some((book, source)) => load_book(book, path, source),
-        None => empty_app(),
+        Ok((book, source)) => load_book(book, path, source),
+        Err(e) => {
+            let (mut app, task) = empty_app();
+            fail_open(&mut app, path, &e);
+            (app, task)
+        }
     }
 }
 
@@ -780,23 +789,31 @@ fn boot_book(path: &Path) -> (ui::App, Task<Message>) {
 /// and the render seam ([`BlitzPageSource`][1]) for the pages — the
 /// same file opened twice, the text half for reading and the render
 /// half for painting. Either half failing fails the open; the error
-/// logs here and the callers keep their established shapes (an empty
-/// app, or the document that was open).
+/// reports to the caller (task 188), which raises the banner and keeps
+/// its established shape (an empty app, or the document that was
+/// open).
 ///
 /// [1]: crate::core::pages::BlitzPageSource
 fn open_book_halves(
     path: &Path,
-) -> Option<(Arc<core::epub::Book>, Arc<dyn core::pages::PageSource>)> {
+) -> Result<(Arc<core::epub::Book>, Arc<dyn core::pages::PageSource>), core::pages::PageError> {
     let result: Result<_, core::pages::PageError> = core::epub::open_book(path)
         .map_err(core::pages::PageError::from)
         .and_then(|book| core::pages::BlitzPageSource::open(path).map(|source| (book, source)));
     match result {
-        Ok((book, source)) => Some((Arc::new(book), Arc::new(source))),
-        Err(e) => {
-            tracing::error!(%e, "failed to open document");
-            None
-        }
+        Ok((book, source)) => Ok((Arc::new(book), Arc::new(source))),
+        Err(e) => Err(e),
     }
+}
+
+/// Reports a failed open (task 188): the log every failure arm always
+/// emitted, plus the open-failure banner's message — the path and the
+/// error — raised over whatever the app shows. The notice is
+/// dismissible and the app stays usable, like the open's own shape:
+/// the failed file replaces nothing.
+fn fail_open(app: &mut ui::App, path: &Path, e: &impl std::fmt::Display) {
+    tracing::error!(%e, "failed to open document");
+    app.report_open_failure(format!("Could not open {}: {e}", path.display()));
 }
 
 /// Whether `path` names an EPUB (task 179): the `.epub` extension,
@@ -956,8 +973,9 @@ fn new_window_command() -> std::process::Command {
 }
 
 /// Open the file `path` the picker returned, replacing the loaded
-/// document on success; on open error, log it and leave the current
-/// document untouched. The format dispatch (task 179): an `.epub` opens
+/// document on success; on open error, report it ([`fail_open`]) and
+/// leave the current document untouched. The format dispatch (task
+/// 179): an `.epub` opens
 /// through the book seam ([`open_book_chosen`]), anything else through
 /// the PDF one.
 fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
@@ -1016,7 +1034,7 @@ fn open_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
             ])
         }
         Err(e) => {
-            tracing::error!(%e, "failed to open document");
+            fail_open(app, &path, &e);
             Task::none()
         }
     }
@@ -1052,11 +1070,16 @@ fn book_stores(app: &mut ui::App, path: &Path, book: &core::epub::Book) {
 /// (recents and bookmarks, task 198), render the first chapter's
 /// pages, and command both panes to the top. The stale-offset
 /// reasoning is `open_chosen`'s; the left command targets the
-/// Chapters scrollable, the one a book opens in. An open error logs
-/// and leaves the current document untouched, like the PDF path's.
+/// Chapters scrollable, the one a book opens in. An open error reports
+/// through [`fail_open`] and leaves the current document untouched,
+/// like the PDF path's.
 fn open_book_chosen(app: &mut ui::App, path: PathBuf) -> Task<Message> {
-    let Some((book, source)) = open_book_halves(&path) else {
-        return Task::none();
+    let (book, source) = match open_book_halves(&path) {
+        Ok(halves) => halves,
+        Err(e) => {
+            fail_open(app, &path, &e);
+            return Task::none();
+        }
     };
     // Shared: `App` keeps the book for the book view. `load_book`
     // also records the outgoing file's layout under its path and
@@ -1969,6 +1992,10 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             }
         }
         Message::FilePickerCancelled => Task::none(),
+        Message::OpenFailureDismissed => {
+            app.dismiss_open_failure();
+            Task::none()
+        }
         Message::WindowResized { size } => window_resized(app, size),
         Message::WindowMoved { position } => window_moved(app, position),
         Message::WindowOpened { id } => window_opened(id),
@@ -2029,8 +2056,9 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
 /// pages (task 169); the properties popup's backdrop (task 066), the About panel's
 /// backdrop (task 153), and the chat settings dialog's backdrop (task
 /// 158) report their closes;
-/// all other messages come from the background render task or the header
-/// (its menu's [`HeaderAction`]s, its search and jump fields).
+/// all other messages come from the background render task, the header
+/// (its menu's [`HeaderAction`]s, its search and jump fields), or the
+/// open-failure banner's × (task 188).
 pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
     // The panes, then — when the chat panel is open (task 159) — the
     // panel docked over them: an iced `Stack`, so the panel's own
@@ -2086,9 +2114,18 @@ pub fn view(app: &ui::App) -> cosmic::Element<'_, Message> {
         ));
     }
     let body = cosmic::Element::from(cosmic::iced::widget::Stack::with_children(body_layers));
+    // The open-failure banner (task 188): the notice row above the
+    // body — the failed open's path and error, with its ×. The
+    // column is always present, like the body's Stack (task 167):
+    // the banner's coming and going must not rebuild the panes'
+    // subtree — the reading position survives the notice.
+    let content = cosmic::Element::from(cosmic::iced::widget::column![
+        ui::open_failure_banner(app.open_failure(), || Message::OpenFailureDismissed),
+        body,
+    ]);
     ui::chat_settings::popup(
         ui::properties::popup(
-            ui::about::popup(body, app.about_open(), || Message::AboutClosed),
+            ui::about::popup(content, app.about_open(), || Message::AboutClosed),
             app.properties(),
             || Message::PropertiesClosed,
         ),
@@ -5230,6 +5267,161 @@ mod tests {
         assert_eq!(app.window_title(), "sample.pdf — Provoli");
         assert_eq!(app.page_tops(ui::Pane::Main).len(), 2);
         Ok(())
+    }
+
+    /// Task 188: clicking a recents entry whose path is gone shows
+    /// feedback naming the failure — the owner's report of 2026-12-13
+    /// (a moved file's recents entry, nothing happening). The open
+    /// fails the way it always did — the document stays — and the
+    /// banner's message names the gone path.
+    #[test]
+    fn update_recent_opened_with_a_gone_path_reports_the_failure() {
+        let file = std::env::temp_dir().join(format!(
+            "provoli-app-recent-gone-{}.yaml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&file);
+        // The gone path: the open fails the way a moved file's entry
+        // does.
+        let gone = fixture_path("gone.pdf");
+        core::recents::add(&file, &gone, None);
+
+        let (mut app, _task) = boot_with(&fixture_path("sample.pdf"));
+        app.load_recents(&file);
+        let _task = update(&mut app, Message::RecentOpened { index: 0 });
+
+        let failure = app
+            .open_failure()
+            .expect("the gone path's failed open reports");
+        assert!(
+            failure.starts_with("Could not open"),
+            "the message reads as the open's failure: {failure}"
+        );
+        assert!(
+            failure.contains("gone.pdf"),
+            "the message names the path: {failure}"
+        );
+        // The open's shape stays: the loaded document is untouched.
+        assert_eq!(app.window_title(), "sample.pdf — Provoli");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Task 188: a failed open from the picker shows the same feedback
+    /// over the document that stays open — the mislabeled file (task
+    /// 179's `.txt` opened as a document) fails the open and raises
+    /// the banner beside the document that was.
+    #[test]
+    fn update_file_chosen_with_a_corrupt_file_reports_the_failure() {
+        let (mut app, _task) = boot_with(&fixture_path("sample.pdf"));
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("not-a-pdf.txt"),
+            },
+        );
+
+        let failure = app
+            .open_failure()
+            .expect("the corrupt file's failed open reports");
+        assert!(
+            failure.contains("not-a-pdf.txt"),
+            "the message names the path: {failure}"
+        );
+        // The open's shape stays: the document that was open stays.
+        assert_eq!(app.window_title(), "sample.pdf — Provoli");
+    }
+
+    /// Task 188: the book's picker path reports too — a corrupt EPUB
+    /// through `FileChosen` fails like a document's does, and the
+    /// banner names the path.
+    #[test]
+    fn update_file_chosen_with_a_corrupt_epub_reports_the_failure() {
+        let path = std::env::temp_dir().join(format!(
+            "provoli-corrupt-chosen-{}.epub",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"not an epub at all").expect("writes the corrupt fixture");
+        let (mut app, _task) = boot_with(&fixture_path("sample.pdf"));
+        let _task = update(&mut app, Message::FileChosen { path: path.clone() });
+
+        let failure = app
+            .open_failure()
+            .expect("the corrupt EPUB's failed open reports");
+        assert!(
+            failure.contains(&path.display().to_string()),
+            "the message names the path: {failure}"
+        );
+        assert_eq!(app.window_title(), "sample.pdf — Provoli");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Task 188: the boot's failure arms report too — a corrupt EPUB
+    /// at the command line leaves the app empty but usable, and the
+    /// banner names the failure over the empty state.
+    #[test]
+    fn boot_with_a_corrupt_epub_reports_the_failure() {
+        let path =
+            std::env::temp_dir().join(format!("provoli-corrupt-boot-{}.epub", std::process::id()));
+        std::fs::write(&path, b"not an epub at all").expect("writes the corrupt fixture");
+        let (app, _task) = boot_with(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!app.has_book());
+        let failure = app.open_failure().expect("the boot's failed open reports");
+        assert!(
+            failure.contains(&path.display().to_string()),
+            "the message names the path: {failure}"
+        );
+    }
+
+    /// Task 188: the feedback is dismissible and the app stays usable —
+    /// the × clears the banner, and the app goes on opening files.
+    #[test]
+    fn update_open_failure_dismissed_clears_the_banner_and_keeps_the_app_usable() {
+        let (mut app, _task) = boot_with(&fixture_path("sample.pdf"));
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("not-a-pdf.txt"),
+            },
+        );
+        assert!(app.open_failure().is_some());
+
+        let _task = update(&mut app, Message::OpenFailureDismissed);
+        assert_eq!(app.open_failure(), None, "the × clears the banner");
+
+        // The app stays usable: a good file opens over the app the
+        // dismissed banner left.
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("with-info.pdf"),
+            },
+        );
+        assert_eq!(app.window_title(), "with-info.pdf — Provoli");
+    }
+
+    /// Task 188: a successful open clears a reported failure — the
+    /// banner speaks of the last open; a new open that succeeded
+    /// retires the notice.
+    #[test]
+    fn a_successful_open_clears_a_reported_failure() {
+        let (mut app, _task) = boot_with(&fixture_path("sample.pdf"));
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("not-a-pdf.txt"),
+            },
+        );
+        assert!(app.open_failure().is_some());
+
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("with-info.pdf"),
+            },
+        );
+        assert_eq!(app.open_failure(), None, "the good open retires the notice");
     }
 
     #[test]
