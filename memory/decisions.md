@@ -516,3 +516,25 @@ into the next page's text, the reported bug. The rule generalises:
 the slice's bottom is the page's frame — points are classified against
 it before the hit test, and the role (press or drag) decides what a
 margin point resolves to.
+
+## Render-signature pins ride font-independent fixtures (2026-12-15, CI fix)
+
+The two pixel-signature pins in `core::pages` (task 184's provenance, 187's
+re-record) hash a page's exact raster, so they hold only where that raster is
+the same everywhere. Both originals rendered through system fonts — `sample.pdf`'s
+non-embedded Helvetica via pdf_oxide's fontdb fallback, `book.epub`'s
+`font-family: serif` via fontconfig — so the hash encoded the recording
+machine's font set and went red on the CI runner, whose fonts differ; a 0-font
+fontconfig reproduces it with yet another checksum. No single constant matches
+every machine, so the fix makes the *fixture* font-free rather than weakening
+the pin: the PDF pin renders `vector.pdf` (three filled rectangles, no text, no
+fonts — hand-built, Letter-sized) and the EPUB pin renders `blocks.epub` (fixed
+`#eeeeee` blocks and one PNG, already the block-break fixture, no text). Both
+rasters now hash identically under a 0-font and a 402-font fontconfig, verified
+before recording (2026-12-15, debug profile, rustc 1.100.1). The pins keep 187's
+drift-detection value — a pixel anywhere still moves the value — they just stop
+encoding the machine's fonts. The alternatives, dropping the checksum assertions
+(loses the detection) or embedding a deterministic font (changes shared
+fixtures, risks the layout-dependent tests), were rejected. The rule
+generalises: a pinned raster must consult nothing the environment supplies — no
+system fonts, no locale, no clock.

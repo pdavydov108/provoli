@@ -1850,7 +1850,10 @@ mod tests {
 
     #[test]
     fn pdf_page_renders_with_a_stable_signature() {
-        let doc = open_document(&fixture("sample.pdf")).expect("fixture opens");
+        // vector.pdf is the font-independent render pin: three filled
+        // rectangles and no text, so the raster depends on no font the
+        // machine happens to have (see the signatures' provenance note).
+        let doc = open_document(&fixture("vector.pdf")).expect("fixture opens");
         let source = PdfPageSource::new(doc);
         let image = source.render_page(0, 0, 1.0).expect("page renders");
         assert_eq!((image.width, image.height), (612, 792));
@@ -2174,7 +2177,12 @@ mod tests {
 
     #[test]
     fn blitz_chapter_slices_into_pages_and_renders() {
-        let source = Arc::new(BlitzPageSource::open(&fixture("book.epub")).expect("book opens"));
+        // blocks.epub is the font-independent render pin: fixed-height
+        // blocks and one image, no text, so the raster depends on no
+        // font the machine happens to have (see the signatures'
+        // provenance note). It also slices into several pages, which
+        // the book fixtures are too small to do.
+        let source = Arc::new(BlitzPageSource::open(&fixture("blocks.epub")).expect("book opens"));
         // Render through the source from a spawned thread: the worker
         // handoff is part of the seam (task 184), not a UI detail.
         let worker_source = Arc::clone(&source);
@@ -2346,13 +2354,18 @@ mod tests {
         assert!(sample[0].starts_with(&miss_url));
     }
 
-    // Signatures recorded from the first run of this module's tests
-    // (2026-12-12, debug profile, rustc 1.100.1): sample.pdf page 0 at
-    // scale 1.0, and book.epub chapter 0 page 0 at scale 2.0. A pixel
-    // anywhere in a page moves the value; updating it is then a
-    // deliberate, recorded change (task Notes convention).
-    // `BLITZ_PAGE0_SIGNATURE` was re-recorded by task 187 (2026-12-13,
-    // block-aligned breaks — see tasks/done/187.md's Notes).
-    const PDF_PAGE0_SIGNATURE: u64 = 9150924769324219991;
-    const BLITZ_PAGE0_SIGNATURE: u64 = 15128627105569947507;
+    // Pixel-signature pins over font-independent fixtures, so a page's
+    // hash is the same on every machine. The originals pinned
+    // system-font renders (sample.pdf's Helvetica, book.epub's serif):
+    // those hash differently wherever the installed font set differs,
+    // which is what failed CI — the runner's fonts are not the dev
+    // machine's. vector.pdf (three filled rectangles) and blocks.epub
+    // (fixed blocks + image) carry no text, so neither raster consults
+    // a font. Recorded 2026-12-15 (debug profile, rustc 1.100.1) and
+    // verified identical under a 0-font fontconfig: vector.pdf page 0
+    // at scale 1.0, blocks.epub chapter 0 page 0 at scale 2.0. A pixel
+    // anywhere in a page moves the value; updating it is a deliberate,
+    // recorded change (task Notes convention).
+    const PDF_PAGE0_SIGNATURE: u64 = 9606741383426388709;
+    const BLITZ_PAGE0_SIGNATURE: u64 = 16515218518341071141;
 }

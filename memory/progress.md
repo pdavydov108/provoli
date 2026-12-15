@@ -1962,3 +1962,17 @@ Closed all four items the 057 review deferred:
   comment-accuracy nit (the provenance citation's misread) fixed
   during close — the parenthetical cites tasks 214, 215 per the
   sibling docs' convention. Gate green: 491 lib + 84 ui.
+
+## 2026-12-15 — CI fix: the render-signature pins ride font-independent fixtures
+- The first CI run carrying the EPUB code (4e56c31) went red on exactly two lib
+  tests: `pdf_page_renders_with_a_stable_signature` and
+  `blitz_chapter_slices_into_pages_and_renders`. Both assert a pixel checksum,
+  and both rendered through system fonts (`sample.pdf`'s Helvetica, `book.epub`'s
+  serif), so the pinned hash was the dev machine's font set — the runner's fonts
+  differ. Not a code bug; the pins were never portable.
+- Fix (owner's pick, over dropping the pins): make the fixtures font-free. New
+  `tests/fixtures/vector.pdf` (three filled rectangles, no text, no fonts) for
+  the PDF pin; the EPUB pin moves to the existing text-free `blocks.epub` (which
+  already slices into pages). Both checksums re-recorded and verified identical
+  under a 0-font fontconfig, so they hold on any machine. Decision logged in
+  decisions.md. Gate green: 491 lib + 84 ui.
