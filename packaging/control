@@ -22,7 +22,7 @@ Depends: ${shlibs:Depends}, libwayland-client0 (>= 1.24.0), libwayland-egl1 (>= 
 # backend for the file chooser (it pulls the portal core in), and
 # zenity is rfd's fallback.
 Recommends: xdg-desktop-portal-gtk | zenity
-Description: PDF viewer for the Linux desktop: single binary, written in Rust, COSMIC UI
- Provoli is a PDF viewer for the Linux desktop, built for the COSMIC
- desktop: a single binary, written in Rust, on the iced UI toolkit
- (the libcosmic fork).
+Description: PDF and EPUB reader for the Linux desktop: single Rust binary, COSMIC UI
+ Provoli is a reader for PDF and EPUB documents on the Linux desktop,
+ built for the COSMIC desktop: a single binary, written in Rust, on
+ the iced UI toolkit (the libcosmic fork).

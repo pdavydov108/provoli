@@ -2,11 +2,11 @@
 Type=Application
 Version=1.0
 Name=Provoli
-GenericName=PDF Viewer
-Comment=View PDF documents
+GenericName=Document Viewer
+Comment=View PDF and EPUB documents
 Exec=/usr/bin/provoli %f
 Icon=dev.pablo.provoli
 Terminal=false
 Categories=Graphics;Viewer;
-Keywords=pdf;document;viewer;
+Keywords=pdf;epub;document;book;viewer;
 MimeType=application/pdf;application/epub+zip;
