@@ -21,6 +21,10 @@ written in Rust, on the iced UI toolkit (the
 
 - Minimalistic design that follows COSMIC DE style as much as possible
 - [PDF oxide](https://github.com/yfedoseev/pdf_oxide) as PDF parser
+- EPUB books alongside PDFs — the chapter table of contents in the
+  side pane, chapters rendered to pages with the same pagination,
+  search with highlights, a text selection that crosses chapters,
+  and the chat attaching the current chapter
 - Searching, jump-to-page, zoom, etc
 - Bookmarks, saved per document, and a remembered window layout
 - Two panes (evince style): the document next to page thumbnails, bookmarks, or the
@@ -84,8 +88,9 @@ just deb-install
 ```
 
 The package installs the desktop entry — whose `MimeType` field lists
-PDFs — and the hicolor icon tree, so provoli appears in the app list
-with its own icon and as a candidate opener for PDF files.
+PDFs and EPUBs — and the hicolor icon tree, so provoli appears in the
+app list with its own icon and as a candidate opener for PDF and EPUB
+files.
 
 The file picker runs through xdg-desktop-portal, falling back to
 zenity; the package recommends xdg-desktop-portal-gtk or zenity, and
