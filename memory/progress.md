@@ -1853,3 +1853,28 @@ Closed all four items the 057 review deferred:
   task's Notes. Review round 1: APPROVE, no blocking findings; the
   seam pin's symmetric off-text leg added in the close. Gate green:
   487 lib + 82 ui.
+
+## 2026-12-15 — task 209: book double-click word selection (M27)
+- A double-press over a rendered book page now selects the word under
+  the pointer, like the PDF's word selection: the seam gains
+  `Job::Word` / `BlitzPageSource::word_at`; the worker hit-tests
+  through 208's `find_position`, expands the hit into the word run
+  around it over the inline root's laid-out text (a sibling of the PDF
+  word rule — the maximal run of non-space characters), and drives
+  `select_chapter_span` over the word's span (the machine walk
+  unchanged); the state's `book_select_word` converts the slot's point,
+  bumps the generation, and clears — the press's parity; the app's
+  `SelectionWord` arm forks on `has_book()` and `book_word_task` lands
+  the answer as a `BookSelected` through the same generation stamp as
+  the drag's.
+- Pins (red-first): the app pin double-clicks "stormy" through
+  `update()` and was red against the inert branch (the book's selection
+  stayed empty); it now asserts exactly one slice with the word's text
+  and rects and the overlay carrying it, and past-the-text clears
+  without a panic. The core seam pin pins the job's answer shape (the
+  word at a point, off the text); the word rule's space boundary is
+  pinned at the unit level — the seam's geometry cannot pin it (blitz's
+  forgiving cluster hit snaps a near-word press into the word). Visual
+  check: the word's blue alone over "stormy" at the zoom floor —
+  filename in the task's Notes. Review round 1: APPROVE, no blocking
+  findings. Gate green: 490 lib + 82 ui.

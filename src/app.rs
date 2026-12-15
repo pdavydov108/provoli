@@ -1460,6 +1460,42 @@ fn book_select_task(app: &ui::App, drag: ui::BookSelectDrag) -> Task<Message> {
     )
 }
 
+/// The book's word hit-test dispatch (task 209): the double-press's
+/// point resolves on the book's render worker — the same worker the
+/// drag's range resolves on, at the app's render scale — and the
+/// answer lands as a `BookSelected` through the same generation stamp
+/// as the drag's. A failed resolve logs and answers nothing — the
+/// dispatch cleared the selection, so the word stays unselected.
+fn book_word_task(app: &ui::App, word: ui::BookSelectWord) -> Task<Message> {
+    let Some((source, scale)) = app.book_render_context() else {
+        // The state says a book is open, so its source is; the
+        // fallback pins the invariant rather than panicking.
+        return Task::none();
+    };
+    let generation = word.generation;
+    Task::perform(
+        async move {
+            // The downcast pins the invariant: a book's source is the
+            // blitz source, and a foreign one holds nothing to select.
+            let Some(blitz) = source
+                .as_any()
+                .downcast_ref::<core::pages::BlitzPageSource>()
+            else {
+                tracing::error!("the book's page source is not the blitz source");
+                return Vec::new();
+            };
+            match blitz.word_at(word.point, scale) {
+                Ok(slices) => slices,
+                Err(e) => {
+                    tracing::error!(%e, "failed to select the word");
+                    Vec::new()
+                }
+            }
+        },
+        move |slices| Message::BookSelected { generation, slices },
+    )
+}
+
 /// The `Zoom` arm: re-render the viewport at the new scale, keeping
 /// the current page's top in view — the document's pages or, with no
 /// document open, the book's (task 185).
@@ -2223,9 +2259,10 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
         // next frame's overlay. With a book open the press and the drag
         // drive the book's selection (task 207): the press anchors the
         // drag, and the drag dispatches the chapter's resolve as a task
-        // — the answer lands as a `BookSelected`. The double-press is
-        // the PDF's word selection alone for now; a book's pages carry
-        // no word seams yet.
+        // — the answer lands as a `BookSelected`. The double-press
+        // drives the book's word selection too (task 209): it
+        // dispatches the worker's word hit-test as a task, landing
+        // through the same generation stamp and `BookSelected`.
         Message::SelectionPress { page, point } => {
             if app.has_book() {
                 app.book_selection_press(page, point);
@@ -2246,8 +2283,15 @@ pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
             }
         }
         Message::SelectionWord { page, point } => {
-            app.selection_word(page, point);
-            Task::none()
+            if app.has_book() {
+                match app.book_select_word(page, point) {
+                    Some(word) => book_word_task(app, word),
+                    None => Task::none(),
+                }
+            } else {
+                app.selection_word(page, point);
+                Task::none()
+            }
         }
         // The selection wrapper's right-press (task 172): the state
         // opens the context menu when the press lands on the
@@ -5168,6 +5212,78 @@ mod tests {
         let selection = app.book_selection_view().expect("the overlay's selection");
         assert!(selection.slice(anchor_slot).is_some(), "the anchor's slot");
         assert!(selection.slice(focus_slot).is_some(), "the focus's slot");
+    }
+
+    /// Task 209: a double-press over a book page selects the word under
+    /// the pointer — the `SelectionWord` book branch dispatches the
+    /// worker's hit-test and the answer lands as `BookSelected` like a
+    /// drag's — and a double-press past the page's text clears the
+    /// selection, no panic.
+    #[test]
+    fn update_book_selection_word_selects_the_word_under_the_pointer() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // The search's hit box gives the double-press's point: the
+        // press's center of the word, in the page's pixel space.
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "stormy".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        let hit = app.search().book_matches()[0].clone();
+        let zoom = app.zoom();
+        let slot = app
+            .book_run()
+            .iter()
+            .position(|&(unit, page)| (unit, page) == (hit.unit, hit.page))
+            .expect("the run holds the hit");
+        let center = Point::new(
+            (hit.rect.x + hit.rect.width / 2.0) * zoom,
+            (crate::core::pages::PAGE_HEIGHT_CSS as f32 - hit.rect.y - hit.rect.height / 2.0)
+                * zoom,
+        );
+
+        // The double-press on "stormy" dispatches the hit-test; the
+        // answer lands as a `BookSelected` like a drag's.
+        let task = update(
+            &mut app,
+            Message::SelectionWord {
+                page: Some(slot),
+                point: center,
+            },
+        );
+        for message in task_messages(task) {
+            let _task = update(&mut app, message);
+        }
+        let slices = app.book_selection();
+        assert_eq!(slices.len(), 1, "exactly one word's slice");
+        assert_eq!(slices[0].text, "stormy", "exactly the word");
+        assert!(!slices[0].rects.is_empty(), "the word highlights");
+        assert!(
+            app.book_selection_view().is_some(),
+            "the overlay carries it"
+        );
+
+        // A double-press past the page's text — below the content, on
+        // no word — clears the selection: no panic, nothing selected.
+        let past = Point::new(
+            hit.rect.x * zoom,
+            (crate::core::pages::PAGE_HEIGHT_CSS as f32 - 20.0) * zoom,
+        );
+        let task = update(
+            &mut app,
+            Message::SelectionWord {
+                page: Some(slot),
+                point: past,
+            },
+        );
+        for message in task_messages(task) {
+            let _task = update(&mut app, message);
+        }
+        assert!(app.book_selection().is_empty(), "past the text: cleared");
+        assert!(app.book_selection_view().is_none());
     }
 
     #[test]

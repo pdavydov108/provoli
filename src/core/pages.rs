@@ -313,6 +313,21 @@ enum Job {
         /// Where the slices go.
         reply: Sender<Result<Vec<SelectionSlice>, PageError>>,
     },
+    /// Hit-test the word at a point (task 209): the point names the
+    /// slice and the point within it — the slice's CSS-px frame, the
+    /// [`TextHit`] frame, origin top-left — and the worker selects the
+    /// word run around it over the inline root's laid-out text,
+    /// answering the same [`SelectionSlice`]s the drag answers. A point
+    /// off the text or on a space selects nothing. Resolved at `scale`
+    /// — the app's render scale, like the search.
+    Word {
+        /// The double-press's point.
+        point: SelectPoint,
+        /// The device-pixel multiplier to resolve at.
+        scale: f32,
+        /// Where the slices go.
+        reply: Sender<Result<Vec<SelectionSlice>, PageError>>,
+    },
 }
 
 /// The error for a job that never reached the worker, or came back empty
@@ -463,6 +478,29 @@ impl BlitzPageSource {
             .send(Job::Select {
                 anchor,
                 focus,
+                scale,
+                reply,
+            })
+            .map_err(|_| worker_gone())?;
+        await_reply(answer)
+    }
+
+    /// Selects the word at a point (task 209): the point — a chapter,
+    /// the slice index within it, and a point in the slice's CSS-px
+    /// frame — hit-tests on the worker and answers the same
+    /// [`SelectionSlice`]s the drag answers: the word's text and its
+    /// highlight boxes. A point off the text (or on a space) answers
+    /// nothing. Resolved at `scale` — the app's render scale, like the
+    /// search and the drag.
+    pub fn word_at(
+        &self,
+        point: SelectPoint,
+        scale: f32,
+    ) -> Result<Vec<SelectionSlice>, PageError> {
+        let (reply, answer) = channel();
+        self.tx
+            .send(Job::Word {
+                point,
                 scale,
                 reply,
             })
@@ -789,10 +827,11 @@ impl WorkerState {
         Ok(())
     }
 
-    /// The drag endpoint's document position (task 208): resolves the
+    /// The endpoint's document position (tasks 208, 209): resolves the
     /// chapter at `scale` and hit-tests the point in it — the slice's
     /// offset added to y, the frame the offsets cut — `None` off the
-    /// text.
+    /// text. The drag's endpoints and the word's point resolve
+    /// through it alike.
     fn find_position(
         &mut self,
         point: &SelectPoint,
@@ -829,14 +868,14 @@ impl WorkerState {
             .find_text_position(point.x, (f64::from(point.y) + top) as f32))
     }
 
-    /// Drives one chapter's selection machine for the cross-chapter
-    /// span (task 208) and collects its slices: `from` and `to` name
-    /// the selection's endpoints within the chapter — `None` the
+    /// Drives one chapter's selection machine over a span (tasks 208,
+    /// 209) and collects its slices: `from` and `to` name the
+    /// selection's endpoints within the chapter — `None` the
     /// chapter's text start/end (the first/last inline root, at offset
-    /// 0 and the laid-out text's length), `Some` a resolved drag
-    /// endpoint. The machine's state is the job's scratch: cleared
-    /// after collecting, like the same-chapter walk's, so a later
-    /// render does not bake the highlights into the raster.
+    /// 0 and the laid-out text's length), `Some` a resolved endpoint
+    /// (a drag's or the word's). The machine's state is the job's
+    /// scratch: cleared after collecting, like the same-chapter walk's,
+    /// so a later render does not bake the highlights into the raster.
     fn select_chapter_span(
         &mut self,
         unit: usize,
@@ -949,6 +988,42 @@ impl WorkerState {
         // the raster — the view draws them from the slices instead.
         resolved.doc.clear_text_selection();
         Ok(slices)
+    }
+
+    /// The word at a point (task 209): hit-tests the point through the
+    /// drag's own hit test (208's `find_position`), expands the hit
+    /// into the word run around it in the root's laid-out text, and
+    /// drives the chapter's machine over the word's span — the same
+    /// walk the cross-chapter span runs (set, collect, clear). A point
+    /// off the text or on a space selects nothing.
+    fn word_at(
+        &mut self,
+        point: SelectPoint,
+        scale: f32,
+    ) -> Result<Vec<SelectionSlice>, PageError> {
+        // The hit: off the text, nothing selects.
+        let Some((node, offset)) = self.find_position(&point, scale)? else {
+            return Ok(Vec::new());
+        };
+        // The word's range around the hit: a hit on a space (or a root
+        // without a layout) selects nothing.
+        let word = {
+            let Some(resolved) = self.resolved.get(&point.unit) else {
+                // find_position resolved the chapter at `scale`, so the
+                // document is cached there; the fallback pins the
+                // invariant rather than panicking.
+                return Err(PageError::OutOfRange {
+                    what: "unit",
+                    index: point.unit,
+                    count: self.sources.len(),
+                });
+            };
+            word_range_at(&resolved.doc, node, offset)
+        };
+        let Some((start, end)) = word else {
+            return Ok(Vec::new());
+        };
+        self.select_chapter_span(point.unit, Some((node, start)), Some((node, end)), scale)
     }
 }
 
@@ -1087,6 +1162,43 @@ fn inline_root_end(doc: &HtmlDocument, last: bool) -> Option<(NodeId, usize)> {
     let mut found = None;
     walk(doc, doc.root_element(), last, &mut found);
     found
+}
+
+/// The word's byte range at a document position (task 209): the run
+/// around the offset in the node's laid-out text. `None` when the node
+/// holds no layout or the offset sits on a space — a double-press
+/// there selects nothing.
+fn word_range_at(doc: &HtmlDocument, node: NodeId, offset: usize) -> Option<(usize, usize)> {
+    let node = doc.get_node(node)?;
+    let text_layout = node
+        .element_data()
+        .and_then(|el| el.inline_layout_data.as_ref())?;
+    word_range(&text_layout.text, offset)
+}
+
+/// The word run around `byte` in `text` (task 209): the maximal run of
+/// non-space characters containing it, as a `[start, end)` byte range —
+/// the PDF's rule (task 170's `word_range` in `ui/state.rs`) over the
+/// inline root's parley-collapsed text, the laid-out text the geometry
+/// and the selection machine are indexed by. `None` when `byte` is out
+/// of range or sits on a space. Inline-box sentinels are not spaces: a
+/// run across one keeps its box's geometry, and the answer's text
+/// filters the sentinels out (the `selected_text` rule).
+fn word_range(text: &str, byte: usize) -> Option<(usize, usize)> {
+    let at = text.get(byte..)?.chars().next()?;
+    if at.is_whitespace() {
+        return None;
+    }
+    let start = text[..byte]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let end = text[byte..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(text.len(), |(i, _)| byte + i);
+    Some((start, end))
 }
 
 /// Walks the chapter's DOM collecting the search hits (task 206): every
@@ -1300,6 +1412,13 @@ fn worker_loop(mut state: WorkerState, rx: Receiver<Job>) {
                 reply,
             } => {
                 let _ = reply.send(state.select_range(anchor, focus, scale));
+            }
+            Job::Word {
+                point,
+                scale,
+                reply,
+            } => {
+                let _ = reply.send(state.word_at(point, scale));
             }
         }
     }
@@ -1792,6 +1911,68 @@ mod tests {
             .select_range(point(0, stormy, false), off_text_last, 1.0)
             .expect("the range selects");
         assert!(slices.is_empty(), "the focus off the text: {:?}", slices);
+    }
+
+    /// Task 209: the word hit-test at a point — the word's range
+    /// selects and the answer carries the same slices the drag
+    /// answers (one slice, exactly the word's text and boxes); a point
+    /// off the text selects nothing.
+    #[test]
+    fn blitz_source_selects_the_word_at_a_point() {
+        let source = BlitzPageSource::open(&fixture("book.epub")).expect("book opens");
+        // The fixture's word and its hit box: "stormy" in chapter 1
+        // (unit 0) — the search's box gives the double-press's point,
+        // the same frame the points take.
+        let stormy = &source
+            .search_chapter(0, "stormy", false, 1.0)
+            .expect("chapter searches")[0];
+        let center_y = stormy.rect.y + stormy.rect.height / 2.0;
+        let point = SelectPoint {
+            unit: 0,
+            page: stormy.page,
+            x: stormy.rect.x + stormy.rect.width / 2.0,
+            y: center_y,
+        };
+        let slices = source.word_at(point, 1.0).expect("the word selects");
+        assert_eq!(slices.len(), 1, "exactly one slice");
+        assert_eq!((slices[0].unit, slices[0].page), (0, stormy.page));
+        assert_eq!(slices[0].text, "stormy", "exactly the word");
+        assert!(!slices[0].rects.is_empty(), "the word highlights");
+        for rect in &slices[0].rects {
+            assert!(rect.x >= 0.0 && rect.x + rect.width <= PAGE_WIDTH_CSS as f32 + 1.0);
+            assert!(rect.y >= 0.0 && rect.y + rect.height <= PAGE_HEIGHT_CSS as f32 + 1.0);
+        }
+
+        // A point off the text selects nothing — below the content.
+        let off_text = SelectPoint {
+            unit: 0,
+            page: 0,
+            x: 0.0,
+            y: 1100.0,
+        };
+        let slices = source.word_at(off_text, 1.0).expect("the word selects");
+        assert!(slices.is_empty(), "off the text: {:?}", slices);
+    }
+
+    /// Task 209: the word rule's boundaries — the run around a
+    /// character is the maximal run of non-space characters, and a
+    /// press on a space (or out of range) selects nothing. The rule
+    /// over the laid-out text; the seam pin above pins the job's
+    /// answer shape.
+    #[test]
+    fn word_range_pins_the_space_boundary() {
+        // "It was a dark and stormy night." — "stormy" at 18..24.
+        let text = "It was a dark and stormy night.";
+        assert_eq!(
+            word_range(text, 18),
+            Some((18, 24)),
+            "the word's first char"
+        );
+        assert_eq!(word_range(text, 21), Some((18, 24)), "the word's middle");
+        assert_eq!(word_range(text, 23), Some((18, 24)), "the word's last char");
+        assert_eq!(word_range(text, 17), None, "the space before it");
+        assert_eq!(word_range(text, 24), None, "the space after it");
+        assert_eq!(word_range(text, text.len()), None, "past the end");
     }
 
     #[test]

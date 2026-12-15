@@ -327,6 +327,18 @@ pub struct BookSelectDrag {
     pub generation: u64,
 }
 
+/// One book's word hit-test dispatch (task 209): the double-press's
+/// point — the slot's chapter and the point in the slice's CSS-px
+/// frame — and the generation the answer carries — the state stamps
+/// the generation at the dispatch, and a stale answer drops at the arm.
+#[derive(Debug, Clone, Copy)]
+pub struct BookSelectWord {
+    /// The double-press's point.
+    pub point: crate::core::pages::SelectPoint,
+    /// The dispatch's generation.
+    pub generation: u64,
+}
+
 /// A change to the main pane's render scale (task 059), from the menu
 /// bar's zoom buttons or Ctrl+wheel over the main pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1929,6 +1941,31 @@ impl App {
         })
     }
 
+    /// The book's selection word (task 209): the wrapper's report of a
+    /// double-press over the main pane's pages — the slot under the
+    /// cursor (`None` off every page) and the point in the page's pixel
+    /// space. Returns the dispatch to run, stamped with the generation
+    /// the answer must carry, or `None` when there is nothing to
+    /// dispatch: no slot (off every page) or a slot off the run (the
+    /// run re-origined past it). The dispatch bumps the generation and
+    /// clears the selection — the press's parity: a double-press ends
+    /// the previous selection, and a stale answer cannot land into it.
+    pub fn book_select_word(
+        &mut self,
+        slot: Option<usize>,
+        point: cosmic::iced::Point,
+    ) -> Option<BookSelectWord> {
+        let slot = slot?;
+        let point = self.focus_point(slot, point, self.zoom)?;
+        self.book_select_generation += 1;
+        self.book_selection.clear();
+        self.rebuild_book_selection_view();
+        Some(BookSelectWord {
+            point,
+            generation: self.book_select_generation,
+        })
+    }
+
     /// One chapter's selection answer landed (task 207): the slices
     /// become the book's selection when the answer's generation is
     /// still the dispatched one — a stale answer (a newer press or
@@ -1945,12 +1982,13 @@ impl App {
         self.rebuild_book_selection_view();
     }
 
-    /// The drag's focus point (tasks 207, 208): the reported slot's
-    /// point converted into the slice's CSS-px frame, naming the slot's
-    /// chapter. `None` when the slot is off the run. A focus in another
-    /// chapter than the anchor's is no longer clamped to the anchor
-    /// chapter's edge (task 208): the point rides its own chapter, and
-    /// the worker's resolve selects across chapters.
+    /// The slot's point converted into the slice's CSS-px frame (tasks
+    /// 207–209): the reported slot's point divided by the zoom, naming
+    /// the slot's chapter — the drag's focus and the word's double-
+    /// press alike. `None` when the slot is off the run. A focus in
+    /// another chapter than the anchor's is no longer clamped to the
+    /// anchor chapter's edge (task 208): the point rides its own
+    /// chapter, and the worker's resolve selects across chapters.
     fn focus_point(
         &self,
         focus_slot: usize,
