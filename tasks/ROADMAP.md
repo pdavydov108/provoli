@@ -81,3 +81,21 @@ means the user's own list.
 - M21 — closed 2026-12-10, version 0.7.8 -> 0.8.0
 - M20 — closed 2026-12-10, version 0.8.1 -> 0.9.0
 - M27 — closed 2026-12-15, version 0.9.50 -> 0.10.0
+- M1 — closed 2026-12-15 (retroactive record, no version bump)
+- M2 — closed 2026-12-15 (retroactive record, no version bump)
+- M3 — closed 2026-12-15 (retroactive record, no version bump)
+- M4 — closed 2026-12-15 (retroactive record, no version bump)
+- M5 — closed 2026-12-15 (retroactive record, no version bump)
+- M6 — closed 2026-12-15 (retroactive record, no version bump)
+- M7 — closed 2026-12-15 (retroactive record, no version bump)
+- M8 — closed 2026-12-15 (retroactive record, no version bump)
+- M9 — closed 2026-12-15 (retroactive record, no version bump)
+- M10 — closed 2026-12-15 (retroactive record, no version bump)
+- M11 — closed 2026-12-15 (retroactive record, no version bump)
+- M12 — closed 2026-12-15 (retroactive record, no version bump)
+- M13 — closed 2026-12-15 (retroactive record, no version bump)
+- M22 — closed 2026-12-15 (retroactive record, no version bump)
+- M23 — closed 2026-12-15 (retroactive record, no version bump)
+- M24 — closed 2026-12-15 (retroactive record, no version bump)
+- M25 — closed 2026-12-15 (retroactive record, no version bump)
+- M26 — closed 2026-12-15 (retroactive record, no version bump)
