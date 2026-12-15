@@ -899,20 +899,12 @@ impl WorkerState {
     ) -> Result<Option<(NodeId, usize)>, PageError> {
         self.resolve_at(point.unit, scale)?;
         let (top, bottom) = self.slice_frame(point.unit, point.page)?;
-        let doc_y = f64::from(point.y) + top;
-        if doc_y >= bottom {
+        // The page's bottom margin belongs to no text — the press's
+        // parity (207's collapse rule).
+        if f64::from(point.y) + top >= bottom {
             return Ok(None);
         }
-        let Some(resolved) = self.resolved.get(&point.unit) else {
-            // slice_frame checked the document above; the fallback
-            // pins the invariant rather than panicking.
-            return Err(PageError::OutOfRange {
-                what: "unit",
-                index: point.unit,
-                count: self.sources.len(),
-            });
-        };
-        Ok(resolved.doc.find_text_position(point.x, doc_y as f32))
+        self.hit_text(point, top)
     }
 
     /// The endpoint's document position for a drag's focus (tasks 208,
@@ -920,7 +912,9 @@ impl WorkerState {
     /// test like `find_position`; a point in the page's bottom margin
     /// resolves to the slice's last text position — the book's mirror
     /// of the PDF's edge rule (task 171): a drag into a margin extends
-    /// to the page's last char, never into the next page's text.
+    /// to the page's last char, never into the next page's text. The
+    /// chapter resolves and the slice frame cuts once per endpoint;
+    /// the frame rides through both branches (213's review nit).
     fn find_position_drag(
         &mut self,
         point: &SelectPoint,
@@ -929,37 +923,43 @@ impl WorkerState {
         self.resolve_at(point.unit, scale)?;
         let (top, bottom) = self.slice_frame(point.unit, point.page)?;
         if f64::from(point.y) + top >= bottom {
-            return self.slice_last_position(point.unit, point.page, scale);
+            // The margin: the slice's last text position — the last
+            // inline root with a layout above the frame's bottom, at
+            // the end of its laid-out text.
+            let Some(resolved) = self.resolved.get(&point.unit) else {
+                // The resolve above records the document; the fallback
+                // pins the invariant rather than panicking.
+                return Err(PageError::OutOfRange {
+                    what: "unit",
+                    index: point.unit,
+                    count: self.sources.len(),
+                });
+            };
+            return Ok(last_root_above(&resolved.doc, bottom));
         }
-        self.find_position(point, scale)
+        self.hit_text(point, top)
     }
 
-    /// The document position at the slice's last text (task 213): the
-    /// last inline root with a layout whose box top sits above the
-    /// slice's bottom, at the end of its laid-out text — the page's
-    /// last char, the target of a drag into the page's bottom margin.
-    /// The block-aligned break (task 187) keeps every root the slice
-    /// holds whole inside it, so the root's text end is the slice's
-    /// last text position; a slice with no such root holds no text and
-    /// the position is `None`.
-    fn slice_last_position(
-        &mut self,
-        unit: usize,
-        page: usize,
-        scale: f32,
+    /// The hit test at a point's document y (tasks 208, 213): the
+    /// slice's top added to y, blitz's hit test over the laid-out
+    /// text — `None` off the text. The frame's cut rides in the
+    /// caller — resolved and cut once per endpoint.
+    fn hit_text(
+        &self,
+        point: &SelectPoint,
+        top: f64,
     ) -> Result<Option<(NodeId, usize)>, PageError> {
-        self.resolve_at(unit, scale)?;
-        let (_, bottom) = self.slice_frame(unit, page)?;
-        let Some(resolved) = self.resolved.get(&unit) else {
-            // The resolve above records the document; the fallback
+        let doc_y = f64::from(point.y) + top;
+        let Some(resolved) = self.resolved.get(&point.unit) else {
+            // The frame's cut checked the document above; the fallback
             // pins the invariant rather than panicking.
             return Err(PageError::OutOfRange {
                 what: "unit",
-                index: unit,
+                index: point.unit,
                 count: self.sources.len(),
             });
         };
-        Ok(last_root_above(&resolved.doc, bottom))
+        Ok(resolved.doc.find_text_position(point.x, doc_y as f32))
     }
 
     /// Drives one chapter's selection machine over a span (tasks 208,
@@ -2086,7 +2086,10 @@ mod tests {
             assert!(rect.y >= 0.0 && rect.y + rect.height <= PAGE_HEIGHT_CSS as f32 + 1.0);
         }
 
-        // A point off the text selects nothing — below the content.
+        // A point off the text selects nothing — the page's bottom
+        // margin included (task 213: the word's point stays strict,
+        // the press's parity); y=1100 sits below the content's end,
+        // in the margin.
         let off_text = SelectPoint {
             unit: 0,
             page: 0,

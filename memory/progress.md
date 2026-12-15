@@ -1932,3 +1932,19 @@ Closed all four items the 057 review deferred:
   margin beneath empty — filename in the task's Notes. Review round 1:
   APPROVE, no blocking findings; the two code nits filed as task 214.
   Gate green: 491 lib + 84 ui.
+
+## 2026-12-15 — task 214: tidy the book margin drag's review nits (M27)
+- The two code nits task 213's review left: the 209 word pin's
+  off-text leg comment names the refined margin rule (the word's
+  point stays strict, the press's parity), like its sibling legs in
+  the 208 pin; and the drag resolve's frame threading — `find_position`
+  and `find_position_drag` each resolve the chapter and cut the slice
+  frame once per endpoint, the document-y hit test riding in the new
+  `hit_text`, and `find_position_drag`'s margin branch inlining the
+  former `slice_last_position` body (`last_root_above` over the
+  frame's bottom), the helper gone. No behaviour change — 213's pins
+  guard the rules; the review verified the recompute could only ever
+  return the same values (cache no-op + pure frame cut).
+- Review round 1: APPROVE, no blocking findings; the one cosmetic
+  nit (the y conversion evaluated twice per call path) filed as task
+  215. Gate green: 491 lib + 84 ui.
