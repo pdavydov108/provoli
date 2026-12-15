@@ -62,7 +62,14 @@ means the user's own list.
   an unreadable file — says so in the UI instead of only the log:
   clicking a moved file's recents entry did nothing visible (owner
   report 2026-12-13). The feedback is dismissible and never blocks the
-  app. (task 188)
+  app. The milestone grew with the book's reading experience (tasks
+  201–215): the notice reads cleanly for EPUBs too, the book's header
+  settles on the chapter and the chat attaches the current chapter;
+  the book gained the PDF's search (highlight + step-to-match, the
+  current match standing out, starting where the reader is) and the
+  selection's full PDF treatment — drag, across chapters,
+  double-click word, context menu — with the page-frame rules refined
+  along the way. (tasks 188, 201–215)
 
 ## Closed milestones
 - M14 — closed 2026-12-08, version 0.1.4 -> 0.2.0
@@ -73,3 +80,4 @@ means the user's own list.
 - M19 — closed 2026-12-09, version 0.6.0 -> 0.7.0
 - M21 — closed 2026-12-10, version 0.7.8 -> 0.8.0
 - M20 — closed 2026-12-10, version 0.8.1 -> 0.9.0
+- M27 — closed 2026-12-15, version 0.9.50 -> 0.10.0
