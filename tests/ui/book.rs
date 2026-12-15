@@ -7,10 +7,11 @@
 //! the two modes a book cannot serve, a PDF's keeps its three.
 
 use crate::harness;
+use cosmic::iced::{ContentFit, Point, Rectangle, Size, Vector};
 use cosmic::widget::container::Catalog as _;
 use image::Pixel as _;
 use provoli::app::{self, Message};
-use provoli::ui::{LeftMode, Pane, tab_button_id};
+use provoli::ui::{LeftMode, Pane, context_menu_copy_id, tab_button_id};
 use std::collections::BTreeSet;
 
 /// The `(unit, page)` pairs of the book render messages in `messages`:
@@ -820,4 +821,206 @@ fn the_tab_row_follows_the_open_file() {
         "Chapters leads the row: {chapters_x} against {bookmarks_x}"
     );
     assert_eq!(harness.app.left_mode(), LeftMode::Chapters);
+}
+
+/// Task 210: right-pressing a book's selection opens the Copy context
+/// menu over it, like the PDF's — and the pick stages the slice's
+/// text. Driven end-to-end: the wrapper reports the right-press (the
+/// format-agnostic wrapper 172's pin drives — the window point
+/// mirrors that pin's mapping with the book's page size), the state's
+/// open condition reads the selection the pane draws, and the pick
+/// writes through the copy seam.
+#[test]
+fn book_context_menu_opens_over_the_selection_and_copies_it() {
+    let mut harness = harness::Harness::boot("book.epub");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+
+    // The search's hit box gives the word: query, settle (the
+    // search.rs settle's shape — a book's query dispatches on the
+    // settle's second tick).
+    let _ = app::update(&mut harness.app, Message::SearchToggled);
+    let _ = app::update(
+        &mut harness.app,
+        Message::QueryChanged {
+            query: "stormy".to_string(),
+        },
+    );
+    let _ = app::update(&mut harness.app, Message::SearchSettle);
+    let task = app::update(&mut harness.app, Message::SearchSettle);
+    harness::feed_task(&mut harness.app, task);
+    let stormy = harness.app.search().book_matches()[0].clone();
+
+    // Select the word: the hit box rides the overlay's bottom-left
+    // frame; the press's point is the page's pixel space, top-left —
+    // the flip back and the zoom (208's pin's shape). The
+    // double-press drives 209's word dispatch.
+    let zoom = harness.app.zoom();
+    let slot = harness
+        .app
+        .book_run()
+        .iter()
+        .position(|&(unit, page)| (unit, page) == (stormy.unit, stormy.page))
+        .expect("the run holds the hit");
+    let word = Point::new(
+        (stormy.rect.x + stormy.rect.width / 2.0) * zoom,
+        (provoli::core::pages::PAGE_HEIGHT_CSS as f32 - stormy.rect.y - stormy.rect.height / 2.0)
+            * zoom,
+    );
+    let task = app::update(
+        &mut harness.app,
+        Message::SelectionWord {
+            page: Some(slot),
+            point: word,
+        },
+    );
+    harness::feed_task(&mut harness.app, task);
+    assert_eq!(harness.app.book_selection()[0].text, "stormy");
+    let rect = harness.app.book_selection()[0].rects[0];
+
+    // The right-press on the word, through the wrapper: the window
+    // point of the word's center in the slot's element, then the
+    // press simulated there — the report is the wrapper's raw
+    // right-press (172's pin's shape).
+    let center = Point::new(
+        (rect.x + rect.width / 2.0) * zoom,
+        (rect.y + rect.height / 2.0) * zoom,
+    );
+    let press;
+    let at;
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        let (content, translation) = harness::pane_content(&mut sim, Pane::Main);
+        press = book_window_point(content, translation, center, zoom);
+        sim.point_at(press);
+        sim.simulate([right_press_event()]);
+        let messages = sim.into_messages().collect::<Vec<_>>();
+        let [
+            Message::SelectionContextMenu {
+                page,
+                point,
+                at: open,
+            },
+        ] = messages.as_slice()
+        else {
+            panic!("the right-press reports the context menu, got {messages:?}");
+        };
+        assert_eq!(*page, Some(slot), "the slot under the cursor");
+        assert!(
+            (point.x - center.x).abs() < 1.0 && (point.y - center.y).abs() < 1.0,
+            "the point round-trips into the page's pixel space: {point:?}"
+        );
+        at = *open;
+    }
+
+    // The report lands: the menu opens over the book's selection —
+    // the open condition reads the selection the pane draws.
+    let _ = app::update(
+        &mut harness.app,
+        Message::SelectionContextMenu {
+            page: Some(slot),
+            point: center,
+            at,
+        },
+    );
+    assert!(
+        harness.app.context_menu().is_some(),
+        "the menu opens over the book's selection"
+    );
+
+    // The Copy item is findable by its id while the menu is open
+    // (172's pin's shape). (Scoped: the simulator borrows the app,
+    // and the pick below drives the view directly.)
+    {
+        let mut sim = harness::view_simulator(&harness.app);
+        assert!(
+            sim.find(context_menu_copy_id()).is_ok(),
+            "the Copy item, by its id"
+        );
+    }
+
+    // The pick: the panel sits at the press's position — the pane is
+    // at the top, so the overlay's scroll correction is zero — and
+    // the press lands just inside the item's top-left corner. The
+    // pick writes the slice's text through the copy seam.
+    let click = press + Vector::new(8.0, 8.0);
+    let mut clipboard = harness::MockClipboard::default();
+    let (_statuses, messages) = harness::simulate_with_clipboard(
+        app::view(&harness.app),
+        &mut clipboard,
+        &[cosmic::iced::Event::Mouse(
+            cosmic::iced::mouse::Event::ButtonPressed(cosmic::iced::mouse::Button::Left),
+        )],
+        cosmic::iced::mouse::Cursor::Available(click),
+    );
+    assert_eq!(
+        clipboard.written,
+        vec!["stormy".to_string()],
+        "the pick writes the slice's text through the copy seam"
+    );
+    let [Message::ContextMenuClosed] = messages.as_slice() else {
+        panic!("the pick reports exactly the close, got {messages:?}");
+    };
+    let _ = app::update(&mut harness.app, Message::ContextMenuClosed);
+    assert!(
+        harness.app.context_menu().is_none(),
+        "the pick closes the menu"
+    );
+}
+
+/// Task 210: a right-press over a book page with no selection opens
+/// nothing — the open condition reads the selection the pane draws,
+/// and with no selection there is nothing to open over.
+#[test]
+fn book_context_menu_stays_closed_without_a_selection() {
+    let mut harness = harness::Harness::boot("book.epub");
+    harness::feed_task(&mut harness.app, harness.boot_task);
+    assert!(
+        harness.app.book_selection().is_empty(),
+        "the boot selects nothing"
+    );
+    let _ = app::update(
+        &mut harness.app,
+        Message::SelectionContextMenu {
+            page: Some(0),
+            point: Point::new(100.0, 100.0),
+            at: Point::new(200.0, 200.0),
+        },
+    );
+    assert!(
+        harness.app.context_menu().is_none(),
+        "no selection, no menu"
+    );
+}
+
+/// The window point of a page-pixel point on the book's first slot:
+/// the column's first child is the slot's element in content space —
+/// the full content width at the page's pixel height — and the page
+/// image is contain-fit and centered inside it (the Image widget's
+/// convention, the fit the wrapper inverts), so the page-pixel point
+/// maps to the window through it, less the scrollable's translation
+/// (172's pin's `window_point` with the book's page size).
+fn book_window_point(content: Rectangle, translation: Vector, point: Point, zoom: f32) -> Point {
+    let page_size = Size::new(
+        provoli::core::pages::PAGE_WIDTH_CSS as f32 * zoom,
+        provoli::core::pages::page_size(zoom).1 as f32,
+    );
+    let element = Rectangle::new(
+        Point::new(content.x, content.y),
+        Size::new(content.width, page_size.height),
+    );
+    let fit = ContentFit::Contain.fit(page_size, element.size());
+    let scale = fit.width / page_size.width;
+    let origin = Vector::new(
+        (element.width - fit.width) / 2.0,
+        (element.height - fit.height) / 2.0,
+    );
+    element.position() + origin + Vector::new(point.x * scale, point.y * scale) - translation
+}
+
+/// The right-press: the button the wrapper's context-menu arm matches
+/// (172's pin's event).
+fn right_press_event() -> cosmic::iced::Event {
+    cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonPressed(
+        cosmic::iced::mouse::Button::Right,
+    ))
 }

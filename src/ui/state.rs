@@ -4217,15 +4217,18 @@ impl App {
         self.context_menu
     }
 
-    /// The main pane's right-press (task 172): the wrapper's report of
-    /// a right-press over the main pane, with the page under the cursor
-    /// (`None` off every page), the point in the page's pixel space,
-    /// and the cursor's content-space position — where the menu opens.
+    /// The main pane's right-press (tasks 172, 210): the wrapper's
+    /// report of a right-press over the main pane, with the page under
+    /// the cursor (`None` off every page), the point in the page's
+    /// pixel space, and the cursor's content-space position — where
+    /// the menu opens.
     ///
     /// Over the selection's rects the context menu opens at the press —
     /// or, already open, moves there; anywhere else — off the
     /// selection's rects, off the text, off every page — it closes.
-    /// With no selection, nothing opens.
+    /// The rects are the selection the pane draws: the book's stored
+    /// view while a book is open, the document's otherwise. With no
+    /// selection, nothing opens.
     pub fn selection_context_menu(
         &mut self,
         page: Option<usize>,
@@ -4246,14 +4249,22 @@ impl App {
     }
 
     /// Whether the page-pixel `point` on `page` lands on the selection's
-    /// rects (task 172): the point converted to the page's PDF frame —
-    /// the same transform the hit test uses — and checked against the
-    /// page's slice's glyph boxes. `false` off every page, with no
+    /// rects (tasks 172, 210): the selection the pane actually draws —
+    /// the book's stored view while a book is open, the document's
+    /// selection otherwise — checked in its own frame. The document's
+    /// leg converts the point to the page's PDF frame — the same
+    /// transform the hit test uses — and checks the page's slice's
+    /// glyph boxes; the book's leg converts the point into the view's
+    /// bottom-left CSS frame (the overlay's flip) and checks the
+    /// slot's slice's rects. `false` off every page, with no
     /// selection, or off the selection's rects.
     fn over_selection(&self, page: Option<usize>, point: cosmic::iced::Point) -> bool {
         let Some(page) = page else {
             return false;
         };
+        if self.has_book() {
+            return self.book_over_selection(page, point);
+        }
         let Some(slice) = self
             .selection
             .as_ref()
@@ -4265,6 +4276,29 @@ impl App {
             return false;
         };
         let point = pdf_oxide::geometry::Point::new(x, y);
+        slice.rects.iter().any(|rect| rect.contains_point(&point))
+    }
+
+    /// Whether the slot's page-pixel `point` lands on the book
+    /// selection's rects (task 210): the view the overlay draws —
+    /// `None` with nothing selected, or the slice off the lazy run —
+    /// checked in the view's frame. The press's point is the page's
+    /// pixel space, top-left; the view stores the rects in the
+    /// bottom-left CSS frame (the overlay's flip) — the point
+    /// converted into it: divided by the zoom, y flipped against the
+    /// CSS page height.
+    fn book_over_selection(&self, slot: usize, point: cosmic::iced::Point) -> bool {
+        let Some(slice) = self
+            .book_selection_view
+            .as_ref()
+            .and_then(|selection| selection.slice(slot))
+        else {
+            return false;
+        };
+        let point = pdf_oxide::geometry::Point::new(
+            point.x / self.zoom,
+            crate::core::pages::PAGE_HEIGHT_CSS as f32 - point.y / self.zoom,
+        );
         slice.rects.iter().any(|rect| rect.contains_point(&point))
     }
 

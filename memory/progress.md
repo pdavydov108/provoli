@@ -1878,3 +1878,24 @@ Closed all four items the 057 review deferred:
   check: the word's blue alone over "stormy" at the zoom floor —
   filename in the task's Notes. Review round 1: APPROVE, no blocking
   findings. Gate green: 490 lib + 82 ui.
+
+## 2026-12-15 — task 210: context menu over a book selection (M27)
+- Right-pressing a book's selection now opens the Copy context menu
+  over it, like the PDF's: `over_selection` forks on `has_book()` into
+  a new private `book_over_selection` — the selection the pane actually
+  draws (the stored overlay view), the press's point converted from the
+  page's pixel space into the view's bottom-left CSS frame (the
+  overlay's flip), checked against the slot's slice's rects. The view
+  side needed nothing: the Copy item's text already rides
+  `book_selection_view` through the `selection_text` seam (207).
+- Pins (red-first): the open pin drives the wrapper's right-press
+  end-to-end through the real scrollable (the window point mirrors
+  172's pin's mapping with the book's page size, the report's slot and
+  point round-trip asserted), lands the menu, finds the Copy item by
+  id, and picks it through the clipboard mock — "stormy" written, the
+  close reported, the state closed; it was red at the open assertion
+  against the PDF-only condition. The guard pin keeps the
+  no-selection leg closed. Visual check: the Copy panel opens over
+  "stormy" with its blue beneath — filename in the task's Notes.
+  Review round 1: APPROVE, no blocking findings. Gate green: 490 lib
+  + 84 ui.
