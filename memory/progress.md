@@ -1948,3 +1948,17 @@ Closed all four items the 057 review deferred:
 - Review round 1: APPROVE, no blocking findings; the one cosmetic
   nit (the y conversion evaluated twice per call path) filed as task
   215. Gate green: 491 lib + 84 ui.
+
+## 2026-12-15 — task 215: pass the document y into the book hit test (M27)
+- The cosmetic nit task 214's review left: `hit_text` takes the
+  caller's already-computed document y instead of the slice's top;
+  `find_position` and `find_position_drag` each compute the y
+  conversion once — the margin check rides it — so
+  `f64::from(point.y) + top` sits in one place per call path. No
+  behaviour change — 213's pins guard the rules; the review verified
+  the expression is pure over immutable inputs, so the old double
+  evaluation could only ever return the same values.
+- Review round 1: APPROVE, no blocking findings; the one
+  comment-accuracy nit (the provenance citation's misread) fixed
+  during close — the parenthetical cites tasks 214, 215 per the
+  sibling docs' convention. Gate green: 491 lib + 84 ui.

@@ -899,12 +899,13 @@ impl WorkerState {
     ) -> Result<Option<(NodeId, usize)>, PageError> {
         self.resolve_at(point.unit, scale)?;
         let (top, bottom) = self.slice_frame(point.unit, point.page)?;
+        let doc_y = f64::from(point.y) + top;
         // The page's bottom margin belongs to no text — the press's
         // parity (207's collapse rule).
-        if f64::from(point.y) + top >= bottom {
+        if doc_y >= bottom {
             return Ok(None);
         }
-        self.hit_text(point, top)
+        self.hit_text(point, doc_y)
     }
 
     /// The endpoint's document position for a drag's focus (tasks 208,
@@ -914,7 +915,7 @@ impl WorkerState {
     /// of the PDF's edge rule (task 171): a drag into a margin extends
     /// to the page's last char, never into the next page's text. The
     /// chapter resolves and the slice frame cuts once per endpoint;
-    /// the frame rides through both branches (213's review nit).
+    /// the document y rides through both branches (tasks 214, 215).
     fn find_position_drag(
         &mut self,
         point: &SelectPoint,
@@ -922,7 +923,8 @@ impl WorkerState {
     ) -> Result<Option<(NodeId, usize)>, PageError> {
         self.resolve_at(point.unit, scale)?;
         let (top, bottom) = self.slice_frame(point.unit, point.page)?;
-        if f64::from(point.y) + top >= bottom {
+        let doc_y = f64::from(point.y) + top;
+        if doc_y >= bottom {
             // The margin: the slice's last text position — the last
             // inline root with a layout above the frame's bottom, at
             // the end of its laid-out text.
@@ -937,22 +939,22 @@ impl WorkerState {
             };
             return Ok(last_root_above(&resolved.doc, bottom));
         }
-        self.hit_text(point, top)
+        self.hit_text(point, doc_y)
     }
 
-    /// The hit test at a point's document y (tasks 208, 213): the
-    /// slice's top added to y, blitz's hit test over the laid-out
-    /// text — `None` off the text. The frame's cut rides in the
-    /// caller — resolved and cut once per endpoint.
+    /// The hit test at a point's document y (tasks 208, 213, 215):
+    /// blitz's hit test over the laid-out text — `None` off the text.
+    /// The caller computes the document y — the slice's top added to
+    /// y — and rides it in, so the conversion sits in one place per
+    /// call path.
     fn hit_text(
         &self,
         point: &SelectPoint,
-        top: f64,
+        doc_y: f64,
     ) -> Result<Option<(NodeId, usize)>, PageError> {
-        let doc_y = f64::from(point.y) + top;
         let Some(resolved) = self.resolved.get(&point.unit) else {
-            // The frame's cut checked the document above; the fallback
-            // pins the invariant rather than panicking.
+            // The caller's frame cut checked the document above; the
+            // fallback pins the invariant rather than panicking.
             return Err(PageError::OutOfRange {
                 what: "unit",
                 index: point.unit,
