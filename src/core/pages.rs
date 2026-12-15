@@ -456,9 +456,9 @@ impl BlitzPageSource {
         await_reply(answer)
     }
 
-    /// Selects the drag's range (tasks 207, 208): the anchor and the
-    /// focus points — each a chapter, a slice index within it, and a
-    /// point in the slice's CSS-px frame — resolve through blitz's
+    /// Selects the drag's range (tasks 207, 208, 213): the anchor and
+    /// the focus points — each a chapter, a slice index within it, and
+    /// a point in the slice's CSS-px frame — resolve through blitz's
     /// selection state machine on the worker, and the answer carries
     /// the selected text and the highlight boxes per page slice, in
     /// page order. The endpoints may sit in different chapters: each
@@ -466,7 +466,10 @@ impl BlitzPageSource {
     /// machine is per-document). `scale` is the scale to resolve the
     /// chapters at — the app passes its render scale, so the selection
     /// and the renders share the resolved-document cache. A point off
-    /// the text selects nothing.
+    /// the text within the slice selects nothing; the page's bottom
+    /// margin belongs to the page (task 213) — the focus endpoint
+    /// extends to the slice's last text position, the anchor's
+    /// endpoint selects nothing (the press's parity).
     pub fn select_range(
         &self,
         anchor: SelectPoint,
@@ -490,8 +493,9 @@ impl BlitzPageSource {
     /// frame — hit-tests on the worker and answers the same
     /// [`SelectionSlice`]s the drag answers: the word's text and its
     /// highlight boxes. A point off the text (or on a space) answers
-    /// nothing. Resolved at `scale` — the app's render scale, like the
-    /// search and the drag.
+    /// nothing — the page's bottom margin included (task 213: the
+    /// word's point stays strict, the press's parity). Resolved at
+    /// `scale` — the app's render scale, like the search and the drag.
     pub fn word_at(
         &self,
         point: SelectPoint,
@@ -753,16 +757,19 @@ impl WorkerState {
         Ok(hits)
     }
 
-    /// Selects the drag's range (tasks 207, 208): resolves the anchor's
-    /// and the focus's chapters at `scale` — the same cache the renders
-    /// and the search use — and answers with the selected text and the
-    /// highlight boxes per page slice, in page order. A same-chapter
-    /// drag keeps 207's machine walk (find, set, extend on one
-    /// document); a cross-chapter one drives each chapter's machine in
-    /// spine order — blitz's selection machine is per-document. The
+    /// Selects the drag's range (tasks 207, 208, 213): resolves the
+    /// anchor's and the focus's chapters at `scale` — the same cache the
+    /// renders and the search use — and answers with the selected text
+    /// and the highlight boxes per page slice, in page order. A
+    /// same-chapter drag keeps 207's machine walk (find, set, extend on
+    /// one document); a cross-chapter one drives each chapter's machine
+    /// in spine order — blitz's selection machine is per-document. The
     /// points are slice-local CSS px; the document's frame adds the
-    /// slice's offset to y. A point off the text selects nothing (207's
-    /// collapse rule, per endpoint).
+    /// slice's offset to y. A point off the text within the slice
+    /// selects nothing (207's collapse rule, per endpoint); the page's
+    /// bottom margin belongs to the page (task 213): the focus
+    /// endpoint extends to the slice's last text position, the
+    /// anchor's endpoint selects nothing (the press's parity).
     fn select_range(
         &mut self,
         anchor: SelectPoint,
@@ -774,18 +781,30 @@ impl WorkerState {
         }
         // The drag spans chapters: the endpoints in spine order — the
         // spine-first chapter keeps its endpoint, the spine-last its.
-        let (first_unit, first, last_unit, last) = if anchor.unit < focus.unit {
-            (anchor.unit, anchor, focus.unit, focus)
+        let (first_unit, last_unit) = if anchor.unit < focus.unit {
+            (anchor.unit, focus.unit)
         } else {
-            (focus.unit, focus, anchor.unit, anchor)
+            (focus.unit, anchor.unit)
         };
         // Both endpoints resolve through their own chapters' hit tests
-        // (the machine is per-document): a point off the text selects
-        // nothing — 207's collapse rule, per endpoint.
-        let (Some(first_pos), Some(last_pos)) = (
-            self.find_position(&first, scale)?,
-            self.find_position(&last, scale)?,
-        ) else {
+        // (the machine is per-document), each by its role (task 213):
+        // the anchor's endpoint strict — a point in the page's bottom
+        // margin belongs to no text, the press's parity — the focus's
+        // endpoint through the drag's edge rule, the margin extending
+        // to the page's last char. A point off the text within the
+        // slice selects nothing — 207's collapse rule, per endpoint.
+        let (first_pos, last_pos) = if anchor.unit < focus.unit {
+            (
+                self.find_position(&anchor, scale)?,
+                self.find_position_drag(&focus, scale)?,
+            )
+        } else {
+            (
+                self.find_position_drag(&focus, scale)?,
+                self.find_position(&anchor, scale)?,
+            )
+        };
+        let (Some(first_pos), Some(last_pos)) = (first_pos, last_pos) else {
             return Ok(Vec::new());
         };
         // The spine order's three parts, collected into one
@@ -827,45 +846,120 @@ impl WorkerState {
         Ok(())
     }
 
-    /// The endpoint's document position (tasks 208, 209): resolves the
+    /// The page slice's frame (tasks 187, 213): the slice's top — its
+    /// offset — and its bottom: the next page's top, the block-aligned
+    /// break (task 187), or, off the last page, the content's end. The
+    /// white space between the slice's last text and the bottom is the
+    /// page's bottom margin (task 187): a point at or past the bottom
+    /// sits in it.
+    fn slice_frame(&self, unit: usize, page: usize) -> Result<(f64, f64), PageError> {
+        let Some(offsets) = self.offsets.get(&unit) else {
+            // The resolve records the offsets with the document; the
+            // fallback pins the invariant rather than panicking.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            });
+        };
+        let Some(&top) = offsets.get(page) else {
+            return Err(PageError::OutOfRange {
+                what: "page",
+                index: page,
+                count: offsets.len(),
+            });
+        };
+        let Some(resolved) = self.resolved.get(&unit) else {
+            // Same invariant as the offsets above.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            });
+        };
+        let bottom = offsets
+            .get(page + 1)
+            .copied()
+            .unwrap_or_else(|| f64::from(resolved.doc.root_element().final_layout().size.height));
+        Ok((top, bottom))
+    }
+
+    /// The endpoint's document position (tasks 208, 213): resolves the
     /// chapter at `scale` and hit-tests the point in it — the slice's
     /// offset added to y, the frame the offsets cut — `None` off the
-    /// text. The drag's endpoints and the word's point resolve
-    /// through it alike.
+    /// text. A point in the page's bottom margin — the white space the
+    /// block-aligned break leaves below the slice's last text (task
+    /// 187) — belongs to no text: `None`, the press's parity (207's
+    /// collapse rule). The drag's edge rule — a focus in the margin
+    /// extends to the page's last char — lives in `find_position_drag`.
     fn find_position(
         &mut self,
         point: &SelectPoint,
         scale: f32,
     ) -> Result<Option<(NodeId, usize)>, PageError> {
         self.resolve_at(point.unit, scale)?;
-        let Some(offsets) = self.offsets.get(&point.unit) else {
-            // The resolve above records the offsets with the document,
-            // so this cannot happen; the fallback pins the invariant
-            // rather than panicking.
-            return Err(PageError::OutOfRange {
-                what: "unit",
-                index: point.unit,
-                count: self.sources.len(),
-            });
-        };
-        let Some(&top) = offsets.get(point.page) else {
-            return Err(PageError::OutOfRange {
-                what: "page",
-                index: point.page,
-                count: offsets.len(),
-            });
-        };
+        let (top, bottom) = self.slice_frame(point.unit, point.page)?;
+        let doc_y = f64::from(point.y) + top;
+        if doc_y >= bottom {
+            return Ok(None);
+        }
         let Some(resolved) = self.resolved.get(&point.unit) else {
-            // Same invariant as the offsets above.
+            // slice_frame checked the document above; the fallback
+            // pins the invariant rather than panicking.
             return Err(PageError::OutOfRange {
                 what: "unit",
                 index: point.unit,
                 count: self.sources.len(),
             });
         };
-        Ok(resolved
-            .doc
-            .find_text_position(point.x, (f64::from(point.y) + top) as f32))
+        Ok(resolved.doc.find_text_position(point.x, doc_y as f32))
+    }
+
+    /// The endpoint's document position for a drag's focus (tasks 208,
+    /// 213): a point inside the page's slice resolves through the hit
+    /// test like `find_position`; a point in the page's bottom margin
+    /// resolves to the slice's last text position — the book's mirror
+    /// of the PDF's edge rule (task 171): a drag into a margin extends
+    /// to the page's last char, never into the next page's text.
+    fn find_position_drag(
+        &mut self,
+        point: &SelectPoint,
+        scale: f32,
+    ) -> Result<Option<(NodeId, usize)>, PageError> {
+        self.resolve_at(point.unit, scale)?;
+        let (top, bottom) = self.slice_frame(point.unit, point.page)?;
+        if f64::from(point.y) + top >= bottom {
+            return self.slice_last_position(point.unit, point.page, scale);
+        }
+        self.find_position(point, scale)
+    }
+
+    /// The document position at the slice's last text (task 213): the
+    /// last inline root with a layout whose box top sits above the
+    /// slice's bottom, at the end of its laid-out text — the page's
+    /// last char, the target of a drag into the page's bottom margin.
+    /// The block-aligned break (task 187) keeps every root the slice
+    /// holds whole inside it, so the root's text end is the slice's
+    /// last text position; a slice with no such root holds no text and
+    /// the position is `None`.
+    fn slice_last_position(
+        &mut self,
+        unit: usize,
+        page: usize,
+        scale: f32,
+    ) -> Result<Option<(NodeId, usize)>, PageError> {
+        self.resolve_at(unit, scale)?;
+        let (_, bottom) = self.slice_frame(unit, page)?;
+        let Some(resolved) = self.resolved.get(&unit) else {
+            // The resolve above records the document; the fallback
+            // pins the invariant rather than panicking.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            });
+        };
+        Ok(last_root_above(&resolved.doc, bottom))
     }
 
     /// Drives one chapter's selection machine over a span (tasks 208,
@@ -921,9 +1015,13 @@ impl WorkerState {
     /// the anchor through blitz's selection state machine, sets the
     /// selection at it, and extends to the focus — blitz's own pointer
     /// loop's shape. The points are slice-local CSS px; the document's
-    /// frame adds the slice's offset to y. A point off the text
-    /// resolves to nothing — an anchor off the text selects nothing,
-    /// and a focus off it leaves the drag collapsed at the anchor.
+    /// frame adds the slice's offset to y. Each endpoint resolves by
+    /// its role (task 213): the anchor strict — a point off the text
+    /// selects nothing, and the page's bottom margin belongs to no
+    /// text (the press's parity); the focus through the drag's edge
+    /// rule — a point in the bottom margin extends to the page's last
+    /// char, and a point off the text elsewhere leaves the drag
+    /// collapsed at the anchor.
     fn select_chapter(
         &mut self,
         unit: usize,
@@ -932,6 +1030,15 @@ impl WorkerState {
         scale: f32,
     ) -> Result<Vec<SelectionSlice>, PageError> {
         self.resolve_at(unit, scale)?;
+        // The endpoints' document positions, each by its role (task
+        // 213): the anchor strict — a point off the text, the page's
+        // bottom margin included, selects nothing (the press's
+        // parity) — the focus through the drag's edge rule, the
+        // bottom margin extending to the page's last char.
+        let Some((node, offset)) = self.find_position(&anchor, scale)? else {
+            return Ok(Vec::new());
+        };
+        let focus_pos = self.find_position_drag(&focus, scale)?;
         let Some(offsets) = self.offsets.get(&unit) else {
             // The resolve above records the offsets with the document,
             // so this cannot happen; the fallback pins the invariant
@@ -950,37 +1057,18 @@ impl WorkerState {
                 count: self.sources.len(),
             });
         };
-        // The endpoints' document positions: CSS px from the chapter's
-        // top — the slice's offset added to the point's y, the frame
-        // the offsets cut.
-        let Some(&anchor_top) = offsets.get(anchor.page) else {
-            return Err(PageError::OutOfRange {
-                what: "page",
-                index: anchor.page,
-                count: offsets.len(),
-            });
-        };
-        let Some(&focus_top) = offsets.get(focus.page) else {
-            return Err(PageError::OutOfRange {
-                what: "page",
-                index: focus.page,
-                count: offsets.len(),
-            });
-        };
         // The machine: the anchor sets the selection, the focus extends
-        // it — blitz's own pointer loop's shape. No scrolling: `hit`
+        // it — blitz's own pointer loop's shape. No scrolling: the hit
         // reads the document's frame, not the viewport's (task 205's
-        // finding).
-        let Some((node, offset)) = resolved
-            .doc
-            .find_text_position(anchor.x, (f64::from(anchor.y) + anchor_top) as f32)
-        else {
-            return Ok(Vec::new());
-        };
+        // finding). A focus resolving to nothing — a point off the
+        // text within the slice — leaves the drag collapsed at the
+        // anchor.
         resolved.doc.set_text_selection(node, offset, node, offset);
-        resolved
-            .doc
-            .extend_text_selection_to_point(focus.x, (f64::from(focus.y) + focus_top) as f32);
+        if let Some((focus_node, focus_offset)) = focus_pos {
+            resolved
+                .doc
+                .update_selection_focus(focus_node, focus_offset);
+        }
         let slices = collect_selection_slices(&resolved.doc, offsets, unit, scale);
         // The machine's state is the job's scratch: the slices carry the
         // answer home, and the document's selection is cleared so a
@@ -1161,6 +1249,38 @@ fn inline_root_end(doc: &HtmlDocument, last: bool) -> Option<(NodeId, usize)> {
     }
     let mut found = None;
     walk(doc, doc.root_element(), last, &mut found);
+    found
+}
+
+/// The document position at a page slice's last text (task 213): walks
+/// the DOM in document order, keeps the last inline root with a layout
+/// whose box top sits above the slice's bottom, at the end of its
+/// laid-out text — the target of a drag into the page's bottom margin,
+/// the page's last char. The block-aligned break (task 187) keeps
+/// every root the slice holds whole inside it, so the root's text end
+/// is the slice's last text position; `None` when the slice holds no
+/// such root — a chapter without text.
+fn last_root_above(doc: &HtmlDocument, bottom: f64) -> Option<(NodeId, usize)> {
+    fn walk(doc: &HtmlDocument, node: &Node, bottom: f64, found: &mut Option<(NodeId, usize)>) {
+        if node.flags.is_inline_root()
+            && let Some(text_layout) = node
+                .element_data()
+                .and_then(|el| el.inline_layout_data.as_ref())
+            && f64::from(node.absolute_position(0.0, 0.0).y) < bottom
+        {
+            // The walk's order is the document's: each root above the
+            // bottom overwrites the last, the walk's final one the
+            // slice's.
+            *found = Some((node.id, text_layout.text.len()));
+        }
+        for &child_id in &node.children {
+            if let Some(child) = doc.get_node(child_id) {
+                walk(doc, child, bottom, found);
+            }
+        }
+    }
+    let mut found = None;
+    walk(doc, doc.root_element(), bottom, &mut found);
     found
 }
 
@@ -1887,8 +2007,9 @@ mod tests {
         assert_eq!((slices[0].unit, slices[0].page), (0, 0), "page order");
         assert_eq!((slices[1].unit, slices[1].page), (1, 0), "page order");
 
-        // An endpoint off the text collapses the selection — 207's
-        // rule, per endpoint of the cross-chapter drag.
+        // The anchor in the page's bottom margin selects nothing —
+        // the press's parity (task 213): the margin belongs to the
+        // page for a drag's focus, not for an anchor off the text.
         let off_text = SelectPoint {
             unit: 0,
             page: 0,
@@ -1899,13 +2020,35 @@ mod tests {
             .select_range(off_text, point(1, continues, true), 1.0)
             .expect("the range selects");
         assert!(slices.is_empty(), "the anchor off the text: {:?}", slices);
-        // The symmetric leg: the spine-last endpoint off the text
-        // collapses the selection too — the same guard per endpoint.
+        // The spine-last endpoint in the page's bottom margin extends
+        // to the chapter's last text char (task 213's edge rule — the
+        // margin belongs to the page): the range runs to "here.".
+        let margin_last = SelectPoint {
+            unit: 1,
+            page: 0,
+            x: 100.0,
+            y: 1100.0,
+        };
+        let slices = source
+            .select_range(point(0, stormy, false), margin_last, 1.0)
+            .expect("the range selects");
+        assert_eq!(slices.len(), 2, "one slice per touched chapter");
+        assert!(
+            slices[1].text.contains("Chapter 2") && slices[1].text.contains("here."),
+            "chapter 2's slice to its end: {:?}",
+            slices[1].text
+        );
+        // The symmetric leg: a focus off the text within the slice
+        // still collapses — 207's rule (task 213 refined it: the
+        // page's bottom margin belongs to the page, a point off the
+        // text elsewhere does not). The point sits in the gap between
+        // the chapter's two blocks — the h1's box ends at 43, the
+        // paragraph starts at 64 — inside the slice, on no text.
         let off_text_last = SelectPoint {
             unit: 1,
             page: 0,
-            x: 0.0,
-            y: 1100.0,
+            x: 400.0,
+            y: 50.0,
         };
         let slices = source
             .select_range(point(0, stormy, false), off_text_last, 1.0)
@@ -1952,6 +2095,55 @@ mod tests {
         };
         let slices = source.word_at(off_text, 1.0).expect("the word selects");
         assert!(slices.is_empty(), "off the text: {:?}", slices);
+    }
+
+    /// Task 213: a drag whose focus sits in the page's bottom margin —
+    /// the white space the block-aligned break (task 187) leaves below
+    /// the slice's last text — extends to the page's last text char,
+    /// the book's mirror of the PDF's edge rule (task 171): the
+    /// selection never leaves the page. Today the margin's point maps
+    /// past the slice — into the next page's text on a multi-page
+    /// chapter, past the content's end on the fixture's single-page
+    /// chapter, where the drag collapses at the anchor; the rule is
+    /// the same either way.
+    #[test]
+    fn blitz_source_a_drag_into_the_bottom_margin_extends_to_the_page_last_char() {
+        let source = BlitzPageSource::open(&fixture("book.epub")).expect("book opens");
+        // The fixture's last paragraph of chapter 1: "The second
+        // paragraph of the book & then some — really." — the search's
+        // box gives the anchor inside the paragraph; the focus sits in
+        // the page's bottom margin, below the content's end (the
+        // slice's bottom on the single-page chapter).
+        let second = &source
+            .search_chapter(0, "second", false, 1.0)
+            .expect("chapter searches")[0];
+        let anchor = SelectPoint {
+            unit: 0,
+            page: second.page,
+            x: second.rect.x + 1.0,
+            y: second.rect.y + second.rect.height / 2.0,
+        };
+        let margin = SelectPoint {
+            unit: 0,
+            page: second.page,
+            x: 100.0,
+            y: 1100.0,
+        };
+        let slices = source
+            .select_range(anchor, margin, 1.0)
+            .expect("the range selects");
+        assert_eq!(slices.len(), 1, "the drag stays on the page");
+        assert_eq!((slices[0].unit, slices[0].page), (0, second.page));
+        assert!(
+            slices[0].text.contains("second") && slices[0].text.contains("really"),
+            "the paragraph selected through the page's last char: {:?}",
+            slices[0].text
+        );
+        assert!(!slices[0].rects.is_empty(), "the selection highlights");
+        for rect in &slices[0].rects {
+            assert!(rect.x >= 0.0 && rect.x + rect.width <= PAGE_WIDTH_CSS as f32 + 1.0);
+            assert!(rect.y >= 0.0 && rect.y + rect.height <= PAGE_HEIGHT_CSS as f32 + 1.0);
+        }
     }
 
     /// Task 209: the word rule's boundaries — the run around a

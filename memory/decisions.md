@@ -498,3 +498,21 @@ keeps a later chapter's append from pulling the counter back off a
 match the reader stepped to. The rule generalises: the position a
 rebase targets is reported to the search state, never read from the
 view, and the rebase follows the run, never the quiet ticks between.
+
+## A page's bottom margin belongs to the page (task 213, M27, 2026-12-15)
+
+The book's drag selection resolves each endpoint by its role against
+the page slice's frame — the slice's top (its offset) and bottom (the
+next page's top, the block-aligned break's, or the content's end off
+the last page): the anchor strict, a point off the text within the
+slice selecting nothing and the bottom margin belonging to no text
+(the press's parity), the focus by the drag's edge rule, a point in
+the bottom margin extending to the slice's last text position — the
+book's mirror of the PDF's edge rule (task 171). The alternative —
+collapsing on a margin focus — would drop the paragraph's selection
+the moment the cursor entered the margin, the jump the owner reported
+in a new shape; and leaving the conversion unbounded bled the margin
+into the next page's text, the reported bug. The rule generalises:
+the slice's bottom is the page's frame — points are classified against
+it before the hit test, and the role (press or drag) decides what a
+margin point resolves to.

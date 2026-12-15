@@ -1899,3 +1899,36 @@ Closed all four items the 057 review deferred:
   "stormy" with its blue beneath — filename in the task's Notes.
   Review round 1: APPROVE, no blocking findings. Gate green: 490 lib
   + 84 ui.
+
+## 2026-12-15 — task 213: a drag into a page's bottom margin stays on the page (M27)
+- Dragging a book selection into a page's bottom margin — the white
+  space the block-aligned break (187) leaves below the slice's last
+  text — now stays on that page: the worker resolves each drag endpoint
+  by its role against the slice's frame (`slice_frame`: the next
+  page's top, the content's end off the last page). The anchor stays
+  strict — a point off the text, the margin included, selects nothing
+  (the press's parity); the focus rides the drag's edge rule — a point
+  in the margin extends to the slice's last text position
+  (`find_position_drag` → `slice_last_position` → `last_root_above`,
+  the last inline root with a layout above the bottom at its laid-out
+  text's end), the book's mirror of the PDF's edge rule (171). Before,
+  the unbounded slice-local → document-y conversion mapped the margin
+  past the slice — into the next page's text on a multi-page chapter
+  (the reported bleed), past the content's end on the fixture.
+- `select_chapter` sets the anchor through the strict resolve and
+  extends through the drag's; a focus resolving to nothing leaves the
+  drag collapsed at the anchor (`update_selection_focus` skipped — the
+  state `extend_text_selection_to_point` leaves on a miss). The
+  cross-chapter `select_range` resolves the spine-first and spine-last
+  endpoints by their roles alike.
+- Pins (red-first): the margin drag pin (focus in the margin extends
+  to the page's last char, rects inside the page) was red at the
+  slice-count assertion; the 208 cross-chapter pin's focus leg updated
+  to the refined rule — the margin focus extends to the chapter's end,
+  the off-text-within-slice collapse leg moved to the gap between the
+  chapter's two blocks (parley's `from_point` clamps horizontally, so
+  a point past the line's right edge still hits).
+- Visual check: the overlay covers the last paragraph whole with the
+  margin beneath empty — filename in the task's Notes. Review round 1:
+  APPROVE, no blocking findings; the two code nits filed as task 214.
+  Gate green: 491 lib + 84 ui.
