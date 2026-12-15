@@ -1826,3 +1826,30 @@ Closed all four items the 057 review deferred:
   page 6's match, counter "6 of 10", view unmoved — dump in the task's
   Notes. Review round 1: APPROVE, no blocking findings. Gate green:
   485 lib + 82 ui.
+
+## 2026-12-15 — task 208: book selection across chapters (M27)
+- A drag whose focus leaves the anchor's chapter now selects across
+  chapters instead of clamping to the chapter's edge: `SelectPoint`
+  carries its unit, the seam's `select_chapter` becomes `select_range`,
+  and the worker resolves both endpoints through their own chapters'
+  hit tests (blitz's machine is per-document), then drives each
+  chapter's machine in spine order — spine-first chapter endpoint→text
+  end, spine-last text start→endpoint, chapters between whole —
+  collecting one `(unit, page)`-keyed slice per page so the answer
+  reads in page order; a point off the text collapses the selection
+  per endpoint. The same-unit path keeps 207's machine walk verbatim
+  (the resolve and range-collection halves extracted); the state's
+  `focus_point` clamp is gone (the points ride their own slots).
+- Pins (red-first): the app pin drags "stormy" (chapter 1) to
+  "continues" (chapter 2) through `update()` and was red against the
+  clamp (the clamped drag lands nothing); it now asserts both slices
+  in page order with both chapters' texts and rects, and the overlay
+  maps both slots — it doubles as the clamp-removal regression. The
+  core seam pin pins `select_range` in both drag directions plus both
+  off-text legs. Visual check: the blue selection runs from "stormy"
+  through chapter 1's end, across the break, onto chapter 2's heading
+  and "The story continues" (search open and closed dumps, zoomed to
+  the floor so both page tops share the frame) — filenames in the
+  task's Notes. Review round 1: APPROVE, no blocking findings; the
+  seam pin's symmetric off-text leg added in the close. Gate green:
+  487 lib + 82 ui.

@@ -1448,10 +1448,10 @@ fn book_select_task(app: &ui::App, drag: ui::BookSelectDrag) -> Task<Message> {
                 tracing::error!("the book's page source is not the blitz source");
                 return Vec::new();
             };
-            match blitz.select_chapter(drag.unit, drag.anchor, drag.focus, scale) {
+            match blitz.select_range(drag.anchor, drag.focus, scale) {
                 Ok(slices) => slices,
                 Err(e) => {
-                    tracing::error!(unit = drag.unit, %e, "failed to select the chapter");
+                    tracing::error!(%e, "failed to select the range");
                     Vec::new()
                 }
             }
@@ -5041,6 +5041,133 @@ mod tests {
         );
         assert_eq!(app.book_selection().len(), 1, "the current answer lands");
         assert!(app.book_selection_view().is_some());
+    }
+
+    /// Task 208: a drag whose focus leaves the anchor's chapter selects
+    /// across chapters — one slice per touched page in page order —
+    /// instead of clamping to the anchor chapter's edge (207's clamp).
+    /// The press anchors on chapter 1's "stormy", the drag's focus
+    /// lands on chapter 2's "continues": both chapters' slices land.
+    #[test]
+    fn update_book_selection_drag_across_chapters_selects_both() {
+        let (mut app, _task) = boot_with(&fixture_path("book.epub"));
+        // The search's hit boxes give the drag's points: "stormy" in
+        // chapter 1 (unit 0) first...
+        let _task = update(&mut app, Message::SearchToggled);
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "stormy".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        let stormy = app.search().book_matches()[0].clone();
+        // ...the run grows into chapter 2 (the scroll report's shape,
+        // task 194's), so the focus names a slot the run holds...
+        let tops = app.page_tops(ui::Pane::Main);
+        let n = tops.len();
+        let _task = update(
+            &mut app,
+            Message::Scrolled {
+                pane: ui::Pane::Main,
+                offset: tops[n - 1],
+                viewport_height: 4000.0,
+            },
+        );
+        // ...and the second query's hits give the focus's point — the
+        // press's anchor survives the query change (the search state's
+        // own, untouched by it).
+        let _task = update(
+            &mut app,
+            Message::QueryChanged {
+                query: "continues".to_string(),
+            },
+        );
+        settle_book(&mut app);
+        let continues = app.search().book_matches()[0].clone();
+        assert_eq!(
+            (stormy.unit, continues.unit),
+            (0, 1),
+            "the fixture's chapters hold the words"
+        );
+
+        // The hit boxes ride the overlay's bottom-left frame; the
+        // drag's points are the page's pixel space, top-left — the
+        // flip back and the zoom (207's pin's shape).
+        let zoom = app.zoom();
+        let center_y = |rect: &pdf_oxide::geometry::Rect| {
+            (crate::core::pages::PAGE_HEIGHT_CSS as f32 - rect.y - rect.height / 2.0) * zoom
+        };
+        let slot_of = |hit: &crate::core::search::BookMatch| {
+            app.book_run()
+                .iter()
+                .position(|&(unit, page)| (unit, page) == (hit.unit, hit.page))
+                .expect("the run holds the hit")
+        };
+        let anchor_slot = slot_of(&stormy);
+        let focus_slot = slot_of(&continues);
+        let anchor = Point::new((stormy.rect.x + 1.0) * zoom, center_y(&stormy.rect));
+        let focus = Point::new(
+            (continues.rect.x + continues.rect.width - 1.0) * zoom,
+            center_y(&continues.rect),
+        );
+
+        // The press anchors the drag on chapter 1's word...
+        let _task = update(
+            &mut app,
+            Message::SelectionPress {
+                page: Some(anchor_slot),
+                point: anchor,
+            },
+        );
+        // ...the drag into chapter 2 dispatches the resolve; the
+        // answer lands as a `BookSelected` like any other message.
+        let task = update(
+            &mut app,
+            Message::SelectionDrag {
+                page: Some(focus_slot),
+                point: focus,
+            },
+        );
+        for message in task_messages(task) {
+            let _task = update(&mut app, message);
+        }
+
+        // Both chapters' slices landed, in page order: chapter 1's
+        // from "stormy" to the chapter's end, chapter 2's from the
+        // chapter's start to the focus's word.
+        let slices = app.book_selection();
+        assert_eq!(slices.len(), 2, "one slice per touched page");
+        assert_eq!((slices[0].unit, slices[0].page), (0, 0), "page order");
+        assert_eq!((slices[1].unit, slices[1].page), (1, 0), "page order");
+        assert!(
+            slices[0].text.contains("stormy"),
+            "chapter 1's slice: {:?}",
+            slices[0].text
+        );
+        assert!(
+            slices[0].text.contains("really"),
+            "chapter 1's slice runs to the chapter's end: {:?}",
+            slices[0].text
+        );
+        assert!(
+            slices[1].text.contains("Chapter 2"),
+            "chapter 2's slice starts at the chapter's start: {:?}",
+            slices[1].text
+        );
+        assert!(
+            slices[1].text.contains("story"),
+            "chapter 2's slice reaches the focus: {:?}",
+            slices[1].text
+        );
+        assert!(!slices[0].rects.is_empty(), "chapter 1 highlights");
+        assert!(!slices[1].rects.is_empty(), "chapter 2 highlights");
+
+        // The overlay's selection maps both slices onto the run's
+        // slots, the copy's texts joined.
+        let selection = app.book_selection_view().expect("the overlay's selection");
+        assert!(selection.slice(anchor_slot).is_some(), "the anchor's slot");
+        assert!(selection.slice(focus_slot).is_some(), "the focus's slot");
     }
 
     #[test]

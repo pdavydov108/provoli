@@ -38,7 +38,7 @@ use std::sync::{
 use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{
-    DocumentConfig, LocalName, Node, Point, local_name, node::TextLayout, util::Color,
+    DocumentConfig, LocalName, Node, NodeId, Point, local_name, node::TextLayout, util::Color,
 };
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
@@ -297,14 +297,13 @@ enum Job {
         /// Where the hits go.
         reply: Sender<Result<Vec<TextHit>, PageError>>,
     },
-    /// Select the drag's range in chapter `unit` (task 207): the anchor
-    /// and the focus points name the slices and the points within them;
-    /// the worker resolves them through blitz's selection state machine
+    /// Select the drag's range (tasks 207, 208): the anchor and the
+    /// focus points each name their own chapter's slice and the point
+    /// within it — the endpoints may sit in different chapters; the
+    /// worker resolves them through blitz's selection state machine
     /// and answers with the selected text and the boxes per page slice.
     /// Resolved at `scale` — the app's render scale, like the search.
     Select {
-        /// The chapter to select in.
-        unit: usize,
         /// The drag's anchor point.
         anchor: SelectPoint,
         /// The drag's focus point.
@@ -442,17 +441,19 @@ impl BlitzPageSource {
         await_reply(answer)
     }
 
-    /// Selects the drag's range in chapter `unit` (task 207): the anchor
-    /// and the focus points — each a slice index and a point in the
-    /// slice's CSS-px frame — resolve through blitz's selection state
-    /// machine on the worker, and the answer carries the selected text
-    /// and the highlight boxes per page slice. `scale` is the scale to
-    /// resolve the chapter at — the app passes its render scale, so the
-    /// selection and the renders share the resolved-document cache. A
-    /// drag whose anchor lands off the text selects nothing.
-    pub fn select_chapter(
+    /// Selects the drag's range (tasks 207, 208): the anchor and the
+    /// focus points — each a chapter, a slice index within it, and a
+    /// point in the slice's CSS-px frame — resolve through blitz's
+    /// selection state machine on the worker, and the answer carries
+    /// the selected text and the highlight boxes per page slice, in
+    /// page order. The endpoints may sit in different chapters: each
+    /// chapter's machine is driven in spine order (blitz's selection
+    /// machine is per-document). `scale` is the scale to resolve the
+    /// chapters at — the app passes its render scale, so the selection
+    /// and the renders share the resolved-document cache. A point off
+    /// the text selects nothing.
+    pub fn select_range(
         &self,
-        unit: usize,
         anchor: SelectPoint,
         focus: SelectPoint,
         scale: f32,
@@ -460,7 +461,6 @@ impl BlitzPageSource {
         let (reply, answer) = channel();
         self.tx
             .send(Job::Select {
-                unit,
                 anchor,
                 focus,
                 scale,
@@ -499,12 +499,15 @@ pub struct TextHit {
     pub rect: TextRect,
 }
 
-/// One endpoint of a book selection drag (task 207): the slice's index
-/// within the chapter and the point in the slice's CSS-px frame — the
-/// [`TextHit`] frame, origin top-left. Plain fields and `f32`s: owned
-/// data across the worker channel, no PDF type rides it.
+/// One endpoint of a book selection drag (tasks 207, 208): the chapter
+/// the point's slice lives in, the slice's index within the chapter,
+/// and the point in the slice's CSS-px frame — the [`TextHit`] frame,
+/// origin top-left. Plain fields and `f32`s: owned data across the
+/// worker channel, no PDF type rides it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SelectPoint {
+    /// The 0-based chapter the point's slice lives in.
+    pub unit: usize,
     /// The 0-based page slice within the chapter.
     pub page: usize,
     /// The point's x in the slice's CSS-px frame.
@@ -712,16 +715,176 @@ impl WorkerState {
         Ok(hits)
     }
 
-    /// Selects the drag's range in chapter `unit` (task 207): resolves
-    /// the chapter at `scale` if it is not cached there — the same cache
-    /// the renders and the search use — resolves the anchor and the
-    /// focus points through blitz's selection state machine, and answers
-    /// with the selected text and the highlight boxes per page slice.
-    /// The points are slice-local CSS px; the document's frame adds the
-    /// slice's offset to y. A point off the text resolves to nothing —
-    /// an anchor off the text selects nothing, and a focus off it leaves
-    /// the drag collapsed at the anchor (blitz's own pointer loop: find,
-    /// set, extend).
+    /// Selects the drag's range (tasks 207, 208): resolves the anchor's
+    /// and the focus's chapters at `scale` — the same cache the renders
+    /// and the search use — and answers with the selected text and the
+    /// highlight boxes per page slice, in page order. A same-chapter
+    /// drag keeps 207's machine walk (find, set, extend on one
+    /// document); a cross-chapter one drives each chapter's machine in
+    /// spine order — blitz's selection machine is per-document. The
+    /// points are slice-local CSS px; the document's frame adds the
+    /// slice's offset to y. A point off the text selects nothing (207's
+    /// collapse rule, per endpoint).
+    fn select_range(
+        &mut self,
+        anchor: SelectPoint,
+        focus: SelectPoint,
+        scale: f32,
+    ) -> Result<Vec<SelectionSlice>, PageError> {
+        if anchor.unit == focus.unit {
+            return self.select_chapter(anchor.unit, anchor, focus, scale);
+        }
+        // The drag spans chapters: the endpoints in spine order — the
+        // spine-first chapter keeps its endpoint, the spine-last its.
+        let (first_unit, first, last_unit, last) = if anchor.unit < focus.unit {
+            (anchor.unit, anchor, focus.unit, focus)
+        } else {
+            (focus.unit, focus, anchor.unit, anchor)
+        };
+        // Both endpoints resolve through their own chapters' hit tests
+        // (the machine is per-document): a point off the text selects
+        // nothing — 207's collapse rule, per endpoint.
+        let (Some(first_pos), Some(last_pos)) = (
+            self.find_position(&first, scale)?,
+            self.find_position(&last, scale)?,
+        ) else {
+            return Ok(Vec::new());
+        };
+        // The spine order's three parts, collected into one
+        // (chapter, page)-keyed map so the answer reads in page order:
+        // the spine-first chapter from its endpoint to the chapter's
+        // text end, the chapters between whole, the spine-last chapter
+        // from the text start to its endpoint.
+        let mut slices: BTreeMap<(usize, usize), SelectionSlice> = BTreeMap::new();
+        for unit in first_unit..=last_unit {
+            let (from, to) = if unit == first_unit {
+                (Some(first_pos), None)
+            } else if unit == last_unit {
+                (None, Some(last_pos))
+            } else {
+                (None, None)
+            };
+            for slice in self.select_chapter_span(unit, from, to, scale)? {
+                slices.insert((slice.unit, slice.page), slice);
+            }
+        }
+        Ok(slices.into_values().collect())
+    }
+
+    /// Resolves chapter `unit` at `scale` if its document is not cached
+    /// there (task 208's extraction of the resolve every job carries):
+    /// the same cache the renders and the search use — a scale change
+    /// rebuilds it, the offsets riding along with the resolve.
+    fn resolve_at(&mut self, unit: usize, scale: f32) -> Result<(), PageError> {
+        self.check_unit(unit)?;
+        let fresh = self
+            .resolved
+            .get(&unit)
+            .is_some_and(|resolved| resolved.scale == scale);
+        if !fresh {
+            let (offsets, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
+            self.offsets.insert(unit, offsets);
+            self.resolved.insert(unit, ResolvedDoc { scale, doc });
+        }
+        Ok(())
+    }
+
+    /// The drag endpoint's document position (task 208): resolves the
+    /// chapter at `scale` and hit-tests the point in it — the slice's
+    /// offset added to y, the frame the offsets cut — `None` off the
+    /// text.
+    fn find_position(
+        &mut self,
+        point: &SelectPoint,
+        scale: f32,
+    ) -> Result<Option<(NodeId, usize)>, PageError> {
+        self.resolve_at(point.unit, scale)?;
+        let Some(offsets) = self.offsets.get(&point.unit) else {
+            // The resolve above records the offsets with the document,
+            // so this cannot happen; the fallback pins the invariant
+            // rather than panicking.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: point.unit,
+                count: self.sources.len(),
+            });
+        };
+        let Some(&top) = offsets.get(point.page) else {
+            return Err(PageError::OutOfRange {
+                what: "page",
+                index: point.page,
+                count: offsets.len(),
+            });
+        };
+        let Some(resolved) = self.resolved.get(&point.unit) else {
+            // Same invariant as the offsets above.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: point.unit,
+                count: self.sources.len(),
+            });
+        };
+        Ok(resolved
+            .doc
+            .find_text_position(point.x, (f64::from(point.y) + top) as f32))
+    }
+
+    /// Drives one chapter's selection machine for the cross-chapter
+    /// span (task 208) and collects its slices: `from` and `to` name
+    /// the selection's endpoints within the chapter — `None` the
+    /// chapter's text start/end (the first/last inline root, at offset
+    /// 0 and the laid-out text's length), `Some` a resolved drag
+    /// endpoint. The machine's state is the job's scratch: cleared
+    /// after collecting, like the same-chapter walk's, so a later
+    /// render does not bake the highlights into the raster.
+    fn select_chapter_span(
+        &mut self,
+        unit: usize,
+        from: Option<(NodeId, usize)>,
+        to: Option<(NodeId, usize)>,
+        scale: f32,
+    ) -> Result<Vec<SelectionSlice>, PageError> {
+        self.resolve_at(unit, scale)?;
+        let Some(offsets) = self.offsets.get(&unit) else {
+            // The resolve above records the offsets with the document,
+            // so this cannot happen; the fallback pins the invariant
+            // rather than panicking.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            });
+        };
+        let Some(resolved) = self.resolved.get_mut(&unit) else {
+            // Same invariant as the offsets above.
+            return Err(PageError::OutOfRange {
+                what: "unit",
+                index: unit,
+                count: self.sources.len(),
+            });
+        };
+        // The chapter's own endpoints: the first/last inline root — a
+        // chapter without one contributes nothing.
+        let Some(from) = from.or_else(|| inline_root_end(&resolved.doc, false)) else {
+            return Ok(Vec::new());
+        };
+        let Some(to) = to.or_else(|| inline_root_end(&resolved.doc, true)) else {
+            return Ok(Vec::new());
+        };
+        resolved.doc.set_text_selection(from.0, from.1, to.0, to.1);
+        let slices = collect_selection_slices(&resolved.doc, offsets, unit, scale);
+        resolved.doc.clear_text_selection();
+        Ok(slices)
+    }
+
+    /// Selects the drag's range within one chapter (task 207's walk):
+    /// resolves the chapter at `scale` if it is not cached there, hits
+    /// the anchor through blitz's selection state machine, sets the
+    /// selection at it, and extends to the focus — blitz's own pointer
+    /// loop's shape. The points are slice-local CSS px; the document's
+    /// frame adds the slice's offset to y. A point off the text
+    /// resolves to nothing — an anchor off the text selects nothing,
+    /// and a focus off it leaves the drag collapsed at the anchor.
     fn select_chapter(
         &mut self,
         unit: usize,
@@ -729,18 +892,7 @@ impl WorkerState {
         focus: SelectPoint,
         scale: f32,
     ) -> Result<Vec<SelectionSlice>, PageError> {
-        self.check_unit(unit)?;
-        let fresh = self
-            .resolved
-            .get(&unit)
-            .is_some_and(|resolved| resolved.scale == scale);
-        if !fresh {
-            // A scale change rebuilds the document; the offsets ride
-            // along with the resolve, the render's shape.
-            let (offsets, doc) = resolve_chapter(&self.net, &self.sources[unit], scale);
-            self.offsets.insert(unit, offsets);
-            self.resolved.insert(unit, ResolvedDoc { scale, doc });
-        }
+        self.resolve_at(unit, scale)?;
         let Some(offsets) = self.offsets.get(&unit) else {
             // The resolve above records the offsets with the document,
             // so this cannot happen; the fallback pins the invariant
@@ -777,10 +929,9 @@ impl WorkerState {
             });
         };
         // The machine: the anchor sets the selection, the focus extends
-        // it — blitz's own pointer loop's shape. The document's frame is
-        // CSS px; the points arrive in the slice's, so the y carries the
-        // slice's top. No scrolling: `hit` reads the document's frame,
-        // not the viewport's (task 205's finding).
+        // it — blitz's own pointer loop's shape. No scrolling: `hit`
+        // reads the document's frame, not the viewport's (task 205's
+        // finding).
         let Some((node, offset)) = resolved
             .doc
             .find_text_position(anchor.x, (f64::from(anchor.y) + anchor_top) as f32)
@@ -791,77 +942,13 @@ impl WorkerState {
         resolved
             .doc
             .extend_text_selection_to_point(focus.x, (f64::from(focus.y) + focus_top) as f32);
-        // The selected ranges — one per inline root spanned, in document
-        // order — each root's geometry and text cut into page slices by
-        // the search's mapping.
-        let scale = f64::from(scale);
-        let mut slices: BTreeMap<usize, SelectionSlice> = BTreeMap::new();
-        for (node_id, start, end) in resolved.doc.get_text_selection_ranges() {
-            let Some(node) = resolved.doc.get_node(node_id) else {
-                continue;
-            };
-            let Some(text_layout) = node
-                .element_data()
-                .and_then(|el| el.inline_layout_data.as_ref())
-            else {
-                continue;
-            };
-            let (origin_x, origin_y) = inline_content_origin(node, text_layout);
-            let anchor_cursor =
-                Cursor::from_byte_index(&text_layout.layout, start, Affinity::Downstream);
-            let focus_cursor =
-                Cursor::from_byte_index(&text_layout.layout, end, Affinity::Downstream);
-            // The range's boxes: parley's selection geometry over the
-            // byte range — one rect per line the range touches — mapped
-            // to document CSS px and cut into their page slices.
-            let mut rects: Vec<TextRect> = Vec::new();
-            let mut first_page: Option<usize> = None;
-            Selection::new(anchor_cursor, focus_cursor).geometry_with(
-                &text_layout.layout,
-                |bounds, _| {
-                    let x = origin_x + bounds.x0 / scale;
-                    let y = origin_y + bounds.y0 / scale;
-                    let page = offsets.partition_point(|&top| top <= y).saturating_sub(1);
-                    first_page.get_or_insert(page);
-                    rects.push(TextRect {
-                        x: x as f32,
-                        y: (y - offsets[page]) as f32,
-                        width: ((bounds.x1 - bounds.x0) / scale) as f32,
-                        height: ((bounds.y1 - bounds.y0) / scale) as f32,
-                    });
-                },
-            );
-            // The range's page and text: the boxes' first page — a
-            // root's lines straddle a break only for a block taller
-            // than a page — and the range's slice with the sentinels
-            // filtered, the root's contribution to the selection's
-            // text.
-            let Some(first_page) = first_page else {
-                continue;
-            };
-            let Some(text) = selected_text(text_layout, start, end) else {
-                continue;
-            };
-            let slice = slices.entry(first_page).or_insert_with(|| SelectionSlice {
-                unit,
-                page: first_page,
-                text: String::new(),
-                rects: Vec::new(),
-            });
-            if !slice.text.is_empty() {
-                // The join between the roots' slices: a single space,
-                // the rule `get_selected_text` joins with.
-                slice.text.push(' ');
-            }
-            slice.text.push_str(&text);
-            slice.rects.extend(rects);
-        }
+        let slices = collect_selection_slices(&resolved.doc, offsets, unit, scale);
         // The machine's state is the job's scratch: the slices carry the
         // answer home, and the document's selection is cleared so a
         // later render of the chapter does not bake the highlights into
         // the raster — the view draws them from the slices instead.
         resolved.doc.clear_text_selection();
-        Ok(slices.into_values().collect())
+        Ok(slices)
     }
 }
 
@@ -898,6 +985,108 @@ fn selected_text(text_layout: &TextLayout, start: usize, end: usize) -> Option<S
         }
     }
     (!filtered.is_empty()).then_some(filtered)
+}
+
+/// The selected ranges as page slices (tasks 207, 208): one range per
+/// inline root spanned, in document order — each root's geometry and
+/// text cut into page slices by the search's mapping. The slices are
+/// keyed by their first page — a root's lines straddle a break only for
+/// a block taller than a page — so the answer reads in page order.
+fn collect_selection_slices(
+    doc: &HtmlDocument,
+    offsets: &[f64],
+    unit: usize,
+    scale: f32,
+) -> Vec<SelectionSlice> {
+    let scale = f64::from(scale);
+    let mut slices: BTreeMap<usize, SelectionSlice> = BTreeMap::new();
+    for (node_id, start, end) in doc.get_text_selection_ranges() {
+        let Some(node) = doc.get_node(node_id) else {
+            continue;
+        };
+        let Some(text_layout) = node
+            .element_data()
+            .and_then(|el| el.inline_layout_data.as_ref())
+        else {
+            continue;
+        };
+        let (origin_x, origin_y) = inline_content_origin(node, text_layout);
+        let anchor_cursor =
+            Cursor::from_byte_index(&text_layout.layout, start, Affinity::Downstream);
+        let focus_cursor = Cursor::from_byte_index(&text_layout.layout, end, Affinity::Downstream);
+        // The range's boxes: parley's selection geometry over the
+        // byte range — one rect per line the range touches — mapped
+        // to document CSS px and cut into their page slices.
+        let mut rects: Vec<TextRect> = Vec::new();
+        let mut first_page: Option<usize> = None;
+        Selection::new(anchor_cursor, focus_cursor).geometry_with(
+            &text_layout.layout,
+            |bounds, _| {
+                let x = origin_x + bounds.x0 / scale;
+                let y = origin_y + bounds.y0 / scale;
+                let page = offsets.partition_point(|&top| top <= y).saturating_sub(1);
+                first_page.get_or_insert(page);
+                rects.push(TextRect {
+                    x: x as f32,
+                    y: (y - offsets[page]) as f32,
+                    width: ((bounds.x1 - bounds.x0) / scale) as f32,
+                    height: ((bounds.y1 - bounds.y0) / scale) as f32,
+                });
+            },
+        );
+        // The range's page and text: the boxes' first page, and the
+        // range's slice with the sentinels filtered, the root's
+        // contribution to the selection's text.
+        let Some(first_page) = first_page else {
+            continue;
+        };
+        let Some(text) = selected_text(text_layout, start, end) else {
+            continue;
+        };
+        let slice = slices.entry(first_page).or_insert_with(|| SelectionSlice {
+            unit,
+            page: first_page,
+            text: String::new(),
+            rects: Vec::new(),
+        });
+        if !slice.text.is_empty() {
+            // The join between the roots' slices: a single space,
+            // the rule `get_selected_text` joins with.
+            slice.text.push(' ');
+        }
+        slice.text.push_str(&text);
+        slice.rects.extend(rects);
+    }
+    slices.into_values().collect()
+}
+
+/// The chapter's text endpoint (task 208): the first or the last
+/// inline root's document position, walked in document order — offset
+/// 0 for the start, the laid-out text's length for the end. `None`
+/// when the chapter holds no inline root with a layout.
+fn inline_root_end(doc: &HtmlDocument, last: bool) -> Option<(NodeId, usize)> {
+    fn walk(doc: &HtmlDocument, node: &Node, last: bool, found: &mut Option<(NodeId, usize)>) {
+        if node.flags.is_inline_root()
+            && let Some(text_layout) = node
+                .element_data()
+                .and_then(|el| el.inline_layout_data.as_ref())
+        {
+            // The first root keeps its slot; the last overwrites as
+            // the walk reaches it.
+            if found.is_none() || last {
+                let offset = if last { text_layout.text.len() } else { 0 };
+                *found = Some((node.id, offset));
+            }
+        }
+        for &child_id in &node.children {
+            if let Some(child) = doc.get_node(child_id) {
+                walk(doc, child, last, found);
+            }
+        }
+    }
+    let mut found = None;
+    walk(doc, doc.root_element(), last, &mut found);
+    found
 }
 
 /// Walks the chapter's DOM collecting the search hits (task 206): every
@@ -1105,13 +1294,12 @@ fn worker_loop(mut state: WorkerState, rx: Receiver<Job>) {
                 let _ = reply.send(state.search_chapter(unit, &query, case_sensitive, scale));
             }
             Job::Select {
-                unit,
                 anchor,
                 focus,
                 scale,
                 reply,
             } => {
-                let _ = reply.send(state.select_chapter(unit, anchor, focus, scale));
+                let _ = reply.send(state.select_range(anchor, focus, scale));
             }
         }
     }
@@ -1490,22 +1678,19 @@ mod tests {
             .expect("chapter searches");
         let hit = hits[0];
         let mid_y = hit.rect.y + hit.rect.height / 2.0;
+        let point = |x| SelectPoint {
+            unit: 0,
+            page: hit.page,
+            x,
+            y: mid_y,
+        };
         let slices = source
-            .select_chapter(
-                0,
-                SelectPoint {
-                    page: hit.page,
-                    x: hit.rect.x + 1.0,
-                    y: mid_y,
-                },
-                SelectPoint {
-                    page: hit.page,
-                    x: hit.rect.x + hit.rect.width - 1.0,
-                    y: mid_y,
-                },
+            .select_range(
+                point(hit.rect.x + 1.0),
+                point(hit.rect.x + hit.rect.width - 1.0),
                 1.0,
             )
-            .expect("chapter selects");
+            .expect("the range selects");
         assert_eq!(slices.len(), 1, "the drag stays on one page");
         let slice = &slices[0];
         assert_eq!(slice.unit, 0);
@@ -1520,6 +1705,93 @@ mod tests {
             assert!(rect.x >= 0.0 && rect.x + rect.width <= PAGE_WIDTH_CSS as f32 + 1.0);
             assert!(rect.y >= 0.0 && rect.y + rect.height <= PAGE_HEIGHT_CSS as f32 + 1.0);
         }
+    }
+
+    /// Task 208: a drag whose endpoints sit in different chapters
+    /// selects across them — one slice per touched page in page order,
+    /// the spine-first chapter from its endpoint to the chapter's text
+    /// end, the spine-last chapter from the text start to its
+    /// endpoint — in both drag directions (the machine normalizes
+    /// direction; the answer reads in page order either way).
+    #[test]
+    fn blitz_source_selects_across_chapters() {
+        let source = BlitzPageSource::open(&fixture("book.epub")).expect("book opens");
+        // The fixture's words and their hit boxes: "stormy" in chapter
+        // 1 (unit 0), "continues" in chapter 2 (unit 1) — the search's
+        // boxes give the drag's points, the same frame the points take.
+        let stormy = &source
+            .search_chapter(0, "stormy", false, 1.0)
+            .expect("chapter searches")[0];
+        let continues = &source
+            .search_chapter(1, "continues", false, 1.0)
+            .expect("chapter searches")[0];
+        let point = |unit: usize, hit: &TextHit, at_right_edge: bool| SelectPoint {
+            unit,
+            page: hit.page,
+            x: if at_right_edge {
+                hit.rect.x + hit.rect.width - 1.0
+            } else {
+                hit.rect.x + 1.0
+            },
+            y: hit.rect.y + hit.rect.height / 2.0,
+        };
+
+        // Down the spine: the anchor in chapter 1, the focus in
+        // chapter 2 — chapter 1's slice runs to the chapter's end
+        // (past "really."), chapter 2's starts at the chapter's start
+        // (the heading) and reaches the focus's word.
+        let slices = source
+            .select_range(point(0, stormy, false), point(1, continues, true), 1.0)
+            .expect("the range selects");
+        assert_eq!(slices.len(), 2, "one slice per touched chapter");
+        assert_eq!((slices[0].unit, slices[0].page), (0, 0), "page order");
+        assert_eq!((slices[1].unit, slices[1].page), (1, 0), "page order");
+        assert!(
+            slices[0].text.contains("stormy") && slices[0].text.contains("really"),
+            "chapter 1's slice: {:?}",
+            slices[0].text
+        );
+        assert!(
+            slices[1].text.contains("Chapter 2") && slices[1].text.contains("story"),
+            "chapter 2's slice: {:?}",
+            slices[1].text
+        );
+        assert!(!slices[0].rects.is_empty(), "chapter 1 highlights");
+        assert!(!slices[1].rects.is_empty(), "chapter 2 highlights");
+
+        // Up the spine: the endpoints swapped — the same two slices in
+        // the same page order (the machine normalizes the direction).
+        let slices = source
+            .select_range(point(1, continues, true), point(0, stormy, false), 1.0)
+            .expect("the range selects");
+        assert_eq!(slices.len(), 2, "one slice per touched chapter");
+        assert_eq!((slices[0].unit, slices[0].page), (0, 0), "page order");
+        assert_eq!((slices[1].unit, slices[1].page), (1, 0), "page order");
+
+        // An endpoint off the text collapses the selection — 207's
+        // rule, per endpoint of the cross-chapter drag.
+        let off_text = SelectPoint {
+            unit: 0,
+            page: 0,
+            x: 0.0,
+            y: 1100.0,
+        };
+        let slices = source
+            .select_range(off_text, point(1, continues, true), 1.0)
+            .expect("the range selects");
+        assert!(slices.is_empty(), "the anchor off the text: {:?}", slices);
+        // The symmetric leg: the spine-last endpoint off the text
+        // collapses the selection too — the same guard per endpoint.
+        let off_text_last = SelectPoint {
+            unit: 1,
+            page: 0,
+            x: 0.0,
+            y: 1100.0,
+        };
+        let slices = source
+            .select_range(point(0, stormy, false), off_text_last, 1.0)
+            .expect("the range selects");
+        assert!(slices.is_empty(), "the focus off the text: {:?}", slices);
     }
 
     #[test]

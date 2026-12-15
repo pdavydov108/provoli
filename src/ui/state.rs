@@ -312,14 +312,13 @@ pub struct App {
     pane_state: pane_grid::State<Pane>,
 }
 
-/// One book selection drag's dispatch (task 207): the chapter the drag
-/// selects in, the anchor and the focus points in the slice's CSS-px
-/// frame, and the generation the answer carries — the state stamps the
-/// generation at the dispatch, and a stale answer drops at the arm.
+/// One book selection drag's dispatch (tasks 207, 208): the anchor and
+/// the focus points — each naming its own chapter — in the slice's
+/// CSS-px frame, and the generation the answer carries — the state
+/// stamps the generation at the dispatch, and a stale answer drops at
+/// the arm.
 #[derive(Debug, Clone, Copy)]
 pub struct BookSelectDrag {
-    /// The chapter the anchor and the focus live in.
-    pub unit: usize,
     /// The drag's anchor point.
     pub anchor: crate::core::pages::SelectPoint,
     /// The drag's focus point.
@@ -1882,9 +1881,9 @@ impl App {
         self.rebuild_book_selection_view();
     }
 
-    /// The book's selection drag (task 207): the wrapper's report of a
-    /// drag's movement — the slot under the cursor (`None` off every
-    /// page) and the point in the page's pixel space. Returns the
+    /// The book's selection drag (tasks 207, 208): the wrapper's report
+    /// of a drag's movement — the slot under the cursor (`None` off
+    /// every page) and the point in the page's pixel space. Returns the
     /// dispatch to run, stamped with the generation the answer must
     /// carry, or `None` when there is nothing to dispatch: no anchor
     /// (no press on a page), a slot off the run (the run re-origined
@@ -1895,13 +1894,9 @@ impl App {
     /// slot the press stored names the `(unit, page)` pair at movement
     /// time — and convert into the slice's CSS-px frame: the page's
     /// pixel space is the CSS geometry times the zoom, so the point
-    /// divides by it (both frames are top-left origin; no flip).
-    ///
-    /// A drag whose focus leaves the anchor's chapter clamps to the
-    /// chapter's edge — the run's first or last slot of the chapter,
-    /// at the slot's top or bottom edge: cross-chapter selection is a
-    /// follow-up, and the run covers whole chapters, so the clamp
-    /// names the chapter's own edge.
+    /// divides by it (both frames are top-left origin; no flip). Each
+    /// point carries its slot's chapter: a drag whose focus leaves the
+    /// anchor's chapter selects across chapters (task 208).
     pub fn book_select_drag(
         &mut self,
         slot: Option<usize>,
@@ -1920,14 +1915,14 @@ impl App {
         };
         let zoom = self.zoom;
         let anchor = crate::core::pages::SelectPoint {
+            unit: anchor_unit,
             page: anchor_page,
             x: anchor_point.x / zoom,
             y: anchor_point.y / zoom,
         };
-        let focus = self.focus_point(focus_slot, point, anchor_slot, anchor_unit, zoom)?;
+        let focus = self.focus_point(focus_slot, point, zoom)?;
         self.book_select_generation += 1;
         Some(BookSelectDrag {
-            unit: anchor_unit,
             anchor,
             focus,
             generation: self.book_select_generation,
@@ -1950,53 +1945,24 @@ impl App {
         self.rebuild_book_selection_view();
     }
 
-    /// The drag's focus point (task 207): the reported slot's point
-    /// converted into the slice's CSS-px frame — and, when the slot
-    /// sits in another chapter than the anchor's, clamped to the
-    /// anchor chapter's edge (the run's first or last slot of the
-    /// chapter, at the slot's top or bottom edge). `None` when the
-    /// slot is off the run.
+    /// The drag's focus point (tasks 207, 208): the reported slot's
+    /// point converted into the slice's CSS-px frame, naming the slot's
+    /// chapter. `None` when the slot is off the run. A focus in another
+    /// chapter than the anchor's is no longer clamped to the anchor
+    /// chapter's edge (task 208): the point rides its own chapter, and
+    /// the worker's resolve selects across chapters.
     fn focus_point(
         &self,
         focus_slot: usize,
         point: cosmic::iced::Point,
-        anchor_slot: usize,
-        anchor_unit: usize,
         zoom: f32,
     ) -> Option<crate::core::pages::SelectPoint> {
         let &(focus_unit, focus_page) = self.book_run.get(focus_slot)?;
-        if focus_unit == anchor_unit {
-            return Some(crate::core::pages::SelectPoint {
-                page: focus_page,
-                x: point.x / zoom,
-                y: point.y / zoom,
-            });
-        }
-        // Another chapter than the anchor's: clamp to the anchor
-        // chapter's edge — the run's last (a drag past its end) or
-        // first (before its start) slot of the chapter, at the slot's
-        // bottom or top edge. The x keeps the drag's own.
-        let (page, y) = if focus_slot > anchor_slot {
-            let last = self
-                .book_run
-                .iter()
-                .rev()
-                .position(|&(unit, _)| unit == anchor_unit)?;
-            (
-                self.book_run[self.book_run.len() - 1 - last].1,
-                crate::core::pages::PAGE_HEIGHT_CSS as f32,
-            )
-        } else {
-            let first = self
-                .book_run
-                .iter()
-                .position(|&(unit, _)| unit == anchor_unit)?;
-            (self.book_run[first].1, 0.0)
-        };
         Some(crate::core::pages::SelectPoint {
-            page,
+            unit: focus_unit,
+            page: focus_page,
             x: point.x / zoom,
-            y,
+            y: point.y / zoom,
         })
     }
 
