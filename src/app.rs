@@ -25,6 +25,11 @@ use crate::ui;
 pub enum Message {
     PageRendered {
         index: usize,
+        /// The render generation the creating task captured (task
+        /// 216): a stamp that no longer matches drops the landing —
+        /// the render was queued for a document the reader no longer
+        /// shows, and its pixels would land in the new one's slots.
+        generation: u64,
         image: Handle,
     },
     /// A page of the open book's rendered view (task 185): the seam's
@@ -32,14 +37,23 @@ pub enum Message {
     /// along so a render whose `(unit, page)` the run no longer holds
     /// drops at the arm (task 194) — a chapter switch mid-render leaves
     /// the old run's jobs in flight; their images would land in another
-    /// chapter's slots.
+    /// chapter's slots. The generation stamp drops renders queued
+    /// before a book switch, which the pair cannot see: chapter 0's
+    /// pairs are positionally identical across books (task 216).
     BookPageRendered {
         unit: usize,
         page: usize,
+        /// The render generation the creating task captured (task
+        /// 216), as `PageRendered`'s — the book-level counterpart of
+        /// the pair's chapter-level guard.
+        generation: u64,
         image: Handle,
     },
     ThumbnailRendered {
         index: usize,
+        /// The render generation the creating task captured (task
+        /// 216), as `PageRendered`'s.
+        generation: u64,
         image: Handle,
     },
     /// `pane` reports its scroll offset `offset` (in pixels from the top
@@ -55,34 +69,24 @@ pub enum Message {
     /// The user clicked the thumbnail of page `page`, or the outline or
     /// user-bookmark row that points to it: scroll the main pane to that
     /// page.
-    ThumbnailClicked {
-        page: usize,
-    },
+    ThumbnailClicked { page: usize },
     /// The user clicked a chapter row of the open book's table of
     /// contents (task 179): show that chapter in the main pane, at its
     /// top.
-    ChapterClicked {
-        chapter: usize,
-    },
+    ChapterClicked { chapter: usize },
     /// The user pressed the search open or close button.
     SearchToggled,
     /// The user typed `query` into the search field: stored, and run
     /// by the settling tick (task 168), not per keystroke.
-    QueryChanged {
-        query: String,
-    },
+    QueryChanged { query: String },
     /// The settling tick (task 168): the search field went quiet
     /// between ticks — run the pending query, if any.
     SearchSettle,
     /// The user pressed the search next or previous button.
-    SearchStep {
-        step: ui::SearchStep,
-    },
+    SearchStep { step: ui::SearchStep },
     /// The user toggled the search's "Aa" match-case flag (task 071) to
     /// `case_sensitive`: re-run the open query with it.
-    SearchCaseToggled {
-        case_sensitive: bool,
-    },
+    SearchCaseToggled { case_sensitive: bool },
     /// One chapter of the open book's search landed (task 206): the
     /// worker's hits for `query`, mapped to the book's overlay frame.
     /// The query and the dispatch's generation ride along so a result
@@ -103,9 +107,7 @@ pub enum Message {
         slices: Vec<core::pages::SelectionSlice>,
     },
     /// The user pressed the left pane's mode tab for `mode` (task 069).
-    LeftModeChanged {
-        mode: ui::LeftMode,
-    },
+    LeftModeChanged { mode: ui::LeftMode },
     /// The user pressed the header's left-pane toggle (task 128): hide
     /// the pane, or show it again at its previous width.
     LeftPaneToggled,
@@ -116,25 +118,17 @@ pub enum Message {
     /// The user pressed the × on the `index`-th user bookmark row (task
     /// 070) — the storage file's order: remove it from state and persist
     /// it.
-    BookmarkRemoved {
-        index: usize,
-    },
+    BookmarkRemoved { index: usize },
     /// The user pressed the `index`-th user bookmark row (task 070) —
     /// the storage file's order: navigates to the row's page.
-    BookmarkClicked {
-        index: usize,
-    },
+    BookmarkClicked { index: usize },
     /// The user double-pressed the `index`-th user bookmark row (task
     /// 094, the fork's native double-click, task 122): starts editing
     /// the row's title, focused.
-    BookmarkDoubleClicked {
-        index: usize,
-    },
+    BookmarkDoubleClicked { index: usize },
     /// The user typed `title` into the editing row's field (task 094):
     /// the app keeps the draft, the field renders it.
-    BookmarkEditInput {
-        title: String,
-    },
+    BookmarkEditInput { title: String },
     /// The user pressed Enter in the editing row's field (task 094):
     /// save the typed title — trimmed; a blank title is rejected, the
     /// row keeps its title — and persist it; the edit ends either way.
@@ -144,21 +138,15 @@ pub enum Message {
     BookmarkEditCanceled,
     /// The user zoomed the main pane — the View menu's zoom rows
     /// (task 134) or Ctrl+wheel over it.
-    Zoom {
-        change: ui::Zoom,
-    },
+    Zoom { change: ui::Zoom },
     /// The user typed `text` into the header's jump-to-page field
     /// (task 060; task 102 moved it into the header): the field shows it
     /// until it is submitted or a scroll report makes it mirror the
     /// scroll state again.
-    JumpField {
-        text: String,
-    },
+    JumpField { text: String },
     /// The user submitted the header's jump-to-page field (task 060;
     /// task 102) with `text`: scroll both panes to the page it names.
-    JumpSubmitted {
-        text: String,
-    },
+    JumpSubmitted { text: String },
     /// The user pressed the File menu's "New window" row (task 137) or
     /// the Ctrl+Shift+N hotkey: spawn the independent `provoli`
     /// process that will own the new window — its own state, its own
@@ -185,19 +173,13 @@ pub enum Message {
     ChatSettings,
     /// The user typed `text` into the chat settings dialog's base URL
     /// field (task 158): the app keeps the draft, the field renders it.
-    ChatBaseUrlChanged {
-        text: String,
-    },
+    ChatBaseUrlChanged { text: String },
     /// The user typed `text` into the chat settings dialog's model
     /// field (task 158).
-    ChatModelChanged {
-        text: String,
-    },
+    ChatModelChanged { text: String },
     /// The user typed `text` into the chat settings dialog's key field
     /// (task 158): blank keeps the stored key.
-    ChatKeyChanged {
-        text: String,
-    },
+    ChatKeyChanged { text: String },
     /// The user pressed the chat settings dialog's Save (task 158):
     /// commit the settings, store a typed key, close.
     ChatSettingsSaved,
@@ -218,9 +200,7 @@ pub enum Message {
     /// the app applies it to the content it owns — the field renders
     /// that content, and the only other writer is the wholesale
     /// install (the quote action's draft replacement).
-    ChatEdit {
-        action: text_editor::Action,
-    },
+    ChatEdit { action: text_editor::Action },
     /// The user pressed the chat panel's Send (task 159): the typed
     /// turn joins the history and the seam's request goes out.
     ChatSend,
@@ -238,21 +218,15 @@ pub enum Message {
     },
     /// The user clicked a link in the assistant's markdown reply (task
     /// 166): open `uri` in the default browser.
-    ChatLinkClicked {
-        uri: String,
-    },
+    ChatLinkClicked { uri: String },
     /// The user chose a file to open — the picker returned `path`, or they
     /// pressed a recent-files entry: open it, replacing the loaded document.
-    FileChosen {
-        path: PathBuf,
-    },
+    FileChosen { path: PathBuf },
     /// The user pressed the header File menu's `index`-th recent entry
     /// (task 102): the menu's actions must be `Copy`, so the entry is
     /// referenced by its index in the recents list as displayed; the app
     /// resolves it against that list.
-    RecentOpened {
-        index: usize,
-    },
+    RecentOpened { index: usize },
     /// The user cancelled the file picker.
     FilePickerCancelled,
     /// The user pressed the open-failure banner's × (task 188):
@@ -260,20 +234,14 @@ pub enum Message {
     OpenFailureDismissed,
     /// The window reports its size (task 063): update the stored window
     /// layout; the debounced save persists it.
-    WindowResized {
-        size: Size,
-    },
+    WindowResized { size: Size },
     /// The window reports its position (task 063): update the stored window
     /// layout; the debounced save persists it.
-    WindowMoved {
-        position: Point,
-    },
+    WindowMoved { position: Point },
     /// A window opened (task 177): ask the runtime for its scale factor —
     /// the initial density, which the compositor may never report as a
     /// `Rescaled` event. The query's answer is [`Message::ScaleFactor`].
-    WindowOpened {
-        id: cosmic::iced::window::Id,
-    },
+    WindowOpened { id: cosmic::iced::window::Id },
     /// The window's scale factor (task 177): the display density moved —
     /// the `Opened` query's answer, or the compositor's `Rescaled`. The
     /// rasters re-render at the factor times the logical scales; the
@@ -305,23 +273,14 @@ pub enum Message {
     /// A press over the main pane's pages (task 169): the page under
     /// the cursor (`None` off every page) and the point in the page's
     /// pixel space — the selection wrapper's press.
-    SelectionPress {
-        page: Option<usize>,
-        point: Point,
-    },
+    SelectionPress { page: Option<usize>, point: Point },
     /// A drag over the main pane's pages (task 169), as the press: the
     /// selection wrapper's drag movement.
-    SelectionDrag {
-        page: Option<usize>,
-        point: Point,
-    },
+    SelectionDrag { page: Option<usize>, point: Point },
     /// A double-press over the main pane's pages (task 170), as the
     /// press: the selection wrapper's double-press, selecting the word
     /// under the cursor.
-    SelectionWord {
-        page: Option<usize>,
-        point: Point,
-    },
+    SelectionWord { page: Option<usize>, point: Point },
     /// A right-press over the main pane's pages (task 172): the page
     /// under the cursor (`None` off every page), the point in the
     /// page's pixel space, and the cursor's content-space position —
@@ -1163,8 +1122,13 @@ fn focus_search_if_open(open: bool) -> Task<Message> {
 }
 
 /// The `PageRendered` arm: store the page, evicting what the
-/// viewports left behind.
-fn page_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Message> {
+/// viewports left behind — but only while the stamp matches the
+/// current render generation (task 216): a render queued for an
+/// earlier document would paint the new one's slots.
+fn page_rendered(app: &mut ui::App, index: usize, generation: u64, image: Handle) -> Task<Message> {
+    if generation != app.render_generation() {
+        return Task::none();
+    }
     app.complete_page(index, image);
     // The render can land after the user scrolled past its page
     // (task 057): evict what the viewports left behind.
@@ -1172,14 +1136,26 @@ fn page_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Message
     Task::none()
 }
 
-/// The `BookPageRendered` arm (tasks 185, 194): store the book's page —
-/// but only while the run still holds the image's `(unit, page)` pair.
-/// A chapter switch mid-render re-prepares the slots for the new run:
-/// the pair is no longer in it, and landing the image would paint
-/// another chapter's page. The stale image drops; the new run's own
-/// render task fills its slots. The pair's slot is the run's index —
-/// the column's read path.
-fn book_page_rendered(app: &mut ui::App, unit: usize, page: usize, image: Handle) -> Task<Message> {
+/// The `BookPageRendered` arm (tasks 185, 194, 216): store the book's
+/// page — but only while the stamp matches the current render
+/// generation and the run still holds the image's `(unit, page)` pair.
+/// The stamp drops renders queued for another book: a book-to-book
+/// switch re-prepares chapter 0's slots positionally identically, and
+/// the pair guard cannot see the swap. A chapter switch mid-render
+/// re-prepares the slots for the new run: the pair is no longer in it,
+/// and landing the image would paint another chapter's page. The
+/// stale image drops; the new run's own render task fills its slots.
+/// The pair's slot is the run's index — the column's read path.
+fn book_page_rendered(
+    app: &mut ui::App,
+    unit: usize,
+    page: usize,
+    generation: u64,
+    image: Handle,
+) -> Task<Message> {
+    if generation != app.render_generation() {
+        return Task::none();
+    }
     let slot = app
         .book_run()
         .iter()
@@ -1194,8 +1170,17 @@ fn book_page_rendered(app: &mut ui::App, unit: usize, page: usize, image: Handle
 }
 
 /// The `ThumbnailRendered` arm: store the thumbnail, evicting what
-/// the viewports left behind.
-fn thumbnail_rendered(app: &mut ui::App, index: usize, image: Handle) -> Task<Message> {
+/// the viewports left behind — with the generation guard as
+/// [`page_rendered`]'s (task 216).
+fn thumbnail_rendered(
+    app: &mut ui::App,
+    index: usize,
+    generation: u64,
+    image: Handle,
+) -> Task<Message> {
+    if generation != app.render_generation() {
+        return Task::none();
+    }
     app.complete_thumbnail(index, image);
     app.evict_offscreen();
     Task::none()
@@ -1519,7 +1504,13 @@ fn zoom(app: &mut ui::App, change: ui::Zoom) -> Task<Message> {
             // The viewport's pages re-render at the new scale (the
             // document is part of the refresh — it cannot be absent
             // here).
-            render_task(doc, ui::Pane::Main, app.render_scale(ui::Pane::Main), pages),
+            render_task(
+                doc,
+                ui::Pane::Main,
+                app.render_scale(ui::Pane::Main),
+                pages,
+                app.render_generation(),
+            ),
         ),
         // The book (tasks 185, 194): the seam re-renders the run's
         // pages at the new scale.
@@ -2120,8 +2111,15 @@ fn scale_factor(app: &mut ui::App, factor: f32) -> Task<Message> {
                 ui::Pane::Main,
                 app.render_scale(ui::Pane::Main),
                 main,
+                app.render_generation(),
             ),
-            render_task(doc, ui::Pane::Left, app.render_scale(ui::Pane::Left), left),
+            render_task(
+                doc,
+                ui::Pane::Left,
+                app.render_scale(ui::Pane::Left),
+                left,
+                app.render_generation(),
+            ),
         ]),
         // The book (task 185): one pane, rendered through the seam at
         // the new density.
@@ -2166,11 +2164,22 @@ fn save_due(app: &mut ui::App) -> Task<Message> {
 /// press is dropped).
 pub fn update(app: &mut ui::App, message: Message) -> Task<Message> {
     match message {
-        Message::PageRendered { index, image } => page_rendered(app, index, image),
-        Message::BookPageRendered { unit, page, image } => {
-            book_page_rendered(app, unit, page, image)
-        }
-        Message::ThumbnailRendered { index, image } => thumbnail_rendered(app, index, image),
+        Message::PageRendered {
+            index,
+            generation,
+            image,
+        } => page_rendered(app, index, generation, image),
+        Message::BookPageRendered {
+            unit,
+            page,
+            generation,
+            image,
+        } => book_page_rendered(app, unit, page, generation, image),
+        Message::ThumbnailRendered {
+            index,
+            generation,
+            image,
+        } => thumbnail_rendered(app, index, generation, image),
         Message::Scrolled {
             pane,
             offset,
@@ -2490,12 +2499,14 @@ fn first_render(app: &mut ui::App, doc: Arc<core::open::Document>) -> Task<Messa
             ui::Pane::Main,
             app.render_scale(ui::Pane::Main),
             main_pages,
+            app.render_generation(),
         ),
         render_task(
             doc,
             ui::Pane::Left,
             app.render_scale(ui::Pane::Left),
             left_pages,
+            app.render_generation(),
         ),
     ])
 }
@@ -2520,12 +2531,15 @@ fn book_first_render(app: &mut ui::App) -> Task<Message> {
 /// stays pending). `scale` is the caller's: the main pane renders at the
 /// user's zoom, the left pane at `THUMBNAIL_SCALE` (task 059) — each
 /// times the window's scale factor, so the rasters match physical pixels
-/// (task 177).
+/// (task 177). Every message carries the `generation` captured at task
+/// creation (task 216): a landing whose stamp no longer matches the
+/// state's drops — the render was queued for a swapped-out file.
 fn render_task(
     doc: Arc<core::open::Document>,
     pane: ui::Pane,
     scale: f32,
     pages: Vec<usize>,
+    generation: u64,
 ) -> Task<Message> {
     Task::stream(
         stream::iter(pages)
@@ -2533,7 +2547,7 @@ fn render_task(
                 let doc = Arc::clone(&doc);
                 async move {
                     match core::render::render_page(&doc, index, scale) {
-                        Ok(page) => Some(render_message(pane, index, page)),
+                        Ok(page) => Some(render_message(pane, index, generation, page)),
                         Err(e) => {
                             match pane {
                                 ui::Pane::Main => {
@@ -2585,7 +2599,13 @@ fn scrolled_task(
             // The main pane renders at the user's zoom, the thumbnails
             // never do (task 059) — both times the window's scale
             // factor (task 177), so the rasters match physical pixels.
-            render_task(doc, pane, app.render_scale(pane), pages)
+            render_task(
+                doc,
+                pane,
+                app.render_scale(pane),
+                pages,
+                app.render_generation(),
+            )
         })
     };
     match (sync_task, render_task) {
@@ -2595,12 +2615,27 @@ fn scrolled_task(
     }
 }
 
-/// The message for `pane`'s render of `index`.
-fn render_message(pane: ui::Pane, index: usize, page: core::render::PageImage) -> Message {
+/// The message for `pane`'s render of `index`, stamped with the
+/// generation captured at task creation (task 216) — the landing arms
+/// drop a stamp that no longer matches.
+fn render_message(
+    pane: ui::Pane,
+    index: usize,
+    generation: u64,
+    page: core::render::PageImage,
+) -> Message {
     let image = page_handle(page);
     match pane {
-        ui::Pane::Main => Message::PageRendered { index, image },
-        ui::Pane::Left => Message::ThumbnailRendered { index, image },
+        ui::Pane::Main => Message::PageRendered {
+            index,
+            generation,
+            image,
+        },
+        ui::Pane::Left => Message::ThumbnailRendered {
+            index,
+            generation,
+            image,
+        },
     }
 }
 
@@ -2629,7 +2664,12 @@ fn book_render(app: &ui::App, pages: Vec<usize>) -> Option<Task<Message>> {
     if jobs.is_empty() {
         return None;
     }
-    Some(book_render_task(source, scale, jobs))
+    Some(book_render_task(
+        source,
+        scale,
+        jobs,
+        app.render_generation(),
+    ))
 }
 
 /// The book's background render (task 185): [`render_task`]'s stream
@@ -2637,13 +2677,16 @@ fn book_render(app: &ui::App, pages: Vec<usize>) -> Option<Task<Message>> {
 /// requests' order (nearest first) the workers' queue order, failures
 /// logged and skipped like the document's, their placeholders staying
 /// pending. The `(unit, page)` pair rides in every message (task 194),
-/// so a render whose pair the run no longer holds drops at the arm.
+/// so a render whose pair the run no longer holds drops at the arm;
+/// the generation stamp (task 216) drops renders queued before a book
+/// switch, which the pair cannot see.
 ///
 /// [1]: crate::core::pages::PageSource
 fn book_render_task(
     source: Arc<dyn core::pages::PageSource>,
     scale: f32,
     jobs: Vec<(usize, usize)>,
+    generation: u64,
 ) -> Task<Message> {
     Task::stream(
         stream::iter(jobs)
@@ -2651,7 +2694,7 @@ fn book_render_task(
                 let source = Arc::clone(&source);
                 async move {
                     match source.render_page(unit, page, scale) {
-                        Ok(image) => Some(book_render_message(unit, page, image)),
+                        Ok(image) => Some(book_render_message(unit, page, generation, image)),
                         Err(e) => {
                             tracing::error!(unit, page, %e, "failed to render book page");
                             None
@@ -2664,11 +2707,19 @@ fn book_render_task(
 }
 
 /// The message for the book's render of page `page` of chapter
-/// `unit` (tasks 185, 194).
-fn book_render_message(unit: usize, page: usize, image: core::render::PageImage) -> Message {
+/// `unit` (tasks 185, 194), stamped with the generation captured at
+/// task creation (task 216): the pair guards the chapter, the stamp
+/// guards the book.
+fn book_render_message(
+    unit: usize,
+    page: usize,
+    generation: u64,
+    image: core::render::PageImage,
+) -> Message {
     Message::BookPageRendered {
         unit,
         page,
+        generation,
         image: page_handle(image),
     }
 }
@@ -4000,7 +4051,7 @@ mod tests {
             "render-error.pdf",
         ))?);
         let pages: Vec<usize> = (0..doc.page_count().unwrap_or(0)).collect();
-        assert!(task_messages(render_task(doc, ui::Pane::Main, 1.0, pages)).is_empty());
+        assert!(task_messages(render_task(doc, ui::Pane::Main, 1.0, pages, 0)).is_empty());
         Ok(())
     }
 
@@ -4350,10 +4401,12 @@ mod tests {
     fn update_stores_rendered_page() {
         let mut app = ui::App::new();
         app.prepare_pages(&[(2, 2)]);
+        let generation = app.render_generation();
         let _task = update(
             &mut app,
             Message::PageRendered {
                 index: 0,
+                generation,
                 image: dummy_page(),
             },
         );
@@ -4364,14 +4417,84 @@ mod tests {
     fn update_stores_rendered_thumbnail() {
         let mut app = ui::App::new();
         app.prepare_thumbnails(&[(2, 2)]);
+        let generation = app.render_generation();
         let _task = update(
             &mut app,
             Message::ThumbnailRendered {
                 index: 0,
+                generation,
                 image: dummy_page(),
             },
         );
         assert!(app.has_thumbnail());
+    }
+
+    /// Task 216: a render queued for the outgoing document can land
+    /// after the reader opened another — the background task is never
+    /// cancelled, and its messages carry the pre-swap generation. Fed
+    /// through `update`, the mismatched stamp drops them before the
+    /// write: the new document's slots stay pending.
+    #[test]
+    fn stale_pdf_render_drops_after_document_switch() -> Result<(), core::open::OpenError> {
+        let (mut app, boot) = load_document(
+            Arc::new(core::open::open_document(&fixture_path("sample.pdf"))?),
+            &fixture_path("sample.pdf"),
+        );
+        // The boot task's messages: the fixture's pages and thumbnails,
+        // stamped with the generation the boot captured.
+        let stale = task_messages(boot);
+        assert!(!stale.is_empty(), "the fixture renders");
+        // The switch: a different document loads through the picker's
+        // path, bumping the generation.
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("many-pages.pdf"),
+            },
+        );
+        // The stale renders land after the switch: dropped — the stamp
+        // no longer matches — and the new document's slots stay pending
+        // (the new render task is not run here).
+        for message in stale {
+            let _task = update(&mut app, message);
+        }
+        assert!(!app.has_page(), "the stale pages dropped");
+        assert!(!app.has_thumbnail(), "the stale thumbnails dropped");
+        Ok(())
+    }
+
+    /// Task 216: the book-to-book collision — chapter 0's `(unit,
+    /// page)` pairs are positionally identical across books, so task
+    /// 194's pair guard cannot see the swap: the old book's renders
+    /// would land in the new book's slots. The stamp drops them
+    /// before the pair lookup even runs.
+    #[test]
+    fn stale_book_render_drops_after_book_switch() {
+        let (mut app, boot) = boot_with(&fixture_path("book.epub"));
+        // The boot renders chapter 0's pages at the pre-swap
+        // generation.
+        let stale = task_messages(boot);
+        assert!(
+            stale
+                .iter()
+                .any(|message| matches!(message, Message::BookPageRendered { .. })),
+            "the boot renders the chapter"
+        );
+        // The switch: another book loads through the picker's path,
+        // bumping the generation. Chapter 0's pairs collide with the
+        // new run's — the collision the pair guard cannot see.
+        let _task = update(
+            &mut app,
+            Message::FileChosen {
+                path: fixture_path("book3.epub"),
+            },
+        );
+        // The stale renders land after the switch: dropped — the stamp
+        // no longer matches — and the new book's slots stay pending.
+        for message in stale {
+            let _task = update(&mut app, message);
+        }
+        assert!(!app.has_page(), "the stale book pages dropped");
     }
 
     #[test]
@@ -4520,12 +4643,16 @@ mod tests {
         let rendered_before = app.pages_rendered();
         // A stale image arrives under chapter 0's unit — the chapter
         // shown when the render started, now beyond the run's head.
+        // The stamp is the current generation: the pair guard — not
+        // the stamp guard (task 216) — is what drops this image.
         let image = Handle::from_rgba(2, 2, vec![0u8; 16]);
+        let generation = app.render_generation();
         let task = update(
             &mut app,
             Message::BookPageRendered {
                 unit: 0,
                 page: 0,
+                generation,
                 image,
             },
         );
@@ -5436,13 +5563,17 @@ mod tests {
             "the landing is the chapter's first slot"
         );
         // The stale arm is keyed on the run: a render of a pair the run
-        // does not hold drops, the run's own lands.
+        // does not hold drops, the run's own lands. The stamps are the
+        // current generation — the pair guard (task 194), not the stamp
+        // guard (task 216), is what decides here.
+        let generation = app.render_generation();
         let stale = Handle::from_rgba(2, 2, vec![0u8; 16]);
         let _task = update(
             &mut app,
             Message::BookPageRendered {
                 unit: 9,
                 page: 0,
+                generation,
                 image: stale,
             },
         );
@@ -5457,6 +5588,7 @@ mod tests {
             Message::BookPageRendered {
                 unit: 1,
                 page: 0,
+                generation,
                 image: fresh,
             },
         );

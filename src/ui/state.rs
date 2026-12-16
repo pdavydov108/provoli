@@ -206,6 +206,15 @@ pub struct App {
     /// (task 206's review): a counter that restarts would let an old
     /// answer match a new dispatch's stamp.
     book_select_generation: u64,
+    /// The render generation (task 216): the stamp every render task's
+    /// messages carry, captured at task creation. Bumped at every
+    /// document or book swap ([`load`](Self::load),
+    /// [`load_book`](Self::load_book)) — a render queued for the
+    /// outgoing file carries the pre-swap stamp, and the landing arms
+    /// drop a stamp that no longer matches. Preserved across the swaps'
+    /// resets like the two generations above: a counter that restarts
+    /// would let an old render match the incoming file's tasks.
+    render_generation: u64,
     /// The selection's context menu (task 172): `Some` — the
     /// content-space point the menu opened at — while it is open,
     /// `None` while closed. A right-press over the selection's rects
@@ -1289,6 +1298,7 @@ impl App {
             book_selection_view: None,
             book_drag_anchor: None,
             book_select_generation: 0,
+            render_generation: 0,
             context_menu: None,
             page_texts: Vec::new(),
             pending_left_scroll: None,
@@ -1390,8 +1400,14 @@ impl App {
         // those results match a later dispatch's stamp. The book
         // selection's generation joins it (task 207) for the same
         // reason — an answer still in flight carries the old stamp.
+        // The render generation joins the preserved set (task 216) —
+        // and bumps here rather than merely surviving: a render queued
+        // for the outgoing document carries the pre-swap stamp, and the
+        // incoming document's tasks must stamp a generation none of the
+        // old renders match.
         let book_dispatches = self.search.book_dispatches;
         let book_select_generation = self.book_select_generation;
+        let render_generation = self.render_generation;
         *self = Self::new();
         self.window_layout = window_layout;
         self.documents = documents;
@@ -1400,6 +1416,7 @@ impl App {
         self.chat_backend = chat_backend;
         self.search.book_dispatches = book_dispatches;
         self.book_select_generation = book_select_generation;
+        self.render_generation = render_generation + 1;
 
         self.document_path = Some(path.to_path_buf());
         // Restore the incoming document's stored layout, then record its live
@@ -1449,8 +1466,15 @@ impl App {
         // would let those results match the new book's first dispatch.
         // The book selection's generation joins it (task 207) for the
         // same reason — an answer still in flight carries the old stamp.
+        // The render generation joins the preserved set (task 216) —
+        // and bumps here rather than merely surviving: a render queued
+        // for the outgoing book carries the pre-swap stamp, and the
+        // incoming book's tasks must stamp a generation none of the old
+        // renders match — chapter 0's pairs are positionally identical
+        // across books, so the pair guard cannot see the swap.
         let book_dispatches = self.search.book_dispatches;
         let book_select_generation = self.book_select_generation;
+        let render_generation = self.render_generation;
         *self = Self::new();
         self.window_layout = window_layout;
         self.documents = documents;
@@ -1459,6 +1483,7 @@ impl App {
         self.chat_backend = chat_backend;
         self.search.book_dispatches = book_dispatches;
         self.book_select_generation = book_select_generation;
+        self.render_generation = render_generation + 1;
 
         self.document_path = Some(path.to_path_buf());
         // The stored layout restores like a document's (task 063): the
@@ -3890,6 +3915,15 @@ impl App {
             Pane::Main => self.zoom * self.scale_factor,
             Pane::Left => THUMBNAIL_SCALE * self.scale_factor,
         }
+    }
+
+    /// The render generation (task 216): the stamp the task seams in
+    /// `app.rs` capture at creation into every render message; the
+    /// landing arms compare a message's stamp against the current one
+    /// — a render queued for a swapped-out file carries the stale
+    /// stamp and drops. `pub(crate)`: only the task seams read it.
+    pub(crate) fn render_generation(&self) -> u64 {
+        self.render_generation
     }
 
     /// The pages shown in the main pane, in document order — the read

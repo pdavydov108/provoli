@@ -1977,6 +1977,24 @@ Closed all four items the 057 review deferred:
   under a 0-font fontconfig, so they hold on any machine. Decision logged in
   decisions.md. Gate green: 491 lib + 84 ui.
 
+## 2026-12-15 — task 216 (backlog): stale renders survive a document switch
+- Investigated the render-queue/doc-switch race at the owner's ask: a
+  render task is never cancelled (no `abort` anywhere; the old task holds
+  its own `Arc` of the document/source), and `PageRendered` /
+  `ThumbnailRendered` land by index alone — old pixels paint into the new
+  document's slots when the indices overlap. The EPUB path shares the
+  hole on a book-to-book switch: task 194's `(unit, page)` guard is
+  positional, and `load_book` re-prepares the run from chapter 0, so the
+  old book's chapter-0 pairs collide with the new book's. Book-to-PDF is
+  already safe (the run empties on reset, the pair guard drops).
+- No task covered it — the guard precedents are per-path (194 pairs, 165
+  chat generation, 206/207 search/selection generation). Filed
+  `tasks/backlog/216.md`: a render-generation stamp on the three render
+  messages, incremented by `load`/`load_book` and preserved across their
+  reset (task 206's counter rule), arms dropping mismatched stamps.
+  Milestone filed M28 tentative (M27 closed today) — owner to confirm.
+- No code changes. Gate green: 491 lib + 84 ui.
+
 ## 2026-12-16 — chore: coverage badge (self-hosted coverage branch)
 - Owner's in-chat ask: a coverage-percentage badge in the README. No task file
   — landed as a chore. New `.github/workflows/coverage.yml`: on pushes to
@@ -1998,3 +2016,26 @@ Closed all four items the 057 review deferred:
   over two simulated runs (one file, unrelated history, master untouched);
   workflow YAML parses; justfile parses, recipe tab-indented. Gate green:
   491 lib + 84 ui.
+
+## 2026-12-16 — task 216: stamp every render with a generation
+- Implemented the filed guard: `ui::App` carries `render_generation`,
+  preserved across the `*self = Self::new()` reset and bumped by `load`
+  and `load_book` (the task 206/207 counter rule — a restarting counter
+  would let old stamps match a later document's tasks); a `pub(crate)`
+  accessor feeds the task seams. All three render messages carry the
+  generation `render_task`/`book_render_task` captured at creation, and
+  the landing arms drop a mismatched stamp before any write — the book
+  arm checks the stamp before task 194's pair guard, whose positional
+  pairs cannot see a book swap.
+- Red-first pins: `stale_pdf_render_drops_after_document_switch` and
+  `stale_book_render_drops_after_book_switch` feed the outgoing task's
+  captured stamped messages through `update` after the switch — both
+  fail with the guards neutralised (verified) and pass with them. The
+  task-194 pair-guard tests stamp the current generation, so the pair
+  guard — not the stamp — decides what they pin.
+- `cargo fmt` on the tree collapses the Message enum's single-field
+  variants to one line (rustfmt 1.11's canonical shape for the edited
+  file: it re-collapses a hand-expanded variant, while the unedited
+  file keeps its shape) — layout-only churn rides along in the commit.
+- Gate green: 493 lib + 84 ui; fmt/clippy clean. Version 0.10.0 ->
+  0.10.1.
