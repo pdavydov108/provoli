@@ -1976,3 +1976,25 @@ Closed all four items the 057 review deferred:
   already slices into pages). Both checksums re-recorded and verified identical
   under a 0-font fontconfig, so they hold on any machine. Decision logged in
   decisions.md. Gate green: 491 lib + 84 ui.
+
+## 2026-12-16 — chore: coverage badge (self-hosted coverage branch)
+- Owner's in-chat ask: a coverage-percentage badge in the README. No task file
+  — landed as a chore. New `.github/workflows/coverage.yml`: on pushes to
+  master only (PR CI stays the plain gate), `cargo llvm-cov --workspace --json
+  --summary-only` measures line coverage; the publish step extracts total
+  covered/count with jq (cargo-llvm-cov's own formula, checked against its
+  source), bands a color, and force-pushes a shields.io endpoint
+  `coverage.json` to a new orphan `coverage` branch. The README badge reads
+  it via img.shields.io/endpoint; it renders "resource not found" until the
+  first master push creates the branch.
+- `just coverage` recipe for local runs (one-time setup in its comment;
+  toolchain.md updated). Decision (self-hosted over codecov/static,
+  cargo-llvm-cov over tarpaulin) logged in decisions.md.
+- Verified without a local LLVM (the owner installs llvm-tools-preview
+  himself): jq publish logic against synthetic llvm-cov JSON — bands and
+  rounding correct (45.2→red … 100→brightgreen; 89.96→"90.0%"+brightgreen
+  consistent), empty/zero-count/malformed inputs all fail loudly (jq rc≠0
+  under `set -euo pipefail`); orphan-branch dance against a scratch remote
+  over two simulated runs (one file, unrelated history, master untouched);
+  workflow YAML parses; justfile parses, recipe tab-indented. Gate green:
+  491 lib + 84 ui.
