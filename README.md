@@ -5,6 +5,7 @@
 # Provoli
 
 [![CI](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml/badge.svg)](https://github.com/pdavydov108/provoli/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpdavydov108%2Fprovoli%2Fcoverage%2Fcoverage.json)](https://github.com/pdavydov108/provoli/actions/workflows/coverage.yml)
 [![Built with Qwen](https://img.shields.io/badge/built_with-Qwen-6C4CF1?style=flat-square)](https://chat.qwen.ai/)
 
 A simple reader for the Linux desktop, built for the

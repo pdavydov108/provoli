@@ -1,0 +1,99 @@
+# Coverage badge feed (owner's ask, 2026-12-16): on every push to
+# master, measure line coverage with cargo-llvm-cov and publish the
+# percentage to the orphan `coverage` branch, which the README's
+# shields.io endpoint badge reads. The gate (ci.yml) stays the PR's
+# only check — the badge tracks master, the branch releases come
+# from. The branch holds one generated file (coverage.json) and is
+# force-pushed on every run: it is a feed, not history.
+name: Coverage
+
+on:
+  push:
+    branches: [master]
+
+# The job pushes the coverage branch with the run's own token.
+permissions:
+  contents: write
+
+# A new push supersedes a still-running measurement, as in ci.yml;
+# whichever run finishes last rewrites the branch, so the feed always
+# ends up matching a completed run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  coverage:
+    name: measure and publish
+    # Pinned, not `latest`, as in ci.yml: every runner fact this
+    # workflow relies on was verified against ubuntu-24.04.
+    runs-on: ubuntu-24.04
+    # Above ci.yml's 60: the first run rebuilds every dep instrumented
+    # (coverage's build artifacts are a different set from the gate's),
+    # which is slower than a plain build; later runs ride the cache.
+    timeout-minutes: 90
+    steps:
+      # The vendored platform (vendor/libcosmic) is a path dep with
+      # nested submodules — without them nothing compiles.
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # Coverage needs llvm-tools-preview (llvm-cov/llvm-profdata),
+      # which the plain stable toolchain does not ship.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      # libxkbcommon (via libcosmic's `wayland` feature) is
+      # hard-linked into the binary, as in ci.yml.
+      - name: Install libxkbcommon
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
+
+      # The measurement tool; prebuilt binaries, as `just` in ci.yml.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      # Caches the cargo registry and target dir, keyed on the lockfile.
+      - uses: Swatinem/rust-cache@v2
+
+      # The workspace's line coverage as JSON; tests/examples are
+      # excluded by cargo-llvm-cov's default patterns. --summary-only
+      # drops the per-line detail the badge does not read.
+      - name: Measure line coverage
+        run: cargo llvm-cov --workspace --json --summary-only --output-path coverage-raw.json
+
+      # coverage.json — the shields.io endpoint badge's data source —
+      # carries the percentage (one decimal) and a color band, so the
+      # badge stays honest without a third-party service.
+      - name: Publish coverage.json
+        run: |
+          set -euo pipefail
+          # Total line coverage: covered/count summed over the report's
+          # data entries — the same formula cargo-llvm-cov itself uses.
+          pct=$(jq -r '([.data[].totals.lines.covered] | add) * 100 / ([.data[].totals.lines.count] | add)' coverage-raw.json)
+          message=$(printf '%.1f%%' "$pct")
+          whole=$(printf '%.0f' "$pct")
+          if [ "$whole" -ge 90 ]; then color=brightgreen
+          elif [ "$whole" -ge 80 ]; then color=green
+          elif [ "$whole" -ge 70 ]; then color=yellowgreen
+          elif [ "$whole" -ge 60 ]; then color=yellow
+          elif [ "$whole" -ge 50 ]; then color=orange
+          else color=red
+          fi
+          jq -cn --arg message "$message" --arg color "$color" \
+            '{schemaVersion: 1, label: "coverage", message: $message, color: $color}' > coverage.json
+          # The orphan branch: one commit, one file, no history — it is
+          # force-pushed because consecutive orphan commits share no
+          # parent, so every push after the first is non-fast-forward.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan coverage
+          git read-tree --empty
+          git add coverage.json
+          git commit -m "coverage: ${message} line coverage"
+          git push --force origin coverage

@@ -19,6 +19,17 @@ test:
 fmt:
 	cargo fmt
 
+# Local coverage run: cargo-llvm-cov's summary table (per-file line
+# coverage; the CI coverage job publishes the total to the badge).
+# One-time setup the CI runner gets for free: `cargo install
+# cargo-llvm-cov` and `rustup component add llvm-tools-preview`.
+# Browsable report: `cargo llvm-cov --html --open`; faster repeat
+# runs: add `--no-clean`. cargo-llvm-cov replaces RUSTC_WRAPPER, so
+# the vendor-lint cap above does not apply — expect warning noise
+# from vendored crates.
+coverage:
+	cargo llvm-cov --workspace
+
 task-start id:
 	@test -z "$(ls tasks/doing)" || (echo "already doing: $(ls tasks/doing)"; exit 1)
 	@test -f tasks/backlog/{{id}}.md || (echo "task {{id}}.md does not exist"; exit 1)

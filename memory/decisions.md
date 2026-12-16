@@ -538,3 +538,31 @@ encoding the machine's fonts. The alternatives, dropping the checksum assertions
 fixtures, risks the layout-dependent tests), were rejected. The rule
 generalises: a pinned raster must consult nothing the environment supplies — no
 system fonts, no locale, no clock.
+
+## Coverage badge: self-hosted `coverage` branch (2026-12-16, owner ask)
+
+The README wanted a live coverage percentage. Three sources were weighed: codecov
+(a third-party service between the repo and the badge — uptime, limits, token
+handling), a static badge (goes stale, manual), and a self-hosted feed. The
+self-hosted one won, matching the repo's no-extra-service stance:
+`.github/workflows/coverage.yml` runs on pushes to master only — PR CI stays the
+plain gate, and the badge tracks the branch releases come from — measures line
+coverage with cargo-llvm-cov (`--json --summary-only`; tests/examples are excluded
+by its default patterns), and publishes `coverage.json`, a shields.io endpoint
+payload carrying the percentage and a color band (≥90 brightgreen, ≥80 green,
+≥70 yellowgreen, ≥60 yellow, ≥50 orange, else red), to an orphan `coverage`
+branch. The branch is force-pushed every run and holds that one file —
+consecutive orphan commits share no parent, and the branch is a feed, not
+history. The README badge is `img.shields.io/endpoint` reading the file from
+raw.githubusercontent.com; until the first master push creates the branch it
+renders "resource not found".
+
+cargo-llvm-cov over tarpaulin/grcov: the standard for source-based coverage,
+prebuilt CI binaries via taiki-e/install-action, and a JSON schema
+(`totals.lines.count`/`covered`) whose covered/count formula the publish step's
+jq reuses verbatim — the same formula the tool itself uses for
+`--fail-under-lines`. A local `just coverage` recipe mirrors the measurement;
+its one-time setup (`cargo install cargo-llvm-cov`, `rustup component add
+llvm-tools-preview`) lives in the justfile comment and toolchain.md. Note for
+local runs: cargo-llvm-cov replaces RUSTC_WRAPPER, so the justfile's vendor-lint
+cap does not apply there — vendored-crate warning noise is expected.

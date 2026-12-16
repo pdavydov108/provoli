@@ -5,7 +5,7 @@ Use only the commands in this file. If you need something not listed here, ask.
 # Versions (pinned — do not change)
 - Rust stable toolchain
 - Task runner: `just`
-- Extra cargo tools: `cargo-nextest`
+- Extra cargo tools: `cargo-nextest`, `cargo-llvm-cov` (coverage)
 
 # Commands
  
@@ -17,6 +17,7 @@ Use only the commands in this file. If you need something not listed here, ask.
 | One test | `cargo nextest run -p <crate> <test_name>` | |
 | Lint | `cargo clippy` | clippy |
 | Format | `cargo fmt` | Run before finishing |
+| Coverage (local) | `just coverage` | cargo-llvm-cov summary; one-time setup in the justfile's comment |
 | **Everything** | `just check` | fmt-check + lint + test. Must pass before task-done |
  
 Task commands: `just task-start <id>`, `just task-done`, `just task-block "<reason>"`.
