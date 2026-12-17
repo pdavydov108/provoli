@@ -15,18 +15,17 @@
 		  },
 	  },
   },
-  "model": "llamacpp/qwen3.8-27b",
+  "model": "basalt/qwen4-35b",
   "provider": {
-    "llamacpp": {
+    "basalt": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "llama.cpp (local)",
+      "name": "basalt (local)",
       "options": { "baseURL": "http://127.0.0.1:8910/v1" },
       "models": {
-        "qwen3.8-27b": {
-          "name": "Qwen3.8 27B",
-          // "limit": { "context": 131072, "output": 32768 }
+        "qwen4-35b": {
+          "name": "Qwen4 35B",
           "limit": { "context": 175000, "output": 32768 }
-        }
+        },
       }
     }
   },
