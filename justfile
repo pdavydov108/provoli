@@ -73,6 +73,18 @@ deb_version := `grep -m1 '^version' Cargo.toml | cut -d'"' -f2`
 deb-install:
 	@sudo dpkg -i dist/provoli_{{deb_version}}_amd64.deb
 
+# Statically resolve the built .deb's Depends against each target
+# distro's package index (task 225) — the static half of the .deb's
+# install testing, no container needed. Prints one line per dependency
+# and exits non-zero naming every distro + package that fails. Needs
+# network. Usage: just deb-deps [suite...]  (suites default: noble resolute)
+# Caveat: shlibs-derived pins are build-machine-calibrated — a locally
+# built .deb pins its build host's era (e.g. libc6 >= 2.43 on this
+# resolute host); released debs are built on noble CI, so they carry
+# noble-era pins. A TOO-OLD on the local libc6 pin is expected noise.
+deb-deps *suites:
+	@sh scripts/check-deb-deps.sh dist/provoli_{{deb_version}}_amd64.deb {{suites}}
+
 # Capture the screen via the xdg portal (cosmic-screenshot names the file
 # itself); report exactly the png this invocation created, never a
 # concurrently written one. Falls back: `grim /tmp/opencode/shots/x.png`

@@ -2,10 +2,16 @@
 # (scripts/make-deb.sh) substitutes ${version}, ${size}, and
 # ${shlibs:Depends}. The latter comes from dpkg-shlibdeps run on the
 # release binary — its NEEDED libraries (libc6, libgcc-s1,
-# libxkbcommon0), pinned from the system's shlibs files. The four
-# libraries after it are dlopen'd at runtime by the wayland/wgpu
-# stack, which dpkg-shlibdeps cannot see; their pins were copied from
-# this system's shlibs on 2026-12-08.
+# libxkbcommon0), pinned from the build machine's shlibs files;
+# releases are built on noble CI, so the release pins are noble-era.
+# The four libraries after it are dlopen'd at runtime by the
+# wayland/wgpu stack, which dpkg-shlibdeps cannot see. They are
+# declared as bare package names: the old version pins were copied
+# from the build machine's shlibs (task 162), never measured, and
+# over-pinned — they made the .deb uninstallable on noble (task 225).
+# The real floor rides on the shlibs pins (the glibc one excludes
+# pre-noble distros). scripts/check-deb-deps.sh resolves every
+# Depends against the target distros' package indexes.
 Package: provoli
 Version: ${version}
 Architecture: amd64
@@ -13,7 +19,7 @@ Maintainer: Pablo <pdavydov108@gmail.com>
 Installed-Size: ${size}
 Section: utils
 Priority: optional
-Depends: ${shlibs:Depends}, libwayland-client0 (>= 1.24.0), libwayland-egl1 (>= 1.24.0), libegl1 (>= 1.7.0), libvulkan1 (>= 1.4.341.0)
+Depends: ${shlibs:Depends}, libwayland-client0, libwayland-egl1, libegl1, libvulkan1
 # The file picker (rfd) talks to xdg-desktop-portal over D-Bus and
 # falls back to zenity; with neither, "Open file…" is a silent no-op
 # (the desktop entry's %f and the command line still work). The D-Bus

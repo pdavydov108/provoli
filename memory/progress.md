@@ -2039,3 +2039,32 @@ Closed all four items the 057 review deferred:
   file keeps its shape) — layout-only churn rides along in the commit.
 - Gate green: 493 lib + 84 ui; fmt/clippy clean. Version 0.10.0 ->
   0.10.1.
+
+## 2026-12-19 — task 225: the .deb's Depends resolve on noble again
+- Root cause: packaging/control's four dlopen'd-dep pins were copied
+  from the build host's shlibs (task 162 note; the host is resolute),
+  not measured — libwayland-client0/libwayland-egl1 >= 1.24.0 and
+  libvulkan1 >= 1.4.341.0 are unsatisfiable on noble (1.22.0 /
+  1.3.275.0, verified via packages.ubuntu.com), so `apt install
+  ./provoli.deb` fails on 24.04/Pop!_OS 24.04. Fix: the four deps
+  become bare package names — existence is the requirement; the real
+  floors ride on the shlibs-derived pins (the glibc one excludes
+  pre-noble distros). Provenance comment rewritten to the policy.
+- New: scripts/check-deb-deps.sh — fetches each suite's
+  main/binary-amd64 Packages.xz from archive.ubuntu.com, resolves
+  every Depends constraint with dpkg --compare-versions, reports
+  OK/TOO-OLD/MISSING per distro, exits 1 naming failures. One
+  constraint per package (no alternatives/pairs — none in use);
+  Recommends deliberately unchecked. CHECK_DEB_DEPS_MIRROR env seam
+  for offline testing. justfile: `deb-deps [suite...]` recipe (default
+  suites noble resolute); its comment records that local builds carry
+  build-machine-era pins (a local libc6 TOO-OLD on noble is expected
+  noise — releases build on noble CI).
+- Red first: the checker on the pre-fix deb + real archive flags all
+  three template pins TOO-OLD on noble (wayland ×2 at 1.22.0-2.1,
+  vulkan at 1.3.275.0-1) and passes resolute; post-fix the four
+  dlopen'd packages are OK on both. Failure path proven on a sandbox
+  fake mirror (libnosuchpkg MISSING, vulkan >= 99.0 TOO-OLD, exit 1).
+- Filed 226 (docker install matrix gating the release publish) in the
+  same pass; 225 lands first — 226's matrix would fail on the broken
+  pins. Decision recorded in decisions.md (unmeasured pins dropped).

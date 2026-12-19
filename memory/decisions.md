@@ -566,3 +566,37 @@ its one-time setup (`cargo install cargo-llvm-cov`, `rustup component add
 llvm-tools-preview`) lives in the justfile comment and toolchain.md. Note for
 local runs: cargo-llvm-cov replaces RUSTC_WRAPPER, so the justfile's vendor-lint
 cap does not apply there — vendored-crate warning noise is expected.
+
+## The .deb's dlopen'd deps carry no unmeasured version pins (task 225, 2026-12-19)
+
+**what**: the four libraries the wayland/wgpu stack dlopen's at runtime
+(libwayland-client0, libwayland-egl1, libegl1, libvulkan1) are declared in
+packaging/control as bare package names; scripts/check-deb-deps.sh (just
+`deb-deps`) resolves the built .deb's every Depends constraint against the target
+distros' package indexes and fails loud on MISSING/TOO-OLD.
+
+**why the old pins were wrong**: they were copied from the build host's shlibs
+files on 2026-12-08 (task 162's note). shlibs record the build machine's
+*installed* version, not the binary's measured minimum — and this host is Ubuntu
+26.04 (resolute): wayland 1.24.0, vulkan 1.4.341.0. noble (24.04 — the CI base
+and Pop!_OS 24.04's base) ships 1.22.0/1.3.275.0, so `apt install ./provoli.deb`
+was unsatisfiable there (owner-reported). Pins copied from shlibs are
+over-pinned by construction.
+
+**why drop rather than re-pin to noble's floors**: nothing measured the binary's
+true ABI floor for these dlopen'd libraries, and the real runtime floor rides on
+the shlibs-derived glibc pin (which excludes pre-noble distros). An under-floor
+degrades gracefully (an old library may miss a symbol — a runtime error on a
+distro that is old anyway); an over-floor breaks installation outright.
+Existence is the honest dependency.
+
+**how it is guarded**: the checker fetches each suite's
+main/binary-amd64/Packages.xz from archive.ubuntu.com (default suites: noble
+resolute), compares versions with dpkg --compare-versions, and exits 1 naming
+every distro + package that fails; CHECK_DEB_DEPS_MIRROR allows offline
+self-testing of the script itself. Scope: Depends only (apt degrades gracefully
+on Recommends), one constraint per package (no alternatives/pairs — none in
+use; the script header documents the limitation). Release builds stay on noble
+CI, so released debs' shlibdeps pins are noble-era; a locally built .deb carries
+its build host's era (a local libc6 TOO-OLD on noble is expected noise — noted
+in the recipe comment). Task 226 adds the docker install matrix on top.
