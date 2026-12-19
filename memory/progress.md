@@ -2068,3 +2068,33 @@ Closed all four items the 057 review deferred:
 - Filed 226 (docker install matrix gating the release publish) in the
   same pass; 225 lands first — 226's matrix would fail on the broken
   pins. Decision recorded in decisions.md (unmeasured pins dropped).
+
+## 2026-12-19 — task 226: the .deb install-tested in docker, gating the publish
+- scripts/test-deb.sh (new): one script, two modes — host loops the target
+  images (ubuntu:24.04, ubuntu:26.04) and docker-runs the script itself
+  into each; the container runs the checks: apt-get update + desktop-file-
+  utils, the user's verbatim `apt-get install -y <deb>`, dpkg status, file
+  layout, ldd, desktop-file-validate, file modes, purge. One ok/FAIL line
+  per check; the host names the image, the container names the check; any
+  failure exits 1. justfile: `deb-test [image...]` recipe.
+- release.yml restructured: build (artifact, always) → check-deps (225's
+  static checker) + test-install (the docker matrix, fail-fast off) →
+  publish (tag runs only, needs both test jobs); dispatch runs build +
+  tests without publishing.
+- Two findings shaped the script: the target images' dpkg path-excludes
+  (/usr/share/doc/* except copyright + changelog.*) mean the layout
+  asserts only what the images unpack (license ships but is dropped by
+  distro policy); and ldd's exit status must not be piped away — a
+  missing binary must not read as a pass. Filed 227 (icon size-dir
+  naming) from this work.
+- Evidence: real local deb green on resolute (all 14 checks); noble-era
+  control deb full matrix — resolute green, noble green but for ldd
+  naming GLIBC_2.43 (host-era binary noise, true positive — resolute's
+  glibc re-versioned the float math symbols); the released 0.10.0
+  binary (noble CI build) ldd-resolves fully on noble (refs top out
+  at 2.39); broken deb fails exit 1 naming libnosuchpkg. Decision
+  recorded in decisions.md (docker-only gate).
+- Review: round 1 CHANGES_REQUIRED (the bump line below recorded before
+  task-done; the evidence log lacked E0's output) — both fixed during
+  close; round 2 APPROVE, no nits. Gate green (task-done re-ran it on
+  the final tree); version 0.10.2 -> 0.10.3.

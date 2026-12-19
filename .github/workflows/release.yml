@@ -1,14 +1,16 @@
 # Publish a tagged push as a downloadable .deb: build the project's own
-# package (`just deb`) and attach it to that tag's GitHub Release, so
-# every version is installable without a local build (`sudo apt install
+# package (`just deb`), install-test it the way a user would on both
+# target Ubuntu LTS releases (the docker matrix — task 226), and only
+# then attach it to that tag's GitHub Release, so every version is
+# installable without a local build (`sudo apt install
 # ./provoli_X.Y.Z_amd64.deb`). The tag is the only way to cut a
 # release, and a guard keeps the tag and Cargo.toml in agreement, so no
 # two trees can ever ship the same version (the versioning rule,
-# rules.md). A `workflow_dispatch` entry builds the same .deb and
-# uploads it as a workflow artifact instead — the dry run that needs no
-# tag. The gate stays in ci.yml: tags are cut from master, where every
-# push already passed `just check`; this workflow builds, it does not
-# re-gate.
+# rules.md). A `workflow_dispatch` entry runs the same build + test
+# pipeline and uploads the .deb as a workflow artifact instead — the
+# dry run that needs no tag. The gate stays in ci.yml: tags are cut
+# from master, where every push already passed `just check`; this
+# workflow builds and install-tests, it does not re-gate.
 name: Release
 
 on:
@@ -31,8 +33,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  deb:
-    name: build and publish the .deb
+  build:
+    name: build the .deb
     # Pinned, not `latest`, as in ci.yml: every runner fact this
     # workflow relies on was verified against ubuntu-24.04.
     runs-on: ubuntu-24.04
@@ -79,24 +81,104 @@ jobs:
       - name: just deb
         run: just deb
 
-      # Tag runs: attach the .deb to the tag's Release. A re-run over an
-      # existing release uploads over it (--clobber) instead of failing.
-      - name: Publish the release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/*.deb --generate-notes
-          fi
-
-      # Dispatch runs: the dry run — the .deb as a workflow artifact, no
-      # release created.
+      # The .deb as an artifact: the dry run's output, and the input
+      # every downstream job tests and publish uploads.
       - name: Upload the artifact
-        if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v4
         with:
           name: provoli-deb
           path: dist/*.deb
+
+  check-deps:
+    name: static dep check
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # The checker script lives in the repo; the .deb arrives as the
+      # build's artifact.
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: provoli-deb
+
+      # Task 225's checker: resolve the .deb's every Depends against
+      # noble's and resolute's package indexes before any container
+      # runs — an over-pinned constraint fails here, fast.
+      - name: check-deb-deps.sh
+        run: |
+          deb=$(find . -name 'provoli_*_amd64.deb' -print -quit)
+          if [ -z "$deb" ]; then
+            echo "::error::no .deb found in the downloaded artifact"
+            exit 1
+          fi
+          sh scripts/check-deb-deps.sh "$deb"
+
+  test-install:
+    name: install test (${{ matrix.image }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      # Both lanes report, not just the first failure — the publish
+      # gate needs every lane green anyway.
+      fail-fast: false
+      matrix:
+        # The LTS releases the .deb targets: noble (the CI base, and
+        # Pop!_OS 24.04's base) and resolute (the owner's desktop).
+        image: [ubuntu:24.04, ubuntu:26.04]
+    steps:
+      # The test script lives in the repo; the .deb arrives as the
+      # build's artifact.
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: provoli-deb
+
+      # Task 226's install test: apt installs the .deb in the image
+      # the way a user would, the installed state is verified, and the
+      # package is purged — a failing check names itself, a failing
+      # lane fails the job (and gates publish).
+      - name: test-deb.sh
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          deb=$(find . -name 'provoli_*_amd64.deb' -print -quit)
+          if [ -z "$deb" ]; then
+            echo "::error::no .deb found in the downloaded artifact"
+            exit 1
+          fi
+          sh scripts/test-deb.sh "$deb" "$IMAGE"
+
+  publish:
+    name: publish the release
+    # Gated on both test jobs: the Release only exists when the
+    # static check and every install lane are green. Tag runs only —
+    # dispatch runs build + tests without publishing.
+    needs: [check-deps, test-install]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: provoli-deb
+
+      # Tag runs: attach the .deb to the tag's Release. A re-run over an
+      # existing release uploads over it (--clobber) instead of failing.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deb=$(find . -name 'provoli_*_amd64.deb' -print -quit)
+          if [ -z "$deb" ]; then
+            echo "::error::no .deb found in the downloaded artifact"
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$deb" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$deb" --generate-notes
+          fi

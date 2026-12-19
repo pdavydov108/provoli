@@ -600,3 +600,29 @@ use; the script header documents the limitation). Release builds stay on noble
 CI, so released debs' shlibdeps pins are noble-era; a locally built .deb carries
 its build host's era (a local libc6 TOO-OLD on noble is expected noise — noted
 in the recipe comment). Task 226 adds the docker install matrix on top.
+
+## The release publish is gated by a docker install matrix (task 226, 2026-12-19)
+
+**what**: the .deb is install-tested the way a user would — apt resolving it
+against the distro's repos inside ubuntu containers — before it can ship.
+release.yml: build (artifact) → 225's static dep check + the docker install
+matrix (ubuntu:24.04, ubuntu:26.04; fail-fast off, both lanes report) in
+parallel → publish only when both are green, tag runs only. scripts/test-deb.sh
+is one script in two modes: host loops the images, the container runs the
+checks (apt install, dpkg status, layout, ldd, desktop-file-validate, modes,
+purge) — one ok/FAIL line per check, the host names the image, the container
+names the check.
+
+**owner ruling**: docker over VMs ("I hate virtual machines ... bulky"); LXD
+considered as the middle ground and declined — CI needs docker (preinstalled,
+zero setup), userspace dependency resolution needs no systemd, and docker
+already covers the failure class; a local LXD lane stays a possible follow-up.
+No Pop!_OS image (noble equivalence + a manual check stays the owner's
+option); no GUI boot test (headless).
+
+**the noble lane's expected ldd noise**: resolute's glibc 2.43 re-versioned
+the float math symbols (asinf, log10f, ...), so a locally built binary needs
+GLIBC_2.43 nodes noble lacks — ldd correctly flags it. Released debs build on
+noble CI (refs top out at 2.39, proven on the released 0.10.0 binary), so the
+released artifact passes; this is the build-host-era calibration rule (task
+225) showing up in symbol versions rather than control pins.

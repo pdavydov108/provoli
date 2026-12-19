@@ -85,6 +85,16 @@ deb-install:
 deb-deps *suites:
 	@sh scripts/check-deb-deps.sh dist/provoli_{{deb_version}}_amd64.deb {{suites}}
 
+# Install-test the built .deb in docker, the way a user would (task
+# 226): for each target image the script installs the .deb with apt
+# in a container, verifies the installed state (dpkg, file layout,
+# ldd, desktop entry, modes), and purges it — the dynamic half of
+# the install testing; `deb-deps` is the static half. Needs docker
+# + network. Usage: just deb-test [image...]
+# (images default: ubuntu:24.04 ubuntu:26.04)
+deb-test *images:
+	@sh scripts/test-deb.sh dist/provoli_{{deb_version}}_amd64.deb {{images}}
+
 # Capture the screen via the xdg portal (cosmic-screenshot names the file
 # itself); report exactly the png this invocation created, never a
 # concurrently written one. Falls back: `grim /tmp/opencode/shots/x.png`
